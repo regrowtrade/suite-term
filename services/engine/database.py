@@ -1,0 +1,577 @@
+import sqlite3
+import json
+from pathlib import Path
+from datetime import datetime, timezone
+from config import BASE_DIR, logger
+
+DB_FILE = str(BASE_DIR / "hedge_state.db")
+_UNSET = object()
+
+
+def get_connection():
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    """Inicializa todas las tablas de persistencia local del motor."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS active_hedges (
+                symbol TEXT PRIMARY KEY,
+                lado TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                new_dist REAL NOT NULL,
+                sl_price REAL,
+                tp_side TEXT NOT NULL,
+                tp_pos_side TEXT NOT NULL,
+                order_ids TEXT NOT NULL,
+                tp_order_id INTEGER,
+                sl_order_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tp_monitors (
+                symbol TEXT PRIMARY KEY,
+                side TEXT NOT NULL,
+                take_profit REAL NOT NULL,
+                order_id INTEGER,
+                entry_price REAL,
+                filled_qty REAL NOT NULL DEFAULT 0,
+                order_filled_qty REAL NOT NULL DEFAULT 0,
+                pending_client_id TEXT,
+                mode TEXT NOT NULL DEFAULT 'manual',
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS protections (
+                symbol TEXT PRIMARY KEY,
+                direction TEXT NOT NULL,
+                risk_pct REAL NOT NULL,
+                risk_usd REAL NOT NULL,
+                dist_pct REAL NOT NULL,
+                num_recompras INTEGER NOT NULL,
+                entry_price REAL NOT NULL,
+                entry_qty REAL NOT NULL,
+                total_qty REAL NOT NULL,
+                avg_price REAL NOT NULL,
+                trigger_price REAL NOT NULL,
+                entry_order_ids TEXT NOT NULL DEFAULT '[]',
+                recompra_order_ids TEXT NOT NULL,
+                protection_order_id INTEGER,
+                working_type TEXT,
+                tp_filled_at_start REAL NOT NULL DEFAULT 0,
+                rearm_pending INTEGER NOT NULL DEFAULT 0,
+                pending_order TEXT,
+                clean_tp_enabled INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notifications (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                symbol TEXT,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS market_alerts (
+                id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                var_30m REAL,
+                var_2m REAL,
+                quote_volume REAL NOT NULL,
+                price REAL NOT NULL,
+                vet_bucket TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS trade_cycles (
+                symbol TEXT PRIMARY KEY,
+                cycle_id TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                entry_price REAL NOT NULL,
+                entry_qty REAL NOT NULL,
+                risk_pct REAL,
+                risk_usd REAL,
+                trigger_price REAL,
+                take_profit REAL,
+                rebuy_count INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sync_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+    logger.info("Base de datos SQLite del motor inicializada correctamente.")
+
+
+# ─── Active Hedges (Desmonte de Cobertura) ────────────────────────────────────
+
+def save_hedge(symbol: str, lado: str, direction: str, new_dist: float,
+               sl_price: float | None, tp_side: str, tp_pos_side: str, order_ids: list):
+    now = datetime.now(timezone.utc).isoformat()
+    order_ids_json = json.dumps(order_ids)
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO active_hedges (
+                symbol, lado, direction, new_dist, sl_price,
+                tp_side, tp_pos_side, order_ids, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                lado=excluded.lado,
+                direction=excluded.direction,
+                new_dist=excluded.new_dist,
+                sl_price=excluded.sl_price,
+                tp_side=excluded.tp_side,
+                tp_pos_side=excluded.tp_pos_side,
+                order_ids=excluded.order_ids,
+                tp_order_id=NULL,
+                sl_order_id=NULL,
+                status='ACTIVE',
+                updated_at=excluded.updated_at
+        """, (symbol, lado, direction, new_dist, sl_price, tp_side, tp_pos_side, order_ids_json, now, now))
+        conn.commit()
+
+
+def update_hedge_orders(symbol: str, tp_order_id=_UNSET, sl_order_id=_UNSET):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        if tp_order_id is not _UNSET and sl_order_id is not _UNSET:
+            conn.execute(
+                "UPDATE active_hedges SET tp_order_id=?, sl_order_id=?, updated_at=? WHERE symbol=?",
+                (tp_order_id, sl_order_id, now, symbol),
+            )
+        elif tp_order_id is not _UNSET:
+            conn.execute(
+                "UPDATE active_hedges SET tp_order_id=?, updated_at=? WHERE symbol=?",
+                (tp_order_id, now, symbol),
+            )
+        elif sl_order_id is not _UNSET:
+            conn.execute(
+                "UPDATE active_hedges SET sl_order_id=?, updated_at=? WHERE symbol=?",
+                (sl_order_id, now, symbol),
+            )
+        conn.commit()
+
+
+def mark_hedge_status(symbol: str, status: str):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE active_hedges SET status=?, updated_at=? WHERE symbol=?",
+            (status, now, symbol),
+        )
+        conn.commit()
+
+
+def update_grid_orders(symbol: str, order_ids: list):
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE active_hedges SET order_ids=?, updated_at=? WHERE symbol=?",
+            (json.dumps(order_ids), datetime.now(timezone.utc).isoformat(), symbol),
+        )
+        conn.commit()
+
+
+def get_active_hedges() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM active_hedges WHERE status='ACTIVE'").fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["order_ids"] = json.loads(d["order_ids"])
+            result.append(d)
+        return result
+
+
+def get_hedge(symbol: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM active_hedges WHERE symbol=?", (symbol,)).fetchone()
+        if row:
+            d = dict(row)
+            d["order_ids"] = json.loads(d["order_ids"])
+            return d
+        return None
+
+
+# ─── Take Profit Monitors ─────────────────────────────────────────────────────
+
+def save_tp_monitor(symbol: str, take_profit: float, side: str, mode: str = "manual"):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO tp_monitors (symbol, side, take_profit, mode, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                side=excluded.side,
+                take_profit=excluded.take_profit,
+                mode=excluded.mode,
+                order_id=NULL,
+                entry_price=NULL,
+                order_filled_qty=0,
+                pending_client_id=NULL,
+                status='ACTIVE',
+                updated_at=excluded.updated_at
+        """, (symbol, side, take_profit, mode, now, now))
+        conn.commit()
+
+
+def update_tp_monitor(symbol: str, order_id: int | None, entry_price: float | None = None,
+                      pending_client_id: str | None = None):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE tp_monitors SET order_id=?, entry_price=?, pending_client_id=?, order_filled_qty=0,
+                updated_at=? WHERE symbol=?
+        """, (order_id, entry_price, pending_client_id, now, symbol))
+        conn.commit()
+
+
+def update_tp_percentage(symbol: str, take_profit: float):
+    with get_connection() as conn:
+        conn.execute("UPDATE tp_monitors SET take_profit=? WHERE symbol=?", (take_profit, symbol))
+        conn.commit()
+
+
+def record_tp_fill(symbol: str, order_id: int, executed_qty: float):
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE tp_monitors
+            SET filled_qty=filled_qty + (? - order_filled_qty), order_filled_qty=?
+            WHERE symbol=? AND order_id=? AND order_filled_qty < ?
+        """, (executed_qty, executed_qty, symbol, order_id, executed_qty))
+        conn.commit()
+
+
+def mark_tp_status(symbol: str, status: str):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE tp_monitors SET status=?, updated_at=? WHERE symbol=?",
+            (status, now, symbol),
+        )
+        conn.commit()
+
+
+def get_tp_monitor(symbol: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM tp_monitors WHERE symbol=?", (symbol,)).fetchone()
+        return dict(row) if row else None
+
+
+def get_active_tp_monitors() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM tp_monitors WHERE status='ACTIVE'").fetchall()
+        return [dict(r) for r in rows]
+
+
+# ─── Protections (Cobertura de Protección) ────────────────────────────────────
+
+def save_protection(symbol: str, direction: str, risk_pct: float, risk_usd: float,
+                    dist_pct: float, num_recompras: int, entry_price: float, entry_qty: float,
+                    total_qty: float, avg_price: float, trigger_price: float,
+                    entry_order_ids: list, recompra_order_ids: list, protection_order_id: int | None = None,
+                    working_type: str | None = None, tp_filled_at_start: float = 0,
+                    clean_tp_enabled: bool = False):
+    now = datetime.now(timezone.utc).isoformat()
+    entry_json = json.dumps(entry_order_ids)
+    recompra_json = json.dumps(recompra_order_ids)
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO protections (
+                symbol, direction, risk_pct, risk_usd, dist_pct, num_recompras,
+                entry_price, entry_qty, total_qty, avg_price, trigger_price,
+                entry_order_ids, recompra_order_ids, protection_order_id, working_type,
+                tp_filled_at_start, clean_tp_enabled, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                direction=excluded.direction,
+                risk_pct=excluded.risk_pct,
+                risk_usd=excluded.risk_usd,
+                dist_pct=excluded.dist_pct,
+                num_recompras=excluded.num_recompras,
+                entry_price=excluded.entry_price,
+                entry_qty=excluded.entry_qty,
+                total_qty=excluded.total_qty,
+                avg_price=excluded.avg_price,
+                trigger_price=excluded.trigger_price,
+                entry_order_ids=excluded.entry_order_ids,
+                recompra_order_ids=excluded.recompra_order_ids,
+                protection_order_id=excluded.protection_order_id,
+                working_type=excluded.working_type,
+                tp_filled_at_start=excluded.tp_filled_at_start,
+                clean_tp_enabled=excluded.clean_tp_enabled,
+                rearm_pending=0,
+                pending_order=NULL,
+                status='ACTIVE',
+                updated_at=excluded.updated_at
+        """, (
+            symbol, direction, risk_pct, risk_usd, dist_pct, num_recompras,
+            entry_price, entry_qty, total_qty, avg_price, trigger_price,
+            entry_json, recompra_json, protection_order_id, working_type,
+            tp_filled_at_start, int(clean_tp_enabled), now, now,
+        ))
+        conn.commit()
+
+
+def update_protection_orders(symbol: str, protection_order_id=_UNSET, recompra_order_ids=_UNSET,
+                             rearm_pending=_UNSET, working_type=_UNSET, pending_order=_UNSET,
+                             clean_tp_enabled=_UNSET):
+    fields = {
+        "protection_order_id": protection_order_id,
+        "recompra_order_ids": json.dumps(recompra_order_ids) if recompra_order_ids is not _UNSET else _UNSET,
+        "rearm_pending": rearm_pending,
+        "working_type": working_type,
+        "pending_order": pending_order,
+        "clean_tp_enabled": clean_tp_enabled,
+    }
+    changes = {key: value for key, value in fields.items() if value is not _UNSET}
+    changes["updated_at"] = datetime.now(timezone.utc).isoformat()
+    assignments = ", ".join(f"{key}=?" for key in changes)
+    with get_connection() as conn:
+        conn.execute(f"UPDATE protections SET {assignments} WHERE symbol=?", (*changes.values(), symbol))
+        conn.commit()
+
+
+def mark_protection_status(symbol: str, status: str):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("UPDATE protections SET status=?, updated_at=? WHERE symbol=?", (status, now, symbol))
+        conn.commit()
+
+
+def get_protection(symbol: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM protections WHERE symbol=?", (symbol,)).fetchone()
+        if row:
+            d = dict(row)
+            d["recompra_order_ids"] = json.loads(d["recompra_order_ids"])
+            d["entry_order_ids"] = json.loads(d.get("entry_order_ids", "[]"))
+            return d
+        return None
+
+
+def get_active_protections() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM protections WHERE status='ACTIVE'").fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["recompra_order_ids"] = json.loads(d["recompra_order_ids"])
+            d["entry_order_ids"] = json.loads(d.get("entry_order_ids", "[]"))
+            result.append(d)
+        return result
+
+
+# ─── Settings ─────────────────────────────────────────────────────────────────
+
+def get_setting(key: str, default=None):
+    with get_connection() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key: str, value):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """, (key, str(value)))
+        conn.commit()
+
+
+def is_dry_run_mode(default_env: bool) -> bool:
+    raw = get_setting("dry_run_mode")
+    if raw is None:
+        return default_env
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def set_dry_run_mode(enabled: bool) -> bool:
+    set_setting("dry_run_mode", "1" if enabled else "0")
+    return is_dry_run_mode(enabled)
+
+
+# ─── Notifications (reemplaza el historial de Telegram) ───────────────────────
+
+def save_notification(event_id: str, category: str, severity: str, symbol: str | None,
+                      title: str, message: str, payload: dict | None = None,
+                      created_at: str | None = None):
+    ts = created_at or datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO notifications (
+                id, category, severity, symbol, title, message, payload, is_read, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        """, (event_id, category, severity, symbol, title, message, json.dumps(payload or {}), ts))
+        # Conservar las últimas 300 notificaciones
+        conn.execute("""
+            DELETE FROM notifications WHERE id NOT IN (
+                SELECT id FROM notifications ORDER BY created_at DESC LIMIT 300
+            )
+        """)
+        conn.commit()
+
+
+def get_notifications(limit: int = 60) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = json.loads(d.get("payload") or "{}")
+            d["is_read"] = bool(d.get("is_read", 0))
+            out.append(d)
+        return out
+
+
+def mark_notifications_read(notification_ids: list[str] | None = None):
+    with get_connection() as conn:
+        if notification_ids:
+            placeholders = ",".join("?" for _ in notification_ids)
+            conn.execute(f"UPDATE notifications SET is_read=1 WHERE id IN ({placeholders})", notification_ids)
+        else:
+            conn.execute("UPDATE notifications SET is_read=1")
+        conn.commit()
+
+
+# ─── Market Alerts (Radar de Volatilidad) ─────────────────────────────────────
+
+def save_market_alert(alert_id: str, symbol: str, alert_type: str, var_30m: float | None,
+                      var_2m: float | None, quote_volume: float, price: float,
+                      vet_bucket: str, created_at: str | None = None):
+    ts = created_at or datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO market_alerts (
+                id, symbol, alert_type, var_30m, var_2m, quote_volume, price, vet_bucket, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (alert_id, symbol, alert_type, var_30m, var_2m, quote_volume, price, vet_bucket, ts))
+        conn.execute("""
+            DELETE FROM market_alerts WHERE id NOT IN (
+                SELECT id FROM market_alerts ORDER BY created_at DESC LIMIT 500
+            )
+        """)
+        conn.commit()
+
+
+def get_recent_market_alerts(limit: int = 80) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM market_alerts ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ─── Trade Cycles & Sync Queue (Puente Motor -> Journal) ──────────────────────
+
+def upsert_trade_cycle(symbol: str, cycle_id: str, direction: str, entry_price: float,
+                       entry_qty: float, risk_pct: float | None = None,
+                       risk_usd: float | None = None, trigger_price: float | None = None,
+                       take_profit: float | None = None, status: str = "OPEN",
+                       rebuy_count: int = 0):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO trade_cycles (
+                symbol, cycle_id, direction, status, entry_price, entry_qty,
+                risk_pct, risk_usd, trigger_price, take_profit, rebuy_count, started_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                cycle_id=excluded.cycle_id,
+                direction=excluded.direction,
+                status=excluded.status,
+                entry_price=excluded.entry_price,
+                entry_qty=excluded.entry_qty,
+                risk_pct=COALESCE(excluded.risk_pct, trade_cycles.risk_pct),
+                risk_usd=COALESCE(excluded.risk_usd, trade_cycles.risk_usd),
+                trigger_price=COALESCE(excluded.trigger_price, trade_cycles.trigger_price),
+                take_profit=COALESCE(excluded.take_profit, trade_cycles.take_profit),
+                rebuy_count=excluded.rebuy_count,
+                updated_at=excluded.updated_at
+        """, (symbol, cycle_id, direction, status, entry_price, entry_qty,
+              risk_pct, risk_usd, trigger_price, take_profit, rebuy_count, now, now))
+        conn.commit()
+
+
+def get_trade_cycle(symbol: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM trade_cycles WHERE symbol=?", (symbol,)).fetchone()
+        return dict(row) if row else None
+
+
+def delete_trade_cycle(symbol: str):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM trade_cycles WHERE symbol=?", (symbol,))
+        conn.commit()
+
+
+def enqueue_sync_event(event_type: str, payload: dict):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO sync_queue (event_type, payload, attempts, created_at) VALUES (?, ?, 0, ?)",
+            (event_type, json.dumps(payload), now),
+        )
+        conn.commit()
+
+
+def get_pending_sync_events(limit: int = 25) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM sync_queue ORDER BY id ASC LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = json.loads(d["payload"])
+            out.append(d)
+        return out
+
+
+def delete_sync_event(row_id: int):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM sync_queue WHERE id=?", (row_id,))
+        conn.commit()
+
+
+def increment_sync_attempt(row_id: int):
+    with get_connection() as conn:
+        conn.execute("UPDATE sync_queue SET attempts = attempts + 1 WHERE id=?", (row_id,))
+        conn.commit()

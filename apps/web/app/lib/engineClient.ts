@@ -1,0 +1,338 @@
+// app/lib/engineClient.ts
+
+export interface WatchdogState {
+  status: 'ok' | 'degraded' | 'down' | 'unknown';
+  latency_ms: number | null;
+  error_type: string | null;
+  reason: string | null;
+  hint: string | null;
+  last_ok_at: string | null;
+  down_since: string | null;
+  checked_at: string | null;
+}
+
+export interface BinanceAccountSummary {
+  walletBalance: number;
+  availableBalance: number;
+  unrealizedProfit: number;
+  marginBalance: number;
+  marginRatio: number;
+}
+
+export interface BinancePositionLeg {
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  positionSide: string;
+  amount: number;
+  entryPrice: number;
+  markPrice: number;
+  liquidationPrice: number;
+  unrealizedProfit: number;
+  leverage: number;
+  notional: number;
+}
+
+export interface ActiveProtection {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  risk_pct: number;
+  risk_usd: number;
+  dist_pct: number;
+  num_recompras: number;
+  entry_price: number;
+  entry_qty: number;
+  total_qty: number;
+  avg_price: number;
+  trigger_price: number;
+  entry_order_ids: number[];
+  recompra_order_ids: number[];
+  protection_order_id: number | null;
+  working_type: string | null;
+  rearm_pending: number;
+  clean_tp_enabled: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActiveHedge {
+  symbol: string;
+  lado: 'short' | 'long';
+  direction: 'down' | 'up';
+  new_dist: number;
+  sl_price: number | null;
+  tp_side: string;
+  tp_pos_side: string;
+  order_ids: number[];
+  tp_order_id: number | null;
+  sl_order_id: number | null;
+  filled_count?: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActiveTpMonitor {
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  take_profit: number;
+  order_id: number | null;
+  entry_price: number | null;
+  mode: 'clean' | 'manual';
+  status: string;
+}
+
+export type OperationalPhase =
+  | 'PENDING_ENTRY'
+  | 'UNPROTECTED'
+  | 'PROTECTED'
+  | 'HEDGED'
+  | 'DISMANTLING';
+
+export interface PositionGroup {
+  symbol: string;
+  long: BinancePositionLeg | null;
+  short: BinancePositionLeg | null;
+  unrealizedProfit: number;
+  markPrice: number;
+  leverage: number;
+  phase: OperationalPhase;
+  protection: ActiveProtection | null;
+  hedge: ActiveHedge | null;
+  tp: ActiveTpMonitor | null;
+  openOrdersCount: number;
+}
+
+export interface EngineNotification {
+  id: string;
+  category: string;
+  severity: 'info' | 'success' | 'warning' | 'error';
+  symbol: string | null;
+  title: string;
+  message: string;
+  payload: Record<string, unknown>;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface EngineConfig {
+  risk_pct: number;
+  dist_pct: number;
+  num_recompras: number;
+  working_type: 'MARK_PRICE' | 'CONTRACT_PRICE';
+}
+
+export interface RadarConfig {
+  enabled: boolean;
+  variacion_30m: number;
+  variacion_30m_lowvol: number;
+  variacion_fast_2m: number;
+  min_quote_vol: number;
+  top_simbolos: number;
+  sleep_ciclo: number;
+}
+
+export interface MarketAlertItem {
+  id: string;
+  symbol: string;
+  alert_type: string;
+  var_30m: number | null;
+  var_2m: number | null;
+  quote_volume: number;
+  price: number;
+  vet_bucket: string;
+  created_at: string;
+}
+
+export interface VetStats {
+  timezone: string;
+  current_bucket: string;
+  total: number;
+  buckets: { slot: string; count: number }[];
+}
+
+export interface EngineLogEntry {
+  timestamp: string;
+  level: string;
+  logger: string;
+  message: string;
+}
+
+export interface EngineSnapshot {
+  dry_run: boolean;
+  watchdog: WatchdogState;
+  account: BinanceAccountSummary;
+  vigilante_enabled: boolean;
+  config: EngineConfig;
+  radar_config: RadarConfig;
+  journal_link: { user_id: string | null; account_id: number | null };
+  positions: PositionGroup[];
+  active_counts: {
+    positions: number;
+    protections: number;
+    hedges: number;
+    tp_monitors: number;
+  };
+  notifications: EngineNotification[];
+}
+
+export interface PriceLevelItem {
+  tag: string;
+  price: number;
+  qty: number;
+  notional: number;
+}
+
+export interface EntryPlanPreview {
+  symbol: string;
+  order_type: 'MARKET' | 'LIMIT';
+  mode: 'by_trigger' | 'by_size';
+  direction: 'LONG' | 'SHORT';
+  balance: number;
+  risk_pct: number;
+  dist_pct: number;
+  num_recompras: number;
+  auto_protect: boolean;
+  working_type: string;
+  entry_price: number;
+  entry_qty: number;
+  levels: PriceLevelItem[];
+  total_qty: number;
+  avg_price: number;
+  trigger_price: number;
+  risk_usd_target: number;
+  risk_usd_effective: number;
+  entry_notional: number;
+  entry_margin: number;
+  total_notional: number;
+  total_margin: number;
+  leverage: number;
+  clean_tp: { price: number; pct: number; risk_distance: number } | null;
+  valid: boolean;
+  errors: string[];
+}
+
+export interface ProtectionPlanPreview {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  balance: number;
+  risk_pct: number;
+  risk_usd: number;
+  dist_pct: number;
+  num_recompras: number;
+  working_type: string;
+  levels: PriceLevelItem[];
+  total_qty: number;
+  avg_price: number;
+  trigger_price: number;
+  clean_tp: { price: number; pct: number; risk_distance: number } | null;
+  valid: boolean;
+  errors: string[];
+}
+
+export interface HedgePlanPreview {
+  symbol: string;
+  lado: 'short' | 'long';
+  direction: 'down' | 'up';
+  pct: number;
+  hedge_dist: number;
+  mult_distancia: number;
+  new_dist: number;
+  precio_inicio: number;
+  perdida_max_usd: number;
+  wallet_balance: number;
+  orders: { level: number; cantidad: number; precio: number; notional: number; valid: boolean }[];
+  total_cerrar: number;
+  total_cerrar_pct: number;
+  sl_price: number | null;
+  valid: boolean;
+  errors: string[];
+}
+
+export interface CandleBar {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api/engine/${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+    cache: 'no-store',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || `Error ${res.status}`);
+  }
+  return data as T;
+}
+
+export const engineApi = {
+  getState: () => request<EngineSnapshot>('api/state'),
+  getSymbols: () => request<{ symbols: { symbol: string; tickSize: string; stepSize: string; minNotional: string }[] }>('api/symbols'),
+  getTicker: (symbol: string) => request<{ symbol: string; price: number }>(`api/ticker/${encodeURIComponent(symbol)}`),
+  getKlines: (symbol: string, interval = '15m', limit = 200) =>
+    request<{ symbol: string; interval: string; candles: CandleBar[] }>(
+      `api/klines/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`
+    ),
+
+  previewEntry: (payload: Record<string, unknown>) =>
+    request<EntryPlanPreview>('api/entry/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  executeEntry: (payload: Record<string, unknown>) =>
+    request<Record<string, unknown>>('api/entry/execute', { method: 'POST', body: JSON.stringify(payload) }),
+
+  previewProtection: (payload: Record<string, unknown>) =>
+    request<ProtectionPlanPreview>('api/protection/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  placeProtection: (payload: Record<string, unknown>) =>
+    request<Record<string, unknown>>('api/protection/place', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelProtection: (symbol: string) =>
+    request<Record<string, unknown>>(`api/protection/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+
+  previewHedge: (payload: Record<string, unknown>) =>
+    request<HedgePlanPreview>('api/hedge/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  startHedge: (payload: Record<string, unknown>) =>
+    request<Record<string, unknown>>('api/hedge/start', { method: 'POST', body: JSON.stringify(payload) }),
+  abortHedge: (symbol: string) =>
+    request<Record<string, unknown>>(`api/hedge/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+  closeAllPositions: (symbol: string) =>
+    request<Record<string, unknown>>(`api/positions/${encodeURIComponent(symbol)}/close-all`, { method: 'POST' }),
+
+  startTp: (symbol: string, take_profit_pct: number) =>
+    request<Record<string, unknown>>('api/tp/start', {
+      method: 'POST',
+      body: JSON.stringify({ symbol, take_profit_pct }),
+    }),
+  cancelTp: (symbol: string) =>
+    request<Record<string, unknown>>(`api/tp/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+
+  getRadar: () => request<{ config: RadarConfig; stats: VetStats; alerts: MarketAlertItem[] }>('api/radar'),
+  updateRadarConfig: (payload: Partial<RadarConfig>) =>
+    request<{ config: RadarConfig }>('api/radar/config', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  updateConfig: (payload: Partial<EngineConfig>) =>
+    request<{ config: EngineConfig }>('api/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  toggleVigilante: (enabled: boolean) =>
+    request<{ vigilante_enabled: boolean }>('api/vigilante', { method: 'POST', body: JSON.stringify({ enabled }) }),
+  setDryRun: (dry_run: boolean) =>
+    request<{ dry_run: boolean }>('api/mode/dry-run', { method: 'POST', body: JSON.stringify({ dry_run }) }),
+  updateJournalLink: (user_id: string | null, account_id: number | null) =>
+    request<{ journal_link: { user_id: string | null; account_id: number | null } }>('api/journal-link', {
+      method: 'PUT',
+      body: JSON.stringify({ user_id, account_id }),
+    }),
+  markNotificationsRead: (ids?: string[]) =>
+    request<{ ok: boolean }>('api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) }),
+  getLogs: () => request<{ logs: EngineLogEntry[] }>('api/logs'),
+  safeShutdown: (force = false) =>
+    request<{ status: string; can_force?: boolean; errors: string[]; warnings: string[] }>('api/system/shutdown', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+};

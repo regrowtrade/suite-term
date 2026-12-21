@@ -1,0 +1,19 @@
+[
+  {
+    "date": "2026-12-18",
+    "mode": "redesign",
+    "depth": "full",
+    "scope": "app",
+    "shape": "app screen",
+    "genre": "modern-minimal",
+    "theme": "console",
+    "colourway": "graphite",
+    "deal": "manual",
+    "hero": "Stage (/)",
+    "nav": "edge-aligned hairline bar (/), collapsible graphite rail (app)",
+    "footer": "single-row hairline masthead (/)",
+    "signature": "joined 1px hairline graphite panels with live price ladder and diff-tinted positions/trades ledger",
+    "waived": [],
+    "prompt": "Binance Futures live trading terminal with candlestick chart, order ticket, hedge risk desk, market radar and trade journal"
+  }
+]

@@ -1,0 +1,22 @@
+{
+  "scanned": "2026-12-18",
+  "findings": {
+    "fonts": "Host Grotesk (400, 500) + Atkinson Hyperlegible Mono (400, 500) via app/globals.css",
+    "palette": "Hallmark Console OKLCH tokens in app/tokens.css (@theme static)",
+    "motion": "CSS transitions on color/opacity/transform only with prefers-reduced-motion fallback",
+    "spacing": "Tailwind v4 4px scale + --space-* tokens",
+    "framework": "Next.js 16.1.6 (App Router) + React 19 + Tailwind CSS v4"
+  },
+  "preserve": [
+    "All routes (/, /login, /terminal, /radar, /dashboard, /trades, /settings, /profile)",
+    "Server actions (app/actions.ts) and Neon PostgreSQL + Auth integration",
+    "Python engine WebSocket/REST stream (useEngineStream.tsx, engineClient.ts)",
+    "Brand logo asset (public/logo.png)"
+  ],
+  "introduce": [
+    "design.md (locked system)",
+    "apps/web/app/tokens.css",
+    "apps/web/app/base.css",
+    "Hallmark Console (graphite) visual language across all screens and dialogs"
+  ]
+}

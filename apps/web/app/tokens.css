@@ -1,0 +1,130 @@
+/* Hallmark · Console (graphite + paper) · dual-mode tokens */
+
+@theme static {
+  /* Default: Dark (Console graphite) */
+  --color-paper: oklch(17% 0.008 250);
+  --color-paper-2: oklch(21% 0.009 250);
+  --color-paper-3: oklch(13.5% 0.007 250);
+
+  --color-ink: oklch(95% 0.005 250);
+  --color-ink-2: oklch(83% 0.008 250);
+  --color-muted: oklch(71% 0.01 250);
+
+  --color-rule: oklch(31% 0.01 250);
+  --color-rule-2: oklch(42% 0.012 250);
+
+  /* Amber: operator / primary control / human trigger */
+  --color-accent: oklch(82% 0.15 80);
+  --color-accent-ink: oklch(18% 0.04 75);
+  --color-accent-soft: oklch(29% 0.05 80);
+  --color-focus: oklch(82% 0.15 80);
+
+  /* Cool blue: instrument / automated engine / active selection */
+  --color-cool: oklch(77% 0.12 245);
+  --color-cool-soft: oklch(29% 0.05 245);
+
+  /* Status & diff washes */
+  --color-ok: oklch(76% 0.15 150);
+  --color-ok-soft: oklch(24.5% 0.03 150);
+  --color-bad: oklch(70% 0.17 25);
+  --color-bad-soft: oklch(24.5% 0.035 25);
+
+  /* Semantic aliases */
+  --color-background: oklch(17% 0.008 250);
+  --color-foreground: oklch(95% 0.005 250);
+
+  /* Typefaces (two families: Host Grotesk + Atkinson Hyperlegible Mono) */
+  --font-display: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii & shadows */
+  --radius-card: 10px;
+  --radius-pill: 6px;
+  --radius-chip: 4px;
+  --shadow-card: none;
+
+  /* Display tracking */
+  --tracking-display: -0.03em;
+
+  /* Easings */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+:root {
+  --rule-hair: 1px;
+  --display-weight: 500;
+
+  /* Type scale */
+  --text-2xs: 0.75rem;
+  --text-caption: 0.8125rem;
+  --text-body: 0.9375rem;
+  --text-lead: 1.0625rem;
+  --text-title: 1.25rem;
+  --text-section: 2rem;
+  --text-display-s: clamp(2rem, 3.6vw, 3rem);
+  --text-display: clamp(2.5rem, 5vw, 4.25rem);
+
+  /* Spacing scale */
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 144px;
+
+  /* Container & motion */
+  --container-app: 1520px;
+  --container-page: 1360px;
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --dur-long: 320ms;
+
+  /* Z layers */
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+}
+
+/* Light Mode (Console paper colourway — re-derived OKLCH with verified >= 4.5:1 contrast) */
+:root[data-mode="light"] {
+  --color-paper: oklch(97.2% 0.005 250);
+  --color-paper-2: oklch(99.2% 0.003 250);
+  --color-paper-3: oklch(93.6% 0.007 250);
+
+  --color-ink: oklch(18% 0.012 250);
+  --color-ink-2: oklch(34% 0.012 250);
+  --color-muted: oklch(46% 0.012 250);
+
+  --color-rule: oklch(85% 0.008 250);
+  --color-rule-2: oklch(72% 0.01 250);
+
+  --color-accent: oklch(54% 0.14 72);
+  --color-accent-ink: oklch(98.5% 0.005 80);
+  --color-accent-soft: oklch(93% 0.04 80);
+  --color-focus: oklch(54% 0.14 72);
+
+  --color-cool: oklch(48% 0.14 248);
+  --color-cool-soft: oklch(92% 0.035 245);
+
+  --color-ok: oklch(44% 0.14 150);
+  --color-ok-soft: oklch(93% 0.035 150);
+  --color-bad: oklch(49% 0.17 25);
+  --color-bad-soft: oklch(93.5% 0.035 25);
+
+  --color-background: oklch(97.2% 0.005 250);
+  --color-foreground: oklch(18% 0.012 250);
+}
