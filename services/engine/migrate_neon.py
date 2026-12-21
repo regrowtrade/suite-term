@@ -18,6 +18,11 @@ STATEMENTS = [
     "ALTER TABLE trades ADD COLUMN IF NOT EXISTS funding_fee NUMERIC;",
     "ALTER TABLE trades ADD COLUMN IF NOT EXISTS notes TEXT;",
     "ALTER TABLE trades ADD COLUMN IF NOT EXISTS tags TEXT;",
+    "CREATE TABLE IF NOT EXISTS engine_sync_receipts (event_id TEXT PRIMARY KEY);",
+    """
+    CREATE INDEX IF NOT EXISTS trades_user_account_effective_date_idx
+    ON trades (user_id, account_id, (coalesce(exit_date, entry_date)));
+    """,
     """
     CREATE TABLE IF NOT EXISTS trade_events (
         id SERIAL PRIMARY KEY,

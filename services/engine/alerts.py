@@ -28,7 +28,7 @@ DEFAULT_RADAR_CONFIG = {
 }
 
 SLEEP_ENTRE_KLINES = 0.1
-REFRESH_SIMBOLOS_CADA = 600
+KLINE_TTL = 60
 
 VET_TIMEZONE = ZoneInfo("America/Caracas")
 VET_SLOTS = [
@@ -42,8 +42,8 @@ VET_SLOTS = [
 
 alert_stats: dict[str, int] = defaultdict(int)
 _ultimo_reset_diario = ""
-_simbolos_usdt: list[str] = []
-_simbolos_last_refresh = 0.0
+_next_klines_at: dict[str, float] = {}
+_rate_limited_until = 0.0
 _last_alert_ts: dict[tuple[str, str], float] = {}
 ALERT_COOLDOWN_SEC = 180
 
@@ -118,32 +118,32 @@ def hydrate_today_stats():
             continue
 
 
-async def cargar_simbolos_usdt():
-    global _simbolos_usdt, _simbolos_last_refresh
-    ahora = time.time()
-    if (ahora - _simbolos_last_refresh > REFRESH_SIMBOLOS_CADA) or not _simbolos_usdt:
-        try:
-            lista_ticks = await asyncio.to_thread(binance_client.futures_symbol_ticker)
-            _simbolos_usdt = [t["symbol"] for t in lista_ticks if t["symbol"].endswith("USDT")]
-            _simbolos_last_refresh = ahora
-            logger.info(f"[Radar] Símbolos USDT actualizados: {len(_simbolos_usdt)}")
-        except Exception as e:
-            logger.error(f"[Radar] No se pudo cargar símbolos: {e}")
-    return _simbolos_usdt
+def _pause_radar(error: BinanceAPIException):
+    global _rate_limited_until
+    retry_after = error.response.headers.get("Retry-After", "")
+    delay = max(30, int(retry_after)) if retry_after.isdigit() else 60
+    _rate_limited_until = time.monotonic() + delay
+    logger.warning("[Radar] Binance limitó las consultas; pausa de %ss.", delay)
 
 
 async def get_klines_safe(symbol: str, limit: int = 30):
+    if _next_klines_at.get(symbol, 0) > time.monotonic():
+        return None  # Este conjunto de velas ya fue evaluado.
     try:
-        return await asyncio.to_thread(
+        candles = await asyncio.to_thread(
             binance_client.futures_klines, symbol=symbol, interval="1m", limit=limit
         )
+        if candles:
+            _next_klines_at[symbol] = time.monotonic() + KLINE_TTL
+        return candles
     except BinanceAPIException as e:
-        if e.status_code == 429:
-            logger.warning("[Radar] Rate limit alcanzado. Pausando 10s...")
-            await asyncio.sleep(10)
+        if e.status_code in (418, 429) or e.code == -1003:
+            _pause_radar(e)
         return None
     except Exception:
         return None
+    finally:
+        await asyncio.sleep(SLEEP_ENTRE_KLINES)
 
 
 def evaluar_alerta(symbol: str, klines, info_24h: dict, cfg: dict) -> dict | None:
@@ -209,24 +209,31 @@ def _check_daily_reset():
 
 async def ciclo_radar():
     cfg = load_radar_config()
-    if not cfg["enabled"]:
+    now = time.monotonic()
+    if not cfg["enabled"] or now < _rate_limited_until:
         return
 
     _check_daily_reset()
-    simbolos = await cargar_simbolos_usdt()
-    if not simbolos:
-        return
-
-    info24_list = await asyncio.to_thread(binance_client.futures_ticker)
-    info24_map = {x["symbol"]: x for x in info24_list if x["symbol"] in simbolos}
+    for symbol, deadline in list(_next_klines_at.items()):
+        if deadline <= now:
+            del _next_klines_at[symbol]
+    try:
+        info24_list = await asyncio.to_thread(binance_client.futures_ticker)
+    except BinanceAPIException as e:
+        if e.status_code in (418, 429) or e.code == -1003:
+            _pause_radar(e)
+            return
+        raise
 
     candidatos = sorted(
-        info24_map.values(),
+        (ticker for ticker in info24_list if ticker["symbol"].endswith("USDT")),
         key=lambda x: float(x["quoteVolume"]),
         reverse=True,
     )[: cfg["top_simbolos"]]
 
     for item in candidatos:
+        if time.monotonic() < _rate_limited_until:
+            break
         symbol = item["symbol"]
         klines = await get_klines_safe(symbol)
         if klines:
@@ -261,7 +268,6 @@ async def ciclo_radar():
                     payload=alert,
                     persist=False,
                 )
-        await asyncio.sleep(SLEEP_ENTRE_KLINES)
 
 
 async def run_alerts():

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from binance.exceptions import BinanceAPIException
 
-from config import binance_client, logger
+from config import BINANCE_CONFIGURED, binance_client, logger
 from event_bus import event_bus
 
 CHECK_INTERVAL = 15
@@ -50,13 +50,13 @@ def describe_failure(e: Exception) -> tuple[str, str, str]:
             return (
                 "auth",
                 f"Binance rechazó la clave de API (error {e.code}).{ip_txt}",
-                "Revisa que la VPN esté conectada o que esa IP esté autorizada en tu clave de Binance.",
+                "Comprueba que la clave tiene permiso para Futures y que la IP de salida está autorizada.",
             )
         if e.code == -1021:
             return (
                 "auth",
                 "La hora del equipo no coincide con Binance (error -1021).",
-                "Sincroniza la fecha y hora de Windows.",
+                "Verifica que el reloj del servidor esté sincronizado.",
             )
         if e.code == -1003:
             return (
@@ -88,6 +88,11 @@ def format_duration(seconds: float) -> str:
 
 
 async def watchdog_task():
+    if not BINANCE_CONFIGURED:
+        WATCHDOG_STATE.update(
+            status="unknown", reason="No hay claves de Binance configuradas.", hint=None,
+        )
+        return
     down_since_mono = None
     noticed = False
     last_notice = 0.0

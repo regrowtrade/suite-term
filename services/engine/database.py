@@ -1,15 +1,24 @@
 import sqlite3
 import json
-from pathlib import Path
+import os
 from datetime import datetime, timezone
+from uuid import uuid4
 from config import BASE_DIR, logger
 
-DB_FILE = str(BASE_DIR / "hedge_state.db")
+DB_FILE = os.getenv("ENGINE_DB_PATH") or str(BASE_DIR / "hedge_state.db")
 _UNSET = object()
 
 
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
 def get_connection():
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, factory=ClosingConnection)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -132,8 +141,28 @@ def init_db():
                 event_type TEXT NOT NULL,
                 payload TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                event_id TEXT
             )
+        """)
+        columns = {row["name"] for row in cursor.execute("PRAGMA table_info(sync_queue)")}
+        if "event_id" not in columns:
+            cursor.execute("ALTER TABLE sync_queue ADD COLUMN event_id TEXT")
+        cursor.execute("UPDATE sync_queue SET event_id=lower(hex(randomblob(16))) WHERE event_id IS NULL")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS entry_operations (
+                client_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                request TEXT NOT NULL,
+                plan TEXT NOT NULL,
+                status TEXT NOT NULL,
+                result TEXT,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS entry_in_progress
+            ON entry_operations(symbol) WHERE status IN ('SUBMITTING', 'ACCEPTED', 'PROTECTING', 'REVIEW')
         """)
         conn.commit()
     logger.info("Base de datos SQLite del motor inicializada correctamente.")
@@ -426,6 +455,34 @@ def set_dry_run_mode(enabled: bool) -> bool:
     return is_dry_run_mode(enabled)
 
 
+def get_entry_operation(client_id: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM entry_operations WHERE client_id=?", (client_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_pending_entries() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM entry_operations WHERE status IN ('SUBMITTING', 'ACCEPTED', 'PROTECTING', 'REVIEW')
+        """).fetchall()
+    return [dict(row) for row in rows]
+
+
+def reserve_entry(client_id: str, symbol: str, request: str, plan: dict):
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO entry_operations VALUES (?, ?, ?, ?, 'SUBMITTING', NULL, ?)
+        """, (client_id, symbol, request, json.dumps(plan), datetime.now(timezone.utc).isoformat()))
+
+
+def update_entry(client_id: str, status: str, result: dict):
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE entry_operations SET status=?, result=?, updated_at=? WHERE client_id=?
+        """, (status, json.dumps(result), datetime.now(timezone.utc).isoformat(), client_id))
+
+
 # ─── Notifications (reemplaza el historial de Telegram) ───────────────────────
 
 def save_notification(event_id: str, category: str, severity: str, symbol: str | None,
@@ -505,7 +562,7 @@ def upsert_trade_cycle(symbol: str, cycle_id: str, direction: str, entry_price: 
                        entry_qty: float, risk_pct: float | None = None,
                        risk_usd: float | None = None, trigger_price: float | None = None,
                        take_profit: float | None = None, status: str = "OPEN",
-                       rebuy_count: int = 0):
+                       rebuy_count: int = 0, *, event: tuple[str, dict] | None = None):
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
         conn.execute("""
@@ -526,8 +583,9 @@ def upsert_trade_cycle(symbol: str, cycle_id: str, direction: str, entry_price: 
                 rebuy_count=excluded.rebuy_count,
                 updated_at=excluded.updated_at
         """, (symbol, cycle_id, direction, status, entry_price, entry_qty,
-              risk_pct, risk_usd, trigger_price, take_profit, rebuy_count, now, now))
-        conn.commit()
+               risk_pct, risk_usd, trigger_price, take_profit, rebuy_count, now, now))
+        if event:
+            _enqueue_sync_event(conn, *event)
 
 
 def get_trade_cycle(symbol: str) -> dict | None:
@@ -536,20 +594,39 @@ def get_trade_cycle(symbol: str) -> dict | None:
         return dict(row) if row else None
 
 
-def delete_trade_cycle(symbol: str):
-    with get_connection() as conn:
-        conn.execute("DELETE FROM trade_cycles WHERE symbol=?", (symbol,))
-        conn.commit()
-
-
 def enqueue_sync_event(event_type: str, payload: dict):
-    now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
-        conn.execute(
-            "INSERT INTO sync_queue (event_type, payload, attempts, created_at) VALUES (?, ?, 0, ?)",
-            (event_type, json.dumps(payload), now),
-        )
-        conn.commit()
+        _enqueue_sync_event(conn, event_type, payload)
+
+
+def _enqueue_sync_event(conn, event_type: str, payload: dict):
+    conn.execute(
+        "INSERT INTO sync_queue (event_type, payload, created_at, event_id) VALUES (?, ?, ?, ?)",
+        (event_type, json.dumps(payload), datetime.now(timezone.utc).isoformat(), uuid4().hex),
+    )
+
+
+def close_trade_cycle(symbol: str, payload: dict):
+    with get_connection() as conn:
+        _enqueue_sync_event(conn, "CYCLE_CLOSED", payload)
+        conn.execute("DELETE FROM trade_cycles WHERE symbol=?", (symbol,))
+
+
+def journal_has_pending_trades() -> bool:
+    with get_connection() as conn:
+        return bool(conn.execute("""
+            SELECT EXISTS(SELECT 1 FROM trade_cycles)
+                OR EXISTS(SELECT 1 FROM sync_queue WHERE event_type != 'MARKET_ALERT')
+        """).fetchone()[0])
+
+
+def get_sync_queue_status() -> dict:
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT count(*) AS pending, min(created_at) AS oldest_at, max(attempts) AS max_attempts
+            FROM sync_queue
+        """).fetchone()
+    return dict(row)
 
 
 def get_pending_sync_events(limit: int = 25) -> list[dict]:
@@ -575,3 +652,8 @@ def increment_sync_attempt(row_id: int):
     with get_connection() as conn:
         conn.execute("UPDATE sync_queue SET attempts = attempts + 1 WHERE id=?", (row_id,))
         conn.commit()
+
+
+def save_sync_payload(row_id: int, payload: dict):
+    with get_connection() as conn:
+        conn.execute("UPDATE sync_queue SET payload=? WHERE id=?", (json.dumps(payload), row_id))

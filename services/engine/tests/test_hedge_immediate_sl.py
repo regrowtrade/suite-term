@@ -25,7 +25,7 @@ class ImmediateStopTests(unittest.IsolatedAsyncioTestCase):
             coro.close()
             return Mock()
 
-        with patch.object(hedge_manager, "DRY_RUN", False), \
+        with patch.object(hedge_manager, "is_dry_run_mode", return_value=False), \
              patch.object(hedge_manager.binance_cache, "get_filters", return_value=filters), \
              patch.object(hedge_manager, "async_get_wallet_balance", AsyncMock(return_value=1000.0)), \
              patch.object(hedge_manager, "get_hedge", return_value=None), \

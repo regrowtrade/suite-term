@@ -13,6 +13,7 @@ import {
 import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePositionsPanel';
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 const QUICK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT'];
 
@@ -43,7 +44,26 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
 
 function TerminalContent() {
   const searchParams = useSearchParams();
-  const { snapshot, engineOnline } = useEngine();
+  const { snapshot, engineOnline, refreshSnapshot } = useEngine();
+  const [entryToReview, setEntryToReview] = useState<NonNullable<typeof snapshot>['pending_entries'][number] | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  async function confirmEntryReview() {
+    if (!entryToReview) return;
+    setReviewBusy(true);
+    setReviewError(null);
+    try {
+      await engineApi.resolveEntry(entryToReview.client_id);
+      setEntryToReview(null);
+      await refreshSnapshot();
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : 'No se pudo confirmar la revisión.');
+      setEntryToReview(null);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
 
   const showChart = useSyncExternalStore(
     subscribeChartPref,
@@ -71,19 +91,25 @@ function TerminalContent() {
   const [symbol, setSymbol] = useState(normalizedParam || 'BTCUSDT');
   const [symbolInput, setSymbolInput] = useState(normalizedParam || 'BTCUSDT');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('entry');
-  const [tickerPrice, setTickerPrice] = useState<number | null>(null);
+  const [ticker, setTicker] = useState<{ symbol: string; price: number } | null>(null);
+  const tickerPrice = ticker?.symbol === symbol ? ticker.price : null;
   const [refreshingTicker, setRefreshingTicker] = useState(false);
   const [pickedChartPrice, setPickedChartPrice] = useState<number | null>(null);
-  const [previewLines, setPreviewLines] = useState<ChartPriceLineSpec[]>([]);
+  const [preview, setPreview] = useState<{ symbol: string; lines: ChartPriceLineSpec[] } | null>(null);
+  const updatePreviewLines = useCallback((lines: ChartPriceLineSpec[]) => {
+    setPreview({ symbol, lines });
+  }, [symbol]);
 
   useEffect(() => {
-    if (normalizedParam && normalizedParam !== symbol) {
+    if (normalizedParam) {
       queueMicrotask(() => {
         setSymbol(normalizedParam);
         setSymbolInput(normalizedParam);
+        setPickedChartPrice(null);
+        setPreview(null);
       });
     }
-  }, [normalizedParam, symbol]);
+  }, [normalizedParam]);
 
   const currentPosition = useMemo(
     () => snapshot?.positions.find((p) => p.symbol === symbol) || null,
@@ -98,7 +124,7 @@ function TerminalContent() {
       try {
         const res = await engineApi.getTicker(targetSym);
         if (Number.isFinite(res.price) && res.price > 0) {
-          setTickerPrice(res.price);
+          setTicker({ symbol: targetSym, price: res.price });
         }
       } catch {
         // Silent fallback if engine offline or symbol invalid
@@ -116,7 +142,7 @@ function TerminalContent() {
       .getTicker(symbol)
       .then((res) => {
         if (!cancelled && Number.isFinite(res.price) && res.price > 0) {
-          setTickerPrice(res.price);
+          setTicker({ symbol, price: res.price });
         }
       })
       .catch(() => {
@@ -204,8 +230,8 @@ function TerminalContent() {
         dashed: true,
       });
     }
-    return [...lines, ...previewLines];
-  }, [currentPosition, previewLines]);
+    return preview?.symbol === symbol ? [...lines, ...preview.lines] : lines;
+  }, [currentPosition, preview, symbol]);
 
   const applySymbol = (raw: string) => {
     const clean = raw.trim().toUpperCase();
@@ -213,15 +239,17 @@ function TerminalContent() {
     const normalized = clean.endsWith('USDT') ? clean : `${clean}USDT`;
     setSymbol(normalized);
     setSymbolInput(normalized);
-    setTickerPrice(null);
-    setPreviewLines([]);
+    setTicker(null);
+    setPickedChartPrice(null);
+    setPreview(null);
   };
 
   const handlePositionAction = (sym: string, tab: WorkspaceTab) => {
     setSymbol(sym);
     setSymbolInput(sym);
     setActiveTab(tab);
-    setPreviewLines([]);
+    if (sym !== symbol) setPickedChartPrice(null);
+    setPreview(null);
   };
 
   const acc = snapshot?.account;
@@ -240,6 +268,31 @@ function TerminalContent() {
 
   return (
     <div className="space-y-4">
+      {snapshot?.pending_entries.map((entry) => (
+        <div key={entry.client_id} className="console-panel border-accent p-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm text-ink">
+              {entry.symbol}: {entry.status === 'REVIEW' ? 'revisión manual requerida en Binance' : 'entrada pendiente de confirmación'}
+            </p>
+            <p className="text-xs text-muted break-all">ID de la orden: {entry.client_id}</p>
+          </div>
+          {entry.status === 'REVIEW' && (
+            <button type="button" className="btn-quiet" onClick={() => setEntryToReview(entry)}>
+              Confirmar revisión
+            </button>
+          )}
+        </div>
+      ))}
+      {reviewError && <p role="alert" className="text-sm text-bad">{reviewError}</p>}
+      <ConfirmModal
+        isOpen={entryToReview !== null}
+        title={`Confirmar revisión de ${entryToReview?.symbol ?? ''}`}
+        description="Comprueba en Binance la entrada, la posición y las órdenes de protección. Confirma solo cuando hayas resuelto cualquier exposición pendiente. Esto desbloquea nuevas entradas y no envía órdenes."
+        variant="warning"
+        loading={reviewBusy}
+        onClose={() => setEntryToReview(null)}
+        onConfirm={confirmEntryReview}
+      />
       {/* JOINED CONSOLE TELEMETRY STRIP */}
       <div className="console-panels grid-cols-2 lg:grid-cols-4">
         <div className="px-4 py-3.5">
@@ -394,7 +447,7 @@ function TerminalContent() {
             <PriceLadderChart
               symbol={symbol}
               priceLines={chartLines}
-              onLastPrice={setTickerPrice}
+              onLastPrice={(price) => setTicker(price === null ? null : { symbol, price })}
               onSelectPrice={setPickedChartPrice}
             />
           ) : (
@@ -467,13 +520,14 @@ function TerminalContent() {
 
         <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
           <ActionWorkspace
+            key={symbol}
             symbol={symbol}
             livePrice={livePrice}
             pickedChartPrice={pickedChartPrice}
             activeTab={activeTab}
             onTabChange={setActiveTab}
             position={currentPosition}
-            onPreviewLinesChange={setPreviewLines}
+            onPreviewLinesChange={updatePreviewLines}
           />
         </div>
       </div>

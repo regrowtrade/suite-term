@@ -4,22 +4,38 @@
 import { db } from '@/app/lib/db';
 // CORRECCIÓN: Quitamos 'user' de los imports. Solo usamos tus tablas de negocio.
 import { trades, accounts, userProfiles, tradeEvents } from '@/db/schema';
-import { desc, asc, eq, and, isNotNull } from 'drizzle-orm';
+import { desc, asc, eq, and, isNotNull, inArray, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { requireSessionUser } from './lib/authServer';
+
+async function requireOwnedAccount(userId: string, accountId: number) {
+  const [account] = await db.select({ id: accounts.id }).from(accounts)
+    .where(and(eq(accounts.userId, userId), eq(accounts.id, accountId)));
+  if (!account) throw new Error('Cuenta no autorizada');
+}
+
+function ownedTrades(userId: string) {
+  return and(
+    eq(trades.userId, userId),
+    inArray(trades.accountId, db.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, userId))),
+  );
+}
 
 // --- ACCOUNT ACTIONS ---
 
 export async function getAccounts(userId: string) {
   try {
+    await requireSessionUser(userId);
     const data = await db.select().from(accounts).where(eq(accounts.userId, userId));
     return { success: true, data };
-  } catch (error) {
+  } catch {
     return { success: false, data: [] };
   }
 }
 
 export async function createAccount(userId: string, name: string, balance: string) {
   try {
+    await requireSessionUser(userId);
     const [newAcc] = await db.insert(accounts).values({
       userId,
       name,
@@ -37,11 +53,12 @@ export async function createAccount(userId: string, name: string, balance: strin
 
 export async function getTrades(userId: string, accountId: number) {
   try {
+    await requireSessionUser(userId);
     const data = await db.select().from(trades)
-      .where(and(eq(trades.userId, userId), eq(trades.accountId, accountId)))
+      .where(and(ownedTrades(userId), eq(trades.accountId, accountId)))
       .orderBy(desc(trades.entryDate));
     return { success: true, data };
-  } catch (error) {
+  } catch {
     return { success: false, data: [] };
   }
 }
@@ -55,7 +72,6 @@ function parseNum(val: string | number | null | undefined): number | null {
 }
 
 export async function createTrade(formData: FormData) {
-  const userId = formData.get('userId') as string;
   const accountId = Number(formData.get('accountId'));
   const symbol = formData.get('symbol') as string;
   const type = formData.get('type') as string;
@@ -155,6 +171,8 @@ export async function createTrade(formData: FormData) {
   }
 
   try {
+    const userId = await requireSessionUser();
+    await requireOwnedAccount(userId, accountId);
     await db.insert(trades).values({
       userId,
       accountId,
@@ -286,7 +304,7 @@ export async function updateTrade(formData: FormData) {
     }
   
     try {
-      const updateData: any = {
+      const updateData = {
         symbol: symbol.toUpperCase(),
         type,
         strategy,
@@ -308,7 +326,10 @@ export async function updateTrade(formData: FormData) {
         hedgePnlPercent: hedgeStatus === 'MANAGING' ? null : hedgePnlPercentStr,
       };
 
-      await db.update(trades).set(updateData).where(eq(trades.id, id));
+      const userId = await requireSessionUser();
+      const [updated] = await db.update(trades).set(updateData)
+        .where(and(eq(trades.id, id), ownedTrades(userId))).returning({ id: trades.id });
+      if (!updated) return { success: false, error: 'Operación no encontrada' };
   
       revalidatePath('/');
       return { success: true };
@@ -320,10 +341,13 @@ export async function updateTrade(formData: FormData) {
 
 export async function deleteTrade(id: number) {
     try {
-        await db.delete(trades).where(eq(trades.id, id));
+        const userId = await requireSessionUser();
+        const [deleted] = await db.delete(trades)
+          .where(and(eq(trades.id, id), ownedTrades(userId))).returning({ id: trades.id });
+        if (!deleted) return { success: false, error: 'Operación no encontrada' };
         revalidatePath('/');
         return { success: true };
-    } catch(error) {
+    } catch {
         return { success: false, error: 'Failed to delete' };
     }
 }
@@ -331,6 +355,7 @@ export async function deleteTrade(id: number) {
 // 6. Get Stats (con soporte opcional de rango temporal y métricas de fees/recompras)
 export async function getStats(userId: string, accountId: number, daysRange?: number) {
   try {
+    await requireSessionUser(userId);
     const [account] = await db.select().from(accounts)
       .where(and(
         eq(accounts.id, accountId), 
@@ -341,18 +366,18 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
     
     const initialBalance = Number(account.initialBalance);
 
-    // Obtener todos los trades de la cuenta
-    let accountTrades = await db.select().from(trades)
-      .where(and(eq(trades.userId, userId), eq(trades.accountId, accountId)))
+    const cutoff = daysRange && Number.isFinite(daysRange) && daysRange > 0
+      ? new Date(Date.now() - daysRange * 86_400_000)
+      : null;
+    const accountTrades = await db.select().from(trades)
+      .where(and(
+        eq(trades.userId, userId),
+        eq(trades.accountId, accountId),
+        cutoff && Number.isFinite(cutoff.getTime())
+          ? sql`coalesce(${trades.exitDate}, ${trades.entryDate}) >= ${cutoff.toISOString()}::timestamp`
+          : undefined,
+      ))
       .orderBy(trades.entryDate);
-
-    if (daysRange && daysRange > 0) {
-      const cutoff = Date.now() - daysRange * 24 * 60 * 60 * 1000;
-      accountTrades = accountTrades.filter((t) => {
-        const dt = t.exitDate || t.entryDate;
-        return dt ? new Date(dt).getTime() >= cutoff : true;
-      });
-    }
 
     // Trades currently being managed in Hedge Mode (cobertura activada y en gestión)
     const managingTrades = accountTrades.filter(t => 
@@ -498,9 +523,11 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
 
 export async function updateInitialBalance(userId: string, accountId: number, newBalance: string) {
   try {
-    await db.update(accounts)
+    await requireSessionUser(userId);
+    const [updated] = await db.update(accounts)
       .set({ initialBalance: newBalance })
-      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId)));
+      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId))).returning({ id: accounts.id });
+    if (!updated) return { success: false, error: 'Cuenta no autorizada' };
 
     revalidatePath('/');
     return { success: true };
@@ -512,6 +539,7 @@ export async function updateInitialBalance(userId: string, accountId: number, ne
 
 export async function getCalendarData(userId: string, accountId: number) {
   try {
+    await requireSessionUser(userId);
     const accountTrades = await db.select({
       entryDate: trades.entryDate,
       exitDate: trades.exitDate,
@@ -523,7 +551,7 @@ export async function getCalendarData(userId: string, accountId: number) {
     })
     .from(trades)
     .where(and(
-      eq(trades.userId, userId),
+      ownedTrades(userId),
       eq(trades.accountId, accountId)
     ));
 
@@ -561,6 +589,7 @@ export async function getCalendarData(userId: string, accountId: number) {
 
 export async function getStrategyStats(userId: string, accountId: number) {
   try {
+    await requireSessionUser(userId);
     const accountTrades = await db.select({
       strategy: trades.strategy,
       pnl: trades.pnl,
@@ -571,7 +600,7 @@ export async function getStrategyStats(userId: string, accountId: number) {
     })
     .from(trades)
     .where(and(
-      eq(trades.userId, userId),
+      ownedTrades(userId),
       eq(trades.accountId, accountId),
       isNotNull(trades.strategy)
     ));
@@ -606,10 +635,11 @@ export async function getStrategyStats(userId: string, accountId: number) {
 // 9. Get Hedge Analytics
 export async function getHedgeStats(userId: string, accountId: number) {
   try {
+    await requireSessionUser(userId);
     const hedgeTrades = await db.select()
       .from(trades)
       .where(and(
-        eq(trades.userId, userId),
+        ownedTrades(userId),
         eq(trades.accountId, accountId),
         eq(trades.isHedge, true)
       ))
@@ -775,6 +805,7 @@ export async function getHedgeStats(userId: string, accountId: number) {
 // 10. Get User Profile (SOLO PERFIL EXTENDIDO)
 export async function getUserProfile(userId: string) {
   try {
+    await requireSessionUser(userId);
     // Solo consultamos userProfiles. 
     // El nombre y email los debes sacar de useAuth() en el cliente.
     const [profile] = await db.select().from(userProfiles)
@@ -793,7 +824,6 @@ export async function getUserProfile(userId: string) {
 
 // 11. Update User Profile (SOLO PERFIL EXTENDIDO)
 export async function updateUserProfile(formData: FormData) {
-  const userId = formData.get('userId') as string;
   // Nota: Ya no actualizamos el 'name' aquí porque está en la tabla 'user' que no importamos.
   // Si quieres cambiar el nombre, usa authClient.updateUser() en el cliente.
   const bio = formData.get('bio') as string;
@@ -801,6 +831,7 @@ export async function updateUserProfile(formData: FormData) {
   const location = formData.get('location') as string;
 
   try {
+    const userId = await requireSessionUser();
     // Solo hacemos Upsert en userProfiles
     await db.insert(userProfiles).values({
       userId: userId,
@@ -831,12 +862,15 @@ export async function updateUserProfile(formData: FormData) {
 
 export async function setBinanceSyncedAccount(userId: string, accountId: number) {
   try {
+    await requireSessionUser(userId);
+    if (userId !== process.env.ENGINE_OPERATOR_USER_ID) throw new Error('Operador no autorizado');
+    await requireOwnedAccount(userId, accountId);
     await db.update(accounts)
-      .set({ isBinanceSynced: false })
+      .set({
+        isBinanceSynced: sql`${accounts.id} = ${accountId}`,
+        exchange: sql`case when ${accounts.id} = ${accountId} then 'BINANCE_FUTURES' else ${accounts.exchange} end`,
+      })
       .where(eq(accounts.userId, userId));
-    await db.update(accounts)
-      .set({ isBinanceSynced: true, exchange: 'BINANCE_FUTURES' })
-      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId)));
     revalidatePath('/');
     return { success: true };
   } catch (error) {
@@ -847,9 +881,11 @@ export async function setBinanceSyncedAccount(userId: string, accountId: number)
 
 export async function getTradeEvents(tradeId: number) {
   try {
+    const userId = await requireSessionUser();
     const data = await db.select()
       .from(tradeEvents)
-      .where(eq(tradeEvents.tradeId, tradeId))
+      .where(inArray(tradeEvents.tradeId, db.select({ id: trades.id }).from(trades)
+        .where(and(eq(trades.id, tradeId), ownedTrades(userId)))))
       .orderBy(asc(tradeEvents.createdAt));
     return { success: true, data };
   } catch (error) {
@@ -863,13 +899,15 @@ export async function updateTradeJournalMeta(
   meta: { strategy?: string | null; notes?: string | null; tags?: string | null }
 ) {
   try {
-    await db.update(trades)
+    const userId = await requireSessionUser();
+    const [updated] = await db.update(trades)
       .set({
         strategy: meta.strategy ?? null,
         notes: meta.notes ?? null,
         tags: meta.tags ?? null,
       })
-      .where(eq(trades.id, tradeId));
+      .where(and(eq(trades.id, tradeId), ownedTrades(userId))).returning({ id: trades.id });
+    if (!updated) return { success: false, error: 'Operación no encontrada' };
     revalidatePath('/trades');
     revalidatePath('/dashboard');
     return { success: true };

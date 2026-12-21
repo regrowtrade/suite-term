@@ -16,7 +16,7 @@ EventListener = Callable[[dict], Awaitable[None]]
 
 class EventBus:
     def __init__(self):
-        self._ws_clients: set[Any] = set()
+        self._ws_clients: dict[Any, asyncio.Lock] = {}
         self._listeners: list[EventListener] = []
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -24,10 +24,26 @@ class EventBus:
         self._loop = loop
 
     def add_ws(self, ws: Any):
-        self._ws_clients.add(ws)
+        self._ws_clients[ws] = asyncio.Lock()
 
     def remove_ws(self, ws: Any):
-        self._ws_clients.discard(ws)
+        self._ws_clients.pop(ws, None)
+
+    async def send_ws(self, ws: Any, frame: dict):
+        lock = self._ws_clients.get(ws)
+        if lock is None:
+            return
+        try:
+            async with asyncio.timeout(2):
+                async with lock:
+                    if ws in self._ws_clients:
+                        await ws.send_json(frame)
+        except Exception:
+            if self._ws_clients.pop(ws, None) is not None:
+                try:
+                    await asyncio.wait_for(ws.close(code=1011), timeout=1)
+                except Exception:
+                    pass
 
     def subscribe(self, listener: EventListener):
         if listener not in self._listeners:
@@ -38,14 +54,7 @@ class EventBus:
         if not self._ws_clients:
             return
         frame = {"type": msg_type, "data": data, "ts": datetime.now(timezone.utc).isoformat()}
-        dead = []
-        for ws in list(self._ws_clients):
-            try:
-                await ws.send_json(frame)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._ws_clients.discard(ws)
+        await asyncio.gather(*(self.send_ws(ws, frame) for ws in list(self._ws_clients)))
 
     def emit_log_threadsafe(self, log_entry: dict):
         """Reenvía logs del logger síncrono hacia el WebSocket Hub sin bloquear."""
@@ -93,14 +102,13 @@ class EventBus:
             except Exception as exc:
                 logger.error("No se pudo persistir la notificación %s: %s", title, exc)
 
-        await self.broadcast_raw("notification", event)
-
         for listener in list(self._listeners):
             try:
                 await listener(event)
             except Exception as exc:
                 logger.error("Error en listener de EventBus (%s): %s", category, exc)
 
+        await self.broadcast_raw("notification", event)
         return event
 
 

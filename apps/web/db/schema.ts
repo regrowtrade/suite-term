@@ -1,6 +1,6 @@
 // db/schema.ts
-import { pgTable, serial, text, numeric, timestamp, varchar, integer, boolean } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { pgTable, serial, text, numeric, timestamp, varchar, integer, boolean, index } from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
 
 // -----------------------------------------------------------------------------
 // 1. BUSINESS TABLES (Retrocompatibles con trading-journal + campos Terminal)
@@ -55,7 +55,10 @@ export const trades = pgTable('trades', {
   fundingFee: numeric('funding_fee'),
   notes: text('notes'),
   tags: text('tags'),
-});
+}, (t) => [
+  index('trades_user_account_effective_date_idx')
+    .on(t.userId, t.accountId, sql`coalesce(${t.exitDate}, ${t.entryDate})`),
+]);
 
 export const tradeEvents = pgTable('trade_events', {
   id: serial('id').primaryKey(),
@@ -77,6 +80,10 @@ export const marketAlerts = pgTable('market_alerts', {
   price: numeric('price').notNull(),
   vetBucket: varchar('vet_bucket', { length: 32 }).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const engineSyncReceipts = pgTable('engine_sync_receipts', {
+  eventId: text('event_id').primaryKey(),
 });
 
 // -----------------------------------------------------------------------------

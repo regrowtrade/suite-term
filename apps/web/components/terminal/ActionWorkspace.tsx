@@ -111,20 +111,6 @@ export function ActionWorkspace({
   }, [cfg]);
 
   useEffect(() => {
-    priceSeededSymbolRef.current = null;
-    setEntryPreview(null);
-    setProtPreview(null);
-    setHedgePreview(null);
-    setEntryError(null);
-    setProtError(null);
-    setHedgeError(null);
-    setFeedback(null);
-    setEntryPrice('');
-    setTriggerPrice('');
-    setHedgeStartPrice('');
-  }, [symbol]);
-
-  useEffect(() => {
     if (!livePrice || livePrice <= 0) return;
     if (priceSeededSymbolRef.current === symbol) return;
     priceSeededSymbolRef.current = symbol;
@@ -134,18 +120,17 @@ export function ActionWorkspace({
     setTriggerPrice(Number((livePrice * defaultOffset).toPrecision(6)).toString());
   }, [symbol, livePrice, entryDir]);
 
-  useEffect(() => {
-    if (!pickedChartPrice) return;
-    if (activeTab === 'entry') {
-      if (sizingMode === 'by_trigger') {
-        setTriggerPrice(String(pickedChartPrice));
-      } else {
-        setEntryPrice(String(pickedChartPrice));
-      }
-    } else if (activeTab === 'hedge') {
+  const [lastChartPick, setLastChartPick] = useState({ price: pickedChartPrice, activeTab, sizingMode });
+  if (lastChartPick.price !== pickedChartPrice || lastChartPick.activeTab !== activeTab ||
+      lastChartPick.sizingMode !== sizingMode) {
+    setLastChartPick({ price: pickedChartPrice, activeTab, sizingMode });
+    if (pickedChartPrice && activeTab === 'entry') {
+      if (sizingMode === 'by_trigger') setTriggerPrice(String(pickedChartPrice));
+      else setEntryPrice(String(pickedChartPrice));
+    } else if (pickedChartPrice && activeTab === 'hedge') {
       setHedgeStartPrice(String(pickedChartPrice));
     }
-  }, [pickedChartPrice, activeTab, sizingMode]);
+  }
 
   const applyTriggerOffset = (pctOffset: number) => {
     const base = parseFloat(entryPrice) || livePrice || 0;
@@ -259,7 +244,7 @@ export function ActionWorkspace({
     setEntryError(null);
     setFeedback(null);
     try {
-      const payload = buildEntryPayload();
+      const payload = { ...buildEntryPayload(), request_id: window.crypto.randomUUID() };
       const preview = await engineApi.previewEntry(payload);
       setEntryPreview(preview);
       if (!preview.valid) {

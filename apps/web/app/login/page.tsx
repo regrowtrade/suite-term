@@ -40,7 +40,6 @@ function AuthForm() {
           callbackURL: '/terminal',
         });
         if (error) throw error;
-        router.push('/terminal');
       } else {
         const { error } = await authClient.signUp.email({
           email,
@@ -49,8 +48,9 @@ function AuthForm() {
           callbackURL: '/terminal',
         });
         if (error) throw error;
-        router.push('/terminal');
       }
+      router.replace('/terminal');
+      router.refresh();
     } catch (err: unknown) {
       console.error(err);
       const msg =

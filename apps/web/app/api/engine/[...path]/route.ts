@@ -1,33 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { authorizeEngineRequest, engineError, fetchEngine } from '@/app/lib/engineServer';
+import { db } from '@/app/lib/db';
+import { accounts } from '@/db/schema';
+import { and, eq } from 'drizzle-orm';
 
-const ENGINE_URL = process.env.ENGINE_API_URL || 'http://127.0.0.1:8000';
-const ENGINE_SECRET = process.env.ENGINE_API_SECRET || 'regrow-dev-secret';
+const routes: Record<string, RegExp> = {
+  GET: /^api\/(?:state|symbols|ticker\/[\p{L}\p{N}_-]+|klines\/[\p{L}\p{N}_-]+|radar|logs)$/u,
+  POST: /^api\/(?:entry\/(?:preview|execute|[a-f0-9]{32}\/resolve)|protection\/(?:preview|place)|hedge\/(?:preview|start)|positions\/[\p{L}\p{N}_-]+\/close-all|tp\/start|vigilante|mode\/dry-run|notifications\/read|system\/shutdown)$/u,
+  PUT: /^api\/(?:config|radar\/config|journal-link)$/,
+  DELETE: /^api\/(?:protection|hedge|tp)\/[\p{L}\p{N}_-]+$/u,
+};
 
 async function proxyRequest(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+  const userId = await authorizeEngineRequest(request);
+  if (typeof userId !== 'string') return userId;
+
   const { path } = await context.params;
-  const subPath = path.join('/');
-  const search = request.nextUrl.search || '';
-  const targetUrl = `${ENGINE_URL}/${subPath}${search}`;
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${ENGINE_SECRET}`,
-  };
-  const contentType = request.headers.get('content-type');
-  if (contentType) {
-    headers['Content-Type'] = contentType;
+  if (path.some((segment) => !/^[\p{L}\p{N}_-]{1,64}$/u.test(segment))) {
+    return engineError(404, 'Ruta del motor desconocida');
   }
-
-  let body: string | undefined;
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    body = await request.text();
+  const subPath = path.join('/');
+  if (!routes[request.method]?.test(subPath)) return engineError(404, 'Ruta del motor desconocida');
+  const contentType = request.headers.get('content-type');
+  let body = request.method === 'GET' ? undefined : await request.text();
+  if (subPath === 'api/journal-link') {
+    let accountId: number;
+    try {
+      accountId = JSON.parse(body ?? '').account_id;
+    } catch {
+      return engineError(400, 'Solicitud inválida');
+    }
+    if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+      return engineError(400, 'Cuenta del journal inválida');
+    }
+    const [account] = await db.select({ id: accounts.id }).from(accounts)
+      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId)));
+    if (!account) return engineError(403, 'Cuenta del journal no autorizada');
+    body = JSON.stringify({ user_id: userId, account_id: account.id });
   }
 
   try {
-    const res = await fetch(targetUrl, {
+    const res = await fetchEngine(`/${path.map(encodeURIComponent).join('/')}${request.nextUrl.search}`, {
       method: request.method,
-      headers,
-      body: body && body.length > 0 ? body : undefined,
-      cache: 'no-store',
+      headers: contentType ? { 'Content-Type': contentType } : undefined,
+      body: body || undefined,
     });
 
     const text = await res.text();
@@ -35,14 +51,11 @@ async function proxyRequest(request: NextRequest, context: { params: Promise<{ p
       status: res.status,
       headers: {
         'Content-Type': res.headers.get('content-type') || 'application/json',
+        'Cache-Control': 'no-store',
       },
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'No se pudo conectar con el motor Python';
-    return NextResponse.json(
-      { detail: `Motor fuera de línea (${ENGINE_URL}): ${message}` },
-      { status: 503 }
-    );
+  } catch {
+    return engineError(503, 'El motor no respondió. Verifica el estado antes de repetir una operación.');
   }
 }
 

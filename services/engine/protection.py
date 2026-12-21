@@ -35,6 +35,7 @@ from database import (
     update_protection_orders,
     mark_protection_status,
     get_protection,
+    get_pending_entries,
     get_active_protections,
     get_active_hedges,
     get_active_tp_monitors,
@@ -242,7 +243,8 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
 async def place_protection(symbol: str, direction: str, entry_price: float,
                            entry_qty: float, risk_pct: float, dist_pct: float,
                            num_recompras: int, working_type: str = "MARK_PRICE",
-                           entry_order_ids: list | None = None):
+                           entry_order_ids: list | None = None, *, use_live_position: bool = False,
+                           entry_request_id: str | None = None):
     symbol = normalize_symbol(symbol)
     entry_order_ids = entry_order_ids or []
     working_type = _map_working_type(working_type)
@@ -252,18 +254,20 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
         return {**preview, "dry_run": True}
 
     async with position_order_locks[symbol]:
+        if any(op["symbol"] == symbol and op["client_id"] != entry_request_id for op in get_pending_entries()):
+            raise ValueError(f"Hay una entrada pendiente de reconciliación para {symbol}.")
         existing = get_protection(symbol)
         if existing and existing["status"] == "ACTIVE":
             raise ValueError(f"Ya existe una protección activa para {symbol}.")
         tp_filled = await _tp_filled_quantity(symbol)
-        if not entry_order_ids:
+        if use_live_position or not entry_order_ids:
             pos = _single_position(await async_get_positions(symbol), direction)
             if not pos:
                 raise ValueError(f"Ya no hay una posición {direction} sin cobertura en {symbol}.")
             entry_price, entry_qty = pos["precio_entrada"], pos["cantidad"]
         result = await _place_protection_orders(
             symbol, direction, entry_price, entry_qty, risk_pct, dist_pct,
-            num_recompras, working_type, entry_order_ids, tp_filled,
+            num_recompras, working_type, entry_order_ids, tp_filled, entry_request_id=entry_request_id,
         )
         _start_protection_monitor(symbol)
 
@@ -293,7 +297,7 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
 
 async def _place_protection_orders(symbol, direction, entry_price, entry_qty, risk_pct,
                                    dist_pct, num_recompras, working_type,
-                                   entry_order_ids, tp_filled_at_start, rearm=False):
+                                   entry_order_ids, tp_filled_at_start, rearm=False, *, entry_request_id=None):
     filters = binance_cache.get_filters(symbol)
     if not filters:
         raise ValueError(f"Filtros no encontrados para {symbol}")
@@ -329,8 +333,8 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
     recompra_side = "BUY" if direction == "LONG" else "SELL"
     placed_levels = [levels[0]]
     errors = []
-    for p, q in levels[1:]:
-        client_id = uuid4().hex if rearm else None
+    for index, (p, q) in enumerate(levels[1:], 1):
+        client_id = f"{entry_request_id}-r{index}" if entry_request_id else uuid4().hex if rearm else None
         if rearm:
             update_protection_orders(symbol, pending_order=f"rebuy:{client_id}")
         try:
@@ -339,7 +343,7 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
             if rearm and (not isinstance(e, BinanceAPIException) or e.status_code >= 500
                           or e.code in (-1000, -1001, -1006, -1007)):
                 raise
-            res = await async_find_order(symbol, client_id=client_id) if rearm else None
+            res = await async_find_order(symbol, client_id=client_id) if client_id else None
             if not res:
                 if rearm:
                     update_protection_orders(symbol, pending_order=None)
@@ -359,7 +363,7 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
 
     prot_side = "SELL" if direction == "LONG" else "BUY"
     prot_pos_side = "SHORT" if direction == "LONG" else "LONG"
-    client_id = uuid4().hex if rearm else None
+    client_id = f"{entry_request_id}-s" if entry_request_id else uuid4().hex if rearm else None
     if rearm:
         position = _single_position(await async_get_positions(symbol), direction)
         if not position or position["cantidad"] < entry_qty:
@@ -369,13 +373,15 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
         res = await async_create_stop_market_qty_order(
             symbol, prot_side, prot_pos_side, trigger, total_qty, working_type, client_id=client_id,
         )
-        protection_order_id = res["algoId"]
     except Exception:
-        if not rearm:
-            for oid in recompra_ids:
-                await async_cancel_tracked_order(symbol, oid)
-        raise
+        res = await async_find_algo_order(symbol, client_id=client_id) if entry_request_id else None
+        if not res or res.get("algoStatus") not in ("NEW", "TRIGGERING", "TRIGGERED", "FINISHED"):
+            if not rearm:
+                for oid in recompra_ids:
+                    await async_cancel_tracked_order(symbol, oid)
+            raise
 
+    protection_order_id = res["algoId"]
     save_protection(
         symbol=symbol, direction=direction, risk_pct=risk_pct,
         risk_usd=risk_usd, dist_pct=dist_pct, num_recompras=num_recompras,
@@ -785,6 +791,7 @@ async def vigilante_once():
     if is_dry_run_mode(DRY_RUN):
         return
     managed = _managed_symbols()
+    managed.update(op["symbol"] for op in get_pending_entries())
     known_ids = _get_known_order_ids()
     open_orders = await async_get_all_open_orders()
     candidates = {}

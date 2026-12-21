@@ -24,6 +24,7 @@ const AccountContext = createContext<AccountContextType | undefined>(undefined);
 
 export function AccountProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const userId = user?.id;
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccount, setSelectedAccount] = useState<Account | null>(null);
   const [currentBalance, setCurrentBalance] = useState<string>('0.00');
@@ -44,25 +45,27 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (user) {
-      loadAccounts(user.id);
-    }
-  }, [user]);
-
-  async function loadAccounts(userId: string) {
-    setIsLoading(true);
-    const { success, data } = await getAccounts(userId);
-    
-    if (success && data) {
-      setAccounts(data);
-      if (data.length > 0) {
-        setSelectedAccount(data[0]);
-        setCurrentBalance(data[0].initialBalance);
-        loadBalance(userId, data[0].id);
+    if (!userId) return;
+    let active = true;
+    async function loadAccounts(id: string) {
+      try {
+        const { success, data } = await getAccounts(id);
+        if (!active) return;
+        const available = success ? data : [];
+        const first = available[0] ?? null;
+        setAccounts(available);
+        setSelectedAccount(first);
+        setCurrentBalance(first?.initialBalance ?? '0.00');
+        if (first) void loadBalance(id, first.id);
+      } catch (error) {
+        console.error('Error loading accounts:', error);
+      } finally {
+        if (active) setIsLoading(false);
       }
     }
-    setIsLoading(false);
-  }
+    void loadAccounts(userId);
+    return () => { active = false; };
+  }, [loadBalance, userId]);
 
   const switchAccount = (accountId: number) => {
     const acc = accounts.find(a => a.id === accountId);

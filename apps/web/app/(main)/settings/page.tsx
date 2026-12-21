@@ -98,12 +98,10 @@ export default function SettingsPage() {
     setSavingLink(true);
     setLinkMsg(null);
     try {
+      await engineApi.updateJournalLink(Number(linkedAccId));
       const dbRes = await setBinanceSyncedAccount(user.id, Number(linkedAccId));
       if (!dbRes.success) throw new Error(dbRes.error || 'No se pudo actualizar Neon');
-      if (engineOnline) {
-        await engineApi.updateJournalLink(user.id, Number(linkedAccId));
-        await refreshSnapshot();
-      }
+      await refreshSnapshot();
       setLinkMsg('Cuenta vinculada: los trades de Binance se sincronizarán aquí.');
     } catch (e) {
       setLinkMsg(e instanceof Error ? e.message : 'Error vinculando cuenta');

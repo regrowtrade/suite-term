@@ -61,17 +61,20 @@ logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 # Variables de Entorno
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
 BINANCE_SECRET_KEY = os.getenv("BINANCE_SECRET_KEY", "")
+BINANCE_CONFIGURED = bool(BINANCE_API_KEY and BINANCE_SECRET_KEY)
 ENGINE_HOST = os.getenv("ENGINE_HOST", "127.0.0.1")
 ENGINE_PORT = int(os.getenv("ENGINE_PORT", "8000"))
-ENGINE_API_SECRET = os.getenv("ENGINE_API_SECRET", "regrow-dev-secret")
-DRY_RUN = os.getenv("DRY_RUN", "false").strip().lower() in ("1", "true", "yes", "on")
+ENGINE_API_SECRET = os.getenv("ENGINE_API_SECRET", "")
+ALLOW_LIVE_TRADING = os.getenv("ALLOW_LIVE_TRADING", "").strip().lower() in ("1", "true", "yes", "on")
+DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() not in ("0", "false", "no", "off")
+DRY_RUN_BALANCE = float(os.getenv("DRY_RUN_BALANCE", "1000"))
 
 # Neon PostgreSQL para auto-sincronización con el Journal
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 JOURNAL_ACCOUNT_ID = os.getenv("JOURNAL_ACCOUNT_ID", "")
 JOURNAL_USER_ID = os.getenv("JOURNAL_USER_ID", "")
 
-if not BINANCE_API_KEY or not BINANCE_SECRET_KEY:
+if not BINANCE_CONFIGURED:
     logger.warning(
         "BINANCE_API_KEY / BINANCE_SECRET_KEY no configurados en services/engine/.env. "
         "Las llamadas firmadas a Binance fallarán hasta configurarlos."

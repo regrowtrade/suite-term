@@ -119,8 +119,7 @@ function formatDuration(diffMs: number): string {
 // ============================================================================
 export async function exportStatisticsExcel({ accountName, stats, hedgeData, trades }: ExportStatsParams) {
   // Importación dinámica de ExcelJS para optimizar rendimiento de cliente
-  const ExcelJSModule = await import('exceljs');
-  const ExcelJS = (ExcelJSModule as any).default || ExcelJSModule;
+  const { default: ExcelJS } = await import('exceljs/dist/exceljs.min.js');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Regrow Code Trading Journal';
   wb.created = new Date();
@@ -196,7 +195,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
 
   const t1Header = ws.addRow(['MÉTRICA', 'VALOR', 'DESCRIPCIÓN']);
   t1Header.height = 22;
-  t1Header.eachCell((cell: any) => {
+  t1Header.eachCell((cell) => {
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.WHITE } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.ROYAL_BLUE } };
     cell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -225,7 +224,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
   t1Data.forEach((row, i) => {
     const r = ws.addRow(row);
     r.height = 20;
-    r.eachCell((cell: any, colNum: number) => {
+    r.eachCell((cell, colNum) => {
       cell.border = thinBorder;
       cell.font = { name: 'Calibri', size: 10, color: { argb: COLORS.TEXT_DARK } };
       if (i % 2 === 1) {
@@ -261,7 +260,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
 
     const t2Header = ws.addRow(['CATEGORÍA DE COBERTURA', 'CANTIDAD OPERACIONES', 'RATIO / %', 'MONTO DINERO ($)', 'DESCRIPCIÓN']);
     t2Header.height = 22;
-    t2Header.eachCell((cell: any) => {
+    t2Header.eachCell((cell) => {
       cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.WHITE } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.ROYAL_BLUE } };
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -292,7 +291,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
     t2Data.forEach((row, i) => {
       const r = ws.addRow(row);
       r.height = 20;
-      r.eachCell((cell: any, colNum: number) => {
+      r.eachCell((cell, colNum) => {
         cell.border = thinBorder;
         cell.font = { name: 'Calibri', size: 10, color: { argb: COLORS.TEXT_DARK } };
         if (i % 2 === 1) {
@@ -351,7 +350,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
 
   const t3Header = ws.addRow(cols);
   t3Header.height = 26;
-  t3Header.eachCell((cell: any) => {
+  t3Header.eachCell((cell) => {
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.WHITE } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.ROYAL_BLUE } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
@@ -471,7 +470,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
 
     const r = ws.addRow(row);
     r.height = 22;
-    r.eachCell((cell: any, colNum: number) => {
+    r.eachCell((cell, colNum) => {
       cell.border = thinBorder;
       cell.font = { name: 'Calibri', size: 10, color: { argb: COLORS.TEXT_DARK } };
       if (index % 2 === 1) {

@@ -185,7 +185,7 @@ def _sync_create_limit_order(symbol: str, side: str, qty: float, price: float, p
     return binance_client.futures_create_order(**params)
 
 
-def _sync_create_market_order(symbol: str, side: str, qty: float, pos_side: str):
+def _sync_create_market_order(symbol: str, side: str, qty: float, pos_side: str, client_id=None):
     filters = binance_cache.get_filters(symbol)
     if not filters:
         raise ValueError(f"Filtros no encontrados para el símbolo {symbol}")
@@ -198,6 +198,9 @@ def _sync_create_market_order(symbol: str, side: str, qty: float, pos_side: str)
         "type": "MARKET",
         "quantity": formatted_qty,
     }
+    if client_id:
+        params["newClientOrderId"] = client_id
+        params["newOrderRespType"] = "RESULT"
     return binance_client.futures_create_order(**params)
 
 
@@ -276,9 +279,10 @@ def _sync_cancel_all_open_orders(symbol: str):
         return None
 
 
-def _sync_get_all_open_orders() -> list:
+def _sync_get_all_open_orders(symbol: str | None = None) -> list:
     try:
-        return binance_client.futures_get_open_orders()
+        params = {"symbol": symbol} if symbol else {}
+        return binance_client.futures_get_open_orders(**params)
     except Exception as e:
         logger.warning(f"Error consultando órdenes abiertas: {e}")
         return []
@@ -316,14 +320,15 @@ def _sync_get_klines(symbol: str, interval: str = "15m", limit: int = 200) -> li
     ]
 
 
-def _sync_get_income_history(symbol: str, start_time_ms: int) -> dict:
+def _sync_get_income_history(symbol: str, start_time_ms: int, end_time_ms: int) -> dict:
     """Consolida Realized PnL, comisiones y funding fees para un símbolo desde start_time_ms."""
     realized = 0.0
     commission = 0.0
     funding = 0.0
-    try:
+    page = 1
+    while True:
         rows = binance_client.futures_income_history(
-            symbol=symbol, startTime=start_time_ms, limit=1000
+            symbol=symbol, startTime=start_time_ms, endTime=end_time_ms, limit=1000, page=page,
         )
         for r in rows:
             val = float(r.get("income", 0.0))
@@ -334,8 +339,9 @@ def _sync_get_income_history(symbol: str, start_time_ms: int) -> dict:
                 commission += val
             elif inc_type == "FUNDING_FEE":
                 funding += val
-    except Exception as e:
-        logger.warning(f"Error consultando income history para {symbol}: {e}")
+        if len(rows) < 1000:
+            break
+        page += 1
     net = realized + commission + funding
     return {
         "realized_pnl": round(realized, 4),
@@ -359,8 +365,8 @@ async def async_get_positions(symbol: str):
     return await asyncio.to_thread(_sync_get_positions, symbol)
 
 
-async def async_get_all_open_orders() -> list:
-    return await asyncio.to_thread(_sync_get_all_open_orders)
+async def async_get_all_open_orders(symbol: str | None = None) -> list:
+    return await asyncio.to_thread(_sync_get_all_open_orders, symbol)
 
 
 async def async_get_all_active_positions() -> list[dict]:
@@ -378,11 +384,11 @@ async def async_get_klines(symbol: str, interval: str = "15m", limit: int = 200)
 
 
 async def async_set_leverage(symbol: str, leverage: int):
-    return await asyncio.to_thread(_sync_set_leverage, symbol, leverage)
+    return await _trade(_sync_set_leverage, symbol, leverage)
 
 
-async def async_get_income_history(symbol: str, start_time_ms: int) -> dict:
-    return await asyncio.to_thread(_sync_get_income_history, symbol, start_time_ms)
+async def async_get_income_history(symbol: str, start_time_ms: int, *, end_time_ms: int) -> dict:
+    return await asyncio.to_thread(_sync_get_income_history, symbol, start_time_ms, end_time_ms)
 
 
 async def async_get_order(symbol: str, order_id: int):
@@ -427,44 +433,53 @@ async def async_find_algo_order(symbol: str, *, client_id: str):
 
 
 async def async_cancel_sl_order(symbol: str, order_id: int):
-    return await asyncio.to_thread(binance_client.futures_cancel_algo_order, symbol=symbol, algoId=order_id)
+    return await _trade(binance_client.futures_cancel_algo_order, symbol=symbol, algoId=order_id)
+
+
+async def _trade(action, *args, **kwargs):
+    from config import ALLOW_LIVE_TRADING, BINANCE_CONFIGURED, DRY_RUN
+    from database import is_dry_run_mode
+
+    if not ALLOW_LIVE_TRADING or not BINANCE_CONFIGURED or is_dry_run_mode(DRY_RUN):
+        raise RuntimeError("Las escrituras a Binance están deshabilitadas en simulación.")
+    return await asyncio.to_thread(action, *args, **kwargs)
 
 
 async def async_create_limit_order(symbol: str, side: str, qty: float, price: float, pos_side: str,
                                    *, client_id: str | None = None):
-    return await asyncio.to_thread(_sync_create_limit_order, symbol, side, qty, price, pos_side, client_id)
+    return await _trade(_sync_create_limit_order, symbol, side, qty, price, pos_side, client_id)
 
 
-async def async_create_market_order(symbol: str, side: str, qty: float, pos_side: str):
-    return await asyncio.to_thread(_sync_create_market_order, symbol, side, qty, pos_side)
+async def async_create_market_order(symbol: str, side: str, qty: float, pos_side: str, *, client_id=None):
+    return await _trade(_sync_create_market_order, symbol, side, qty, pos_side, client_id)
 
 
 async def async_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_price: float):
-    return await asyncio.to_thread(_sync_create_sl_market_order, symbol, side, pos_side, stop_price)
+    return await _trade(_sync_create_sl_market_order, symbol, side, pos_side, stop_price)
 
 
 async def async_create_stop_market_qty_order(symbol: str, side: str, pos_side: str, stop_price: float, qty: float,
                                              working_type: str = "MARK_PRICE", *, client_id: str | None = None):
-    return await asyncio.to_thread(
+    return await _trade(
         _sync_create_stop_market_qty_order, symbol, side, pos_side, stop_price, qty, working_type, client_id
     )
 
 
 async def async_cancel_algo_order(symbol: str, algo_id: int):
-    return await asyncio.to_thread(_sync_cancel_algo_order, symbol, algo_id)
+    return await _trade(_sync_cancel_algo_order, symbol, algo_id)
 
 
 async def async_cancel_all_algo_open_orders(symbol: str):
-    return await asyncio.to_thread(_sync_cancel_all_algo_open_orders, symbol)
+    return await _trade(_sync_cancel_all_algo_open_orders, symbol)
 
 
 async def async_cancel_order(symbol: str, order_id: int):
-    return await asyncio.to_thread(_sync_cancel_order, symbol, order_id)
+    return await _trade(_sync_cancel_order, symbol, order_id)
 
 
 async def async_cancel_all_open_orders(symbol: str):
-    return await asyncio.to_thread(_sync_cancel_all_open_orders, symbol)
+    return await _trade(_sync_cancel_all_open_orders, symbol)
 
 
 async def async_close_all_positions(symbol: str):
-    return await asyncio.to_thread(_sync_close_all_positions, symbol)
+    return await _trade(_sync_close_all_positions, symbol)

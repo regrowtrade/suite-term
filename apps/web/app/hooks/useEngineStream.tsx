@@ -127,6 +127,13 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectDelay = 1000;
+    const requests = new AbortController();
+
+    function scheduleReconnect() {
+      reconnectTimer = setTimeout(connectWs, reconnectDelay + Math.random() * 500);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+    }
 
     async function bootstrap() {
       await Promise.all([refreshSnapshot(), refreshRadar()]);
@@ -142,14 +149,22 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     async function connectWs() {
       if (!active) return;
       try {
-        const tokenRes = await fetch('/api/engine/ws-token', { cache: 'no-store' });
+        const tokenRes = await fetch('/api/engine/ws-token', {
+          method: 'POST', cache: 'no-store', signal: requests.signal,
+        });
+        if (!active) return;
+        if (tokenRes.status === 401 || tokenRes.status === 403) {
+          setEngineOnline(false);
+          return;
+        }
         if (!tokenRes.ok) throw new Error('token fetch failed');
-        const { wsUrl, token } = await tokenRes.json();
-        const url = `${wsUrl}?token=${encodeURIComponent(token)}`;
-        ws = new WebSocket(url);
+        const { wsUrl, ticket } = await tokenRes.json();
+        if (!active) return;
+        ws = new WebSocket(wsUrl, ['regrow-stream', ticket]);
 
         ws.onopen = () => {
           if (!active) return;
+          reconnectDelay = 1000;
           setWsConnected(true);
           setEngineOnline(true);
           pingTimer = setInterval(() => {
@@ -190,16 +205,18 @@ export function EngineProvider({ children }: { children: ReactNode }) {
         ws.onclose = () => {
           if (!active) return;
           setWsConnected(false);
+          setEngineOnline(false);
           if (pingTimer) clearInterval(pingTimer);
-          reconnectTimer = setTimeout(connectWs, 4000);
+          scheduleReconnect();
         };
 
         ws.onerror = () => {
           ws?.close();
         };
       } catch {
+        if (!active) return;
         setWsConnected(false);
-        reconnectTimer = setTimeout(connectWs, 5000);
+        scheduleReconnect();
       }
     }
 
@@ -207,6 +224,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
 
     return () => {
       active = false;
+      requests.abort();
       if (pingTimer) clearInterval(pingTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();

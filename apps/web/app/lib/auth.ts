@@ -1,5 +1,5 @@
-import { createAuthClient } from '@neondatabase/neon-js/auth';
+'use client';
 
-export const authClient = createAuthClient(
-  process.env.NEXT_PUBLIC_NEON_AUTH_URL!
-);
+import { createAuthClient } from '@neon/auth/next';
+
+export const authClient = createAuthClient();

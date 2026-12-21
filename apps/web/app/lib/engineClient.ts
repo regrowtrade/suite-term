@@ -174,6 +174,7 @@ export interface EngineSnapshot {
     tp_monitors: number;
   };
   notifications: EngineNotification[];
+  pending_entries: { client_id: string; symbol: string; status: string }[];
 }
 
 export interface PriceLevelItem {
@@ -287,6 +288,8 @@ export const engineApi = {
     request<EntryPlanPreview>('api/entry/preview', { method: 'POST', body: JSON.stringify(payload) }),
   executeEntry: (payload: Record<string, unknown>) =>
     request<Record<string, unknown>>('api/entry/execute', { method: 'POST', body: JSON.stringify(payload) }),
+  resolveEntry: (id: string) =>
+    request<{ status: string }>(`api/entry/${encodeURIComponent(id)}/resolve`, { method: 'POST' }),
 
   previewProtection: (payload: Record<string, unknown>) =>
     request<ProtectionPlanPreview>('api/protection/preview', { method: 'POST', body: JSON.stringify(payload) }),
@@ -322,10 +325,10 @@ export const engineApi = {
     request<{ vigilante_enabled: boolean }>('api/vigilante', { method: 'POST', body: JSON.stringify({ enabled }) }),
   setDryRun: (dry_run: boolean) =>
     request<{ dry_run: boolean }>('api/mode/dry-run', { method: 'POST', body: JSON.stringify({ dry_run }) }),
-  updateJournalLink: (user_id: string | null, account_id: number | null) =>
+  updateJournalLink: (account_id: number) =>
     request<{ journal_link: { user_id: string | null; account_id: number | null } }>('api/journal-link', {
       method: 'PUT',
-      body: JSON.stringify({ user_id, account_id }),
+      body: JSON.stringify({ account_id }),
     }),
   markNotificationsRead: (ids?: string[]) =>
     request<{ ok: boolean }>('api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) }),

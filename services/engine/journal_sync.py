@@ -15,14 +15,16 @@ from binance_service import async_get_income_history
 from database import (
     upsert_trade_cycle,
     get_trade_cycle,
-    delete_trade_cycle,
+    close_trade_cycle,
     enqueue_sync_event,
     get_pending_sync_events,
     delete_sync_event,
     increment_sync_attempt,
+    save_sync_payload,
     get_setting,
     set_setting,
     is_dry_run_mode,
+    journal_has_pending_trades,
 )
 
 try:
@@ -32,7 +34,9 @@ except ImportError:
 
 
 def get_linked_journal_target() -> dict:
-    """Devuelve user_id y account_id configurados (DB setting > env var)."""
+    saved = get_setting("journal_target")
+    if saved:
+        return json.loads(saved)
     acc = get_setting("journal_account_id", JOURNAL_ACCOUNT_ID)
     usr = get_setting("journal_user_id", JOURNAL_USER_ID)
     return {
@@ -42,45 +46,30 @@ def get_linked_journal_target() -> dict:
 
 
 def set_linked_journal_target(user_id: str | None, account_id: int | None):
-    if user_id is not None:
-        set_setting("journal_user_id", user_id)
-    if account_id is not None:
-        set_setting("journal_account_id", str(account_id))
+    current = get_linked_journal_target()
+    new = {"user_id": user_id, "account_id": account_id}
+    if not user_id or not account_id:
+        raise ValueError("Vincula un usuario y una cuenta del journal.")
+    if all(current.values()) and current != new and journal_has_pending_trades():
+        raise ValueError("El journal tiene ciclos o eventos pendientes; no se puede cambiar de cuenta.")
+    set_setting("journal_target", json.dumps(new))
 
 
-def _resolve_target_account(cur) -> tuple[str, int] | None:
-    target = get_linked_journal_target()
-    if target["user_id"] and target["account_id"]:
-        return target["user_id"], target["account_id"]
-
-    # 1. Buscar cuenta marcada como is_binance_synced = true
-    cur.execute(
-        "SELECT id, user_id FROM accounts WHERE is_binance_synced = true ORDER BY id ASC LIMIT 1"
-    )
-    row = cur.fetchone()
-    if row:
-        return row[1], row[0]
-
-    # 2. Fallback: primera cuenta existente
-    cur.execute("SELECT id, user_id FROM accounts ORDER BY id ASC LIMIT 1")
-    row = cur.fetchone()
-    if row:
-        return row[1], row[0]
-    return None
-
-
-def _sync_apply_to_neon(event_type: str, payload: dict) -> bool:
+def _sync_apply_to_neon(event_id: str, event_type: str, payload: dict) -> bool:
     """Aplica un evento de sincronización contra Neon PostgreSQL de forma síncrona."""
     if not DATABASE_URL or psycopg is None:
         return False
 
     with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
         with conn.cursor() as cur:
-            target = _resolve_target_account(cur)
-            if not target:
-                logger.warning("[JournalSync] No hay cuentas creadas en Neon todavía; se pospone sync.")
-                return False
-            user_id, account_id = target
+            cur.execute("SET LOCAL statement_timeout = '8s'")
+            cur.execute("SET LOCAL lock_timeout = '3s'")
+            cur.execute("""
+                INSERT INTO engine_sync_receipts (event_id) VALUES (%s)
+                ON CONFLICT DO NOTHING RETURNING event_id
+            """, (event_id,))
+            if not cur.fetchone():
+                return True
 
             if event_type == "MARKET_ALERT":
                 cur.execute(
@@ -106,12 +95,21 @@ def _sync_apply_to_neon(event_type: str, payload: dict) -> bool:
             cycle_id = payload.get("cycle_id")
             symbol = payload.get("symbol")
             if not cycle_id or not symbol:
-                return True
+                raise ValueError("Evento de trading sin ciclo o símbolo")
 
-            # Buscar si el trade ya existe por external_cycle_id
-            cur.execute("SELECT id FROM trades WHERE external_cycle_id = %s", (cycle_id,))
+            target = get_linked_journal_target()
+            user_id, account_id = target["user_id"], target["account_id"]
+            cur.execute("SELECT id FROM accounts WHERE id = %s AND user_id = %s", (account_id, user_id))
+            if not cur.fetchone():
+                conn.rollback()
+                return False
+            cur.execute("""
+                SELECT id FROM trades WHERE external_cycle_id = %s AND user_id = %s AND account_id = %s
+            """, (cycle_id, user_id, account_id))
             existing = cur.fetchone()
             trade_id = existing[0] if existing else None
+            if trade_id is None and event_type != "PROTECTION_PLACED":
+                raise ValueError(f"No se encontró el ciclo {cycle_id} en la cuenta vinculada")
 
             if event_type == "PROTECTION_PLACED":
                 if trade_id is None:
@@ -221,7 +219,7 @@ def _sync_apply_to_neon(event_type: str, payload: dict) -> bool:
                     (
                         final_status,
                         str(round(net_pnl, 4)),
-                        datetime.now(timezone.utc),
+                        payload.get("closed_at") or datetime.now(timezone.utc),
                         was_hedged,
                         hedge_status,
                         str(round(net_pnl, 4)) if was_hedged else None,
@@ -263,7 +261,8 @@ async def handle_engine_event(event: dict):
     ev_name = payload.get("event")
 
     if event.get("category") == "ALERT" and payload.get("alert_type"):
-        enqueue_sync_event("MARKET_ALERT", payload)
+        if DATABASE_URL:
+            enqueue_sync_event("MARKET_ALERT", payload)
         return
 
     if not symbol or not ev_name:
@@ -284,8 +283,8 @@ async def handle_engine_event(event: dict):
             trigger_price=payload.get("trigger_price"),
             status="OPEN",
             rebuy_count=0,
+            event=("PROTECTION_PLACED", {**payload, "symbol": symbol, "cycle_id": cycle_id}),
         )
-        enqueue_sync_event("PROTECTION_PLACED", {**payload, "symbol": symbol, "cycle_id": cycle_id})
 
     elif ev_name in ("REBUY_FILLED", "REARMED") and cycle:
         rebuy_count = int(payload.get("rebuy_count", cycle.get("rebuy_count", 0)))
@@ -300,8 +299,8 @@ async def handle_engine_event(event: dict):
             trigger_price=payload.get("trigger_price") or cycle.get("trigger_price"),
             status=cycle["status"],
             rebuy_count=rebuy_count,
+            event=(ev_name, {**payload, "symbol": symbol, "cycle_id": cycle["cycle_id"], "rebuy_count": rebuy_count}),
         )
-        enqueue_sync_event(ev_name, {**payload, "symbol": symbol, "cycle_id": cycle["cycle_id"], "rebuy_count": rebuy_count})
 
     elif ev_name == "HEDGE_TRIGGERED" and cycle:
         upsert_trade_cycle(
@@ -315,8 +314,8 @@ async def handle_engine_event(event: dict):
             trigger_price=cycle.get("trigger_price"),
             status="MANAGING",
             rebuy_count=cycle.get("rebuy_count", 0),
+            event=("HEDGE_TRIGGERED", {**payload, "symbol": symbol, "cycle_id": cycle["cycle_id"]}),
         )
-        enqueue_sync_event("HEDGE_TRIGGERED", {**payload, "symbol": symbol, "cycle_id": cycle["cycle_id"]})
 
     elif ev_name in ("DISMANTLE_GRID_PLACED", "GRID_ORDER_FILLED", "SL_ARMED") and cycle:
         enqueue_sync_event(ev_name, {**payload, "symbol": symbol, "cycle_id": cycle["cycle_id"]})
@@ -324,10 +323,9 @@ async def handle_engine_event(event: dict):
     elif ev_name in ("PROTECTION_CLOSED", "HEDGE_COMPLETED", "HEDGE_STOPPED") and cycle:
         start_dt = datetime.fromisoformat(cycle["started_at"])
         start_ms = int(start_dt.timestamp() * 1000) - 5000
-        income = await async_get_income_history(symbol, start_ms)
         was_hedged = cycle["status"] == "MANAGING" or ev_name in ("HEDGE_COMPLETED", "HEDGE_STOPPED")
-        enqueue_sync_event(
-            "CYCLE_CLOSED",
+        close_trade_cycle(
+            symbol,
             {
                 "symbol": symbol,
                 "cycle_id": cycle["cycle_id"],
@@ -335,37 +333,47 @@ async def handle_engine_event(event: dict):
                 "risk_pct": cycle.get("risk_pct"),
                 "risk_usd": cycle.get("risk_usd"),
                 "exit_price": payload.get("tp_price") or payload.get("sl_price"),
-                **income,
+                "start_time_ms": start_ms,
+                "closed_at": event.get("created_at") or datetime.now(timezone.utc).isoformat(),
             },
         )
-        delete_trade_cycle(symbol)
+
+
+async def sync_pending_batch() -> int:
+    for row in get_pending_sync_events(20):
+        try:
+            payload = row["payload"]
+            if row["event_type"] == "CYCLE_CLOSED" and "net_pnl" not in payload:
+                payload = {**payload, **await async_get_income_history(
+                    payload["symbol"], payload["start_time_ms"],
+                    end_time_ms=int(datetime.fromisoformat(payload["closed_at"]).timestamp() * 1000),
+                )}
+                save_sync_payload(row["id"], payload)
+            ok = await asyncio.to_thread(_sync_apply_to_neon, row["event_id"], row["event_type"], payload)
+            if ok:
+                delete_sync_event(row["id"])
+                continue
+            logger.warning("[JournalSync] Evento #%s pendiente: no hay cuenta válida vinculada.", row["id"])
+        except Exception as exc:
+            logger.warning(f"[JournalSync] Reintento pendiente #{row['id']} ({row['event_type']}): {exc}")
+        increment_sync_attempt(row["id"])
+        return min(300, 10 * 2 ** min(row["attempts"], 5))
+    return 10
 
 
 async def sync_worker_task():
-    """Procesa la cola de sincronización SQLite -> Neon cada 10 segundos."""
+    """Procesa la cola en orden, esperando ante fallos sin descartar eventos."""
     if not DATABASE_URL:
         logger.warning("[JournalSync] DATABASE_URL no configurado; sincronización automática desactivada.")
         return
-
     logger.info("[JournalSync] Worker de auto-sincronización hacia Neon PostgreSQL iniciado.")
     while True:
+        delay = 10
         try:
-            pending = get_pending_sync_events(20)
-            for row in pending:
-                if row["attempts"] >= 20:
-                    delete_sync_event(row["id"])
-                    continue
-                try:
-                    ok = await asyncio.to_thread(_sync_apply_to_neon, row["event_type"], row["payload"])
-                    if ok:
-                        delete_sync_event(row["id"])
-                    else:
-                        increment_sync_attempt(row["id"])
-                except Exception as exc:
-                    logger.warning(f"[JournalSync] Reintento pendiente #{row['id']} ({row['event_type']}): {exc}")
-                    increment_sync_attempt(row["id"])
+            if not is_dry_run_mode(DRY_RUN):
+                delay = await sync_pending_batch()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.error(f"[JournalSync] Error en worker: {exc}")
-        await asyncio.sleep(10)
+        await asyncio.sleep(delay)
