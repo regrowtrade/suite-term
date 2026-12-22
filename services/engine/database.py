@@ -164,6 +164,15 @@ def init_db():
             CREATE UNIQUE INDEX IF NOT EXISTS entry_in_progress
             ON entry_operations(symbol) WHERE status IN ('SUBMITTING', 'ACCEPTED', 'PROTECTING', 'REVIEW')
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS exit_strategy_state (
+                symbol TEXT PRIMARY KEY,
+                cycle_id TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
         conn.commit()
     logger.info("Base de datos SQLite del motor inicializada correctamente.")
 
@@ -329,6 +338,39 @@ def get_active_tp_monitors() -> list[dict]:
 
 
 # ─── Protections (Cobertura de Protección) ────────────────────────────────────
+
+def create_exit_strategy_state(symbol: str, cycle_id: str, state: dict) -> bool:
+    """Crea un estado sin sobrescribir una operación anterior por accidente."""
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        result = conn.execute("""
+            INSERT INTO exit_strategy_state (symbol, cycle_id, state, updated_at)
+            VALUES (?, ?, ?, ?) ON CONFLICT(symbol) DO NOTHING
+        """, (symbol, cycle_id, json.dumps(state, allow_nan=False), now))
+        conn.commit()
+        return result.rowcount == 1
+
+
+def get_exit_strategy_state(symbol: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM exit_strategy_state WHERE symbol=?", (symbol,)).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["state"] = json.loads(result["state"])
+        return result
+
+
+def update_exit_strategy_state(symbol: str, cycle_id: str, revision: int, state: dict) -> bool:
+    """Actualiza solo la revisión leída, evitando pisar una intención concurrente."""
+    now = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        result = conn.execute("""
+            UPDATE exit_strategy_state SET state=?, revision=revision+1, updated_at=?
+            WHERE symbol=? AND cycle_id=? AND revision=?
+        """, (json.dumps(state, allow_nan=False), now, symbol, cycle_id, revision))
+        conn.commit()
+        return result.rowcount == 1
 
 def save_protection(symbol: str, direction: str, risk_pct: float, risk_usd: float,
                     dist_pct: float, num_recompras: int, entry_price: float, entry_qty: float,
