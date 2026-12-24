@@ -27,6 +27,9 @@ import risk_manager as risk
 import position_closer as closer
 import entry_profiles
 import order_center
+import sessions
+import journal as journal_log
+import simulator
 
 from config import (
     ENGINE_API_SECRET,
@@ -136,12 +139,65 @@ def preload_binance_filters(max_wait: float = 20.0, delay: float = 3.0):
             time.sleep(delay)
 
 
+async def build_simulated_snapshot() -> dict:
+    """Instantánea del modo DRY RUN: cartera virtual local, sin datos de Binance."""
+    view = None
+    sim_error = None
+    try:
+        view = simulator.snapshot_view()
+    except Exception:
+        sim_error = "El estado de la cartera simulada no se puede leer."
+    account = view["account"] if view else None
+    positions = view["positions"] if view else []
+    fresh = view is not None
+    now_ms = int(time.time() * 1000) if fresh else None
+    ctx = risk.context()
+    pending = db.safety_actions(risk.account(), pending=True)
+    history = db.safety_actions(risk.account())
+    profiles = entry_profiles.read()
+    sim_public = (
+        {**view["simulation"], "error": None} if view
+        else {"error": sim_error, "open_orders": [], "history": [], "trades": []}
+    )
+    return {
+        "dry_run": True,
+        "fresh": fresh, "as_of": now_ms, "sent_at": int(time.time() * 1000),
+        "safety": {
+            **risk.settings(),
+            "actions": pending + [a for a in history if a not in pending][:3],
+            "exposure": view["exposure"] if view else None,
+        },
+        "watchdog": get_watchdog_state(),
+        "account": account,
+        "vigilante_enabled": is_vigilante_enabled(),
+        "config": load_defaults(),
+        "profiles": profiles.model_dump(mode="json") if profiles is not None else None,
+        "radar_config": load_radar_config(),
+        "journal_link": get_linked_journal_target(),
+        "positions": positions,
+        "active_counts": view["active_counts"] if view else {
+            "positions": 0, "protections": 0, "hedges": 0, "tp_monitors": 0,
+        },
+        "notifications": get_notifications(40),
+        "working_entries": [],
+        "pending_entries": [],
+        "simulation": sim_public,
+        "session": risk.session_status(
+            account["walletBalance"] if account else None,
+            account["availableBalance"] if account else None,
+        ),
+        "journal": journal_log.recent(risk.account(), 30),
+    }
+
+
 async def build_live_snapshot() -> dict:
     """Construye el estado completo de la terminal agrupado por símbolo y fase operativa."""
     global snapshot_account_data, snapshot_valid_until, snapshot_context, snapshot_time
     dry = is_dry_run_mode(DRY_RUN)
+    if dry:
+        return await build_simulated_snapshot()
     session = risk.context()
-    tracked = [] if dry else db.tracked_entries()
+    tracked = db.tracked_entries()
     tracked_ids = {(op["symbol"], op["client_id"]) for op in tracked}
     async with snapshot_lock:
         if session != snapshot_context:
@@ -287,6 +343,12 @@ async def build_live_snapshot() -> dict:
             "tp_monitors": len(tps),
         },
         "notifications": get_notifications(40),
+        "simulation": None,
+        "session": risk.session_status(
+            account.get("walletBalance") if fresh and account else None,
+            account.get("availableBalance") if fresh and account else None,
+        ),
+        "journal": journal_log.recent(risk.account(), 30),
         "working_entries": [
             {"symbol": o["symbol"], "status": o["status"], "executed": o["executedQty"],
              "quantity": o["origQty"], "client_id": o["clientOrderId"]}
@@ -313,6 +375,36 @@ async def telemetry_broadcaster_task():
         await asyncio.sleep(2.5)
 
 
+async def journal_event_listener(event: dict):
+    journal_log.record_engine_event(risk.account(), event)
+
+
+async def simulation_task():
+    """Actualiza la cartera simulada con cotizaciones públicas cuando hay posiciones."""
+    while True:
+        try:
+            if is_dry_run_mode(DRY_RUN):
+                symbols = simulator.active_symbols()
+                if symbols:
+                    try:
+                        quotes = await exchange.async_get_quotes(symbols)
+                    except Exception as exc:
+                        logger.debug("[Simulador] Cotizaciones sin confirmar: %s", type(exc).__name__)
+                        quotes = None
+                    if quotes and quotes.get("quotes"):
+                        events = await simulator.process_quotes(quotes["quotes"], risk.account())
+                        for item in events:
+                            await event_bus.emit(
+                                "SIMULATION", item["severity"], item["title"], item["message"],
+                                symbol=item.get("symbol"), payload=item.get("payload"),
+                            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[Simulador] Error actualizando cartera: %s", exc)
+        await asyncio.sleep(3)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global entry_lock, snapshot_lock, snapshot_account_data
@@ -320,6 +412,7 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("Configura ENGINE_API_SECRET con al menos 32 caracteres.")
     entry_lock = asyncio.Lock()
     snapshot_lock = asyncio.Lock()
+    simulator.gate = asyncio.Lock()
     snapshot_account_data = None
     ws_tickets.clear()
     init_db()
@@ -333,6 +426,7 @@ async def lifespan(_app: FastAPI):
     event_bus.bind_loop(loop)
     register_log_listener(event_bus.emit_log_threadsafe)
     event_bus.subscribe(handle_engine_event)
+    event_bus.subscribe(journal_event_listener)
 
     await asyncio.to_thread(preload_binance_filters)
 
@@ -349,6 +443,7 @@ async def lifespan(_app: FastAPI):
     _spawn(run_alerts())
     _spawn(sync_worker_task())
     _spawn(telemetry_broadcaster_task())
+    _spawn(simulation_task())
 
     await event_bus.emit(
         "SYSTEM",
@@ -503,6 +598,20 @@ class ShutdownRequest(BaseModel):
     force: bool = False
 
 
+class SessionResetRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    confirmation: str = Field(max_length=64)
+
+
+class SimulationResetRequest(SessionResetRequest):
+    pass
+
+
+class SimCloseExecuteRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    plan_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 @app.get("/health")
@@ -595,7 +704,13 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
         raise HTTPException(400, "Indica un precio límite positivo.")
 
     if balance is None:
-        balance = DRY_RUN_BALANCE if is_dry_run_mode(DRY_RUN) else await async_get_wallet_balance()
+        if is_dry_run_mode(DRY_RUN):
+            try:
+                balance = simulator.account_summary()["walletBalance"]
+            except Exception as exc:
+                raise HTTPException(409, "La cartera simulada no está confirmada.") from exc
+        else:
+            balance = await async_get_wallet_balance()
     if balance <= 0:
         raise HTTPException(status_code=400, detail="No se pudo confirmar balance USDT disponible en Binance.")
     risk_usd = balance * req.risk_pct / 100.0
@@ -700,15 +815,19 @@ async def entry_execute(req: EntryExecuteRequest):
         if not is_dry_run_mode(DRY_RUN):
             return await submit_live_entry(req, request, client_id, plan)
 
+        try:
+            simulated = await simulator.open_entry(plan, req, client_id, risk.account())
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         await event_bus.emit(
-            "ENTRY",
-            "info",
-            f"[DRY RUN] Entrada simulada en {plan['symbol']}",
-            f"{req.direction} {req.order_type} {plan['entry_qty']} @ {plan['entry_price']} | Gatillo {plan['trigger_price']}",
+            "SIMULATION",
+            "success",
+            f"Entrada simulada abierta en {plan['symbol']}",
+            f"{req.direction} {req.order_type} {plan['entry_qty']} @ {plan['entry_price']} | Cartera virtual",
             symbol=plan["symbol"],
-            payload=plan,
+            payload={"event": "SIM_ENTRY_OPENED", "client_id": client_id},
         )
-        return {**plan, "dry_run": True}
+        return {**plan, "dry_run": True, "simulation": simulated}
 
 
 async def submit_live_entry(req, request, client_id, plan):
@@ -781,6 +900,7 @@ async def finish_entry(client_id, req, plan, order, *, locked=False):
     if order.get("status") in FINAL_ORDER_STATUSES and not risk.d(order["executedQty"]):
         update_entry(client_id, "REJECTED", result)
         raise HTTPException(409, "La orden terminó sin ejecución.")
+    sessions.record_entry(risk.account(), client_id, sym)
     if req.auto_protect:
         update_entry(client_id, "PROTECTING", result)
         try:
@@ -1062,6 +1182,81 @@ async def safety_limits(req: risk.Limits):
     risk.invalidate()
     await event_bus.emit("RISK", "info", "Límites actualizados", risk.account(), payload=req.model_dump(mode="json"))
     return risk.settings()
+
+
+async def _confirmed_session_wallet():
+    if is_dry_run_mode(DRY_RUN):
+        try:
+            return simulator.account_summary()["walletBalance"]
+        except Exception as exc:
+            raise HTTPException(503, "La cartera simulada no está confirmada.") from exc
+    if not BINANCE_CONFIGURED:
+        raise HTTPException(503, "El saldo de Binance no está configurado.")
+    try:
+        summary = await async_get_account_summary()
+        wallet = summary.get("walletBalance")
+        if wallet is None or not risk.d(wallet).is_finite():
+            raise ValueError
+        return wallet
+    except Exception as exc:
+        raise HTTPException(503, "No se pudo confirmar el saldo de la sesión.") from exc
+
+
+@app.post("/api/session/reset", dependencies=write)
+async def api_session_reset(req: SessionResetRequest):
+    wallet = await _confirmed_session_wallet()
+    try:
+        view = sessions.reset(risk.account(), wallet, req.confirmation)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    journal_log.record(
+        risk.account(), "SESSION", "warning", "Nueva sesión iniciada",
+        f"Línea base {risk._money_text(risk.d(wallet))} USDT · jornada UTC {view['date']}.",
+        payload={"event": "SESSION_RESET", "session_id": view["id"]},
+    )
+    risk.invalidate()
+    return {"ok": True, "session": risk.session_status(wallet)}
+
+
+@app.post("/api/simulation/close/preview", dependencies=write)
+async def api_simulation_close_preview(req: closer.Target):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "El cierre simulado solo está disponible en modo simulación.")
+    try:
+        plan = await simulator.preview_close(req.model_dump(), risk.account())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return risk.ticket("sim_close", None, plan)
+
+
+@app.post("/api/simulation/close/execute", dependencies=write)
+async def api_simulation_close_execute(req: SimCloseExecuteRequest):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "El cierre simulado solo está disponible en modo simulación.")
+    plan = risk.consume(req.plan_id, "sim_close", None)
+    try:
+        return await simulator.execute_close(plan["rows"], risk.account())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/simulation/reset", dependencies=write)
+async def api_simulation_reset(req: SimulationResetRequest):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "Reiniciar la cartera simulada solo está disponible en modo simulación.")
+    try:
+        snap = await simulator.reset(req.confirmation, risk.account())
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    risk.invalidate()
+    return {
+        "ok": True, "simulation": snap["simulation"],
+        "session": risk.session_status(snap["account"]["walletBalance"]),
+    }
 
 
 # ─── Auto-TP ──────────────────────────────────────────────────────────────────

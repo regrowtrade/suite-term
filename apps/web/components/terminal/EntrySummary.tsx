@@ -19,10 +19,23 @@ export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
     if (exposure?.open == null) return 'Falta verificar el riesgo abierto para aplicar el límite agregado.';
     if (Number(exposure.open) + Number(risk) > Number(limits.aggregate)) return 'Se supera el riesgo agregado.';
   }
+  if (snapshot.session?.blocked?.length) return snapshot.session.blocked[0];
+  if (limits.daily_trades && snapshot.session?.entries != null
+      && snapshot.session.entries >= Number(limits.daily_trades)) {
+    return `Se alcanzó el límite de ${limits.daily_trades} entrada(s) de sesión.`;
+  }
   if (!snapshot.account || !Number.isFinite(snapshot.account.availableBalance)) return 'Saldo sin verificar.';
   if (limits.positions && snapshot.positions.filter(pos => pos.long || pos.short).length >= Number(limits.positions))
     return 'Se alcanzó el límite de símbolos con posición.';
   if (Number(margin) > snapshot.account.availableBalance) return 'Margen disponible insuficiente para el plan.';
+  if (limits.balance_reserve
+      && snapshot.account.availableBalance - Number(margin) < Number(limits.balance_reserve)) {
+    return 'La reserva mínima de saldo se incumple tras el plan.';
+  }
+  if (limits.daily_loss && snapshot.session?.loss != null
+      && Number(snapshot.session.loss) > Number(limits.daily_loss)) {
+    return 'Pérdida máxima de sesión alcanzada.';
+  }
   return '';
 }
 

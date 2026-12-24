@@ -6,7 +6,7 @@ import { and, eq } from 'drizzle-orm';
 
 const routes: Record<string, RegExp> = {
   GET: /^api\/(?:state|symbols|ticker\/[\p{L}\p{N}_-]+|klines\/[\p{L}\p{N}_-]+|radar|logs|market\/quotes|orders\/[\p{L}\p{N}_-]+)$/u,
-  POST: /^api\/(?:entry\/(?:estimate|preview|execute|[a-f0-9]{32}\/resolve)|protection\/(?:preview|place)|hedge\/(?:preview|start)|safety\/(?:preview|execute|pause|recheck\/[a-f0-9]{32})|tp\/start|vigilante|mode\/dry-run|notifications\/read|system\/shutdown)$/u,
+  POST: /^api\/(?:entry\/(?:estimate|preview|execute|[a-f0-9]{32}\/resolve)|protection\/(?:preview|place)|hedge\/(?:preview|start)|safety\/(?:preview|execute|pause|recheck\/[a-f0-9]{32})|tp\/start|vigilante|mode\/dry-run|notifications\/read|system\/shutdown|session\/reset|simulation\/(?:close\/(?:preview|execute)|reset))$/u,
   PUT: /^api\/(?:config|radar\/config|journal-link|safety\/limits|entry\/profiles)$/,
   DELETE: /^api\/(?:protection|hedge|tp)\/[\p{L}\p{N}_-]+$/u,
 };

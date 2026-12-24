@@ -110,6 +110,8 @@ export function ActionWorkspace({
   const { snapshot, engineOnline, refreshSnapshot } = useEngine();
   const cfg = snapshot?.config;
   const ctx = snapshot?.safety.context;
+  const simulated = !!snapshot?.dry_run;
+  const currentTab: WorkspaceTab = simulated ? 'entry' : activeTab;
   const version = useRef(0);
   const blocked = !engineOnline || !snapshot?.fresh;
   const hydratedCfgRef = useRef(false);
@@ -179,8 +181,8 @@ export function ActionWorkspace({
   }
   useEffect(() => {
     version.current++;
-    if (activeTab !== 'entry') emitLines([]);
-  }, [activeTab, draft, emitLines]);
+    if (currentTab !== 'entry') emitLines([]);
+  }, [currentTab, draft, emitLines]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -190,14 +192,15 @@ export function ActionWorkspace({
         : key === 'p' ? 'protect' : key === 'd' ? 'hedge' : key === 't' ? 'tp' : null;
       if (!next) return;
       event.preventDefault();
-      if (submitting || next === activeTab) return;
+      if (simulated && next !== 'entry') return;
+      if (submitting || next === currentTab) return;
       onTabChange(next);
       setFeedback(null);
       emitLines([]);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, submitting, onTabChange, emitLines]);
+  }, [currentTab, submitting, onTabChange, emitLines, simulated]);
 
   const protectionPayload = {
     symbol,
@@ -402,19 +405,20 @@ export function ActionWorkspace({
         >
           {tabs.map((t) => {
             const Icon = t.icon;
-            const active = activeTab === t.id;
+            const active = currentTab === t.id;
             return (
               <button
                 key={t.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                title={simulated && t.id !== 'entry' ? 'Disponible al operar en real o desde los controles de cierre simulados' : undefined}
                 onClick={() => {
                   onTabChange(t.id);
                   setFeedback(null);
                   emitLines([]);
                 }}
-                disabled={submitting}
+                disabled={submitting || (simulated && t.id !== 'entry')}
                 className={`py-2.5 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-cool-soft text-cool'
@@ -429,8 +433,14 @@ export function ActionWorkspace({
         </div>
 
         <div className="p-3.5 space-y-3 text-xs">
+          {simulated && (
+            <p className="rounded-pill border border-rule bg-paper-3 px-3 py-2 leading-relaxed text-muted">
+              Simulación: la protección, recompras, cobertura y TP se crean al confirmar la entrada en la cartera virtual.
+              Para reducir o cerrar una posición simulada usa sus controles en Posiciones activas.
+            </p>
+          )}
           {snapshot ? <EntryTicket symbol={symbol} livePrice={livePrice} priceTime={priceTime} snapshot={snapshot} clock={clock}
-            active={activeTab === 'entry'} pickedChartPrice={pickedChartPrice} publish={onEstimate}
+            active={currentTab === 'entry'} pickedChartPrice={pickedChartPrice} publish={onEstimate}
             occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}/> :
             <p className="text-accent">Esperando la configuración del motor…</p>}
           {feedback && (
@@ -452,7 +462,7 @@ export function ActionWorkspace({
           )}
 
           {/* ── TAB 2: PROTEGER POSICIÓN ── */}
-          {activeTab === 'protect' && (
+          {currentTab === 'protect' && (
             <div className="space-y-3.5">
               <h2 className="text-sm font-medium text-ink">
                 Proteger posición <span className="measured text-cool ml-1">{symbol}</span>
@@ -578,7 +588,7 @@ export function ActionWorkspace({
           )}
 
           {/* ── TAB 3: DESMONTE DE COBERTURA ── */}
-          {activeTab === 'hedge' && (
+          {currentTab === 'hedge' && (
             <div className="space-y-3.5">
               <h2 className="text-sm font-medium text-ink">
                 Desmonte de cobertura <span className="measured text-accent ml-1">{symbol}</span>
@@ -742,7 +752,7 @@ export function ActionWorkspace({
           )}
 
           {/* ── TAB 4: AUTO-TP ── */}
-          {activeTab === 'tp' && (
+          {currentTab === 'tp' && (
             <div className="space-y-3.5">
               <h2 className="text-sm font-medium text-ink">
                 Take Profit automático <span className="measured text-ok ml-1">{symbol}</span>

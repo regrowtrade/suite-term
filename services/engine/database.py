@@ -180,6 +180,32 @@ def init_db():
             )
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS safety_status ON safety_actions(account,status)")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS session_entries (
+                session_id TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                symbol TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, client_id)
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS journal_entries (
+                id TEXT PRIMARY KEY,
+                account TEXT NOT NULL,
+                category TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                symbol TEXT,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS journal_account_time
+            ON journal_entries(account, created_at DESC)
+        """)
         conn.commit()
     logger.info("Base de datos SQLite del motor inicializada correctamente.")
 

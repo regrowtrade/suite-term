@@ -16,7 +16,7 @@ main:has(.terminal-layout) {
   align-items: start;
 }
 
-.terminal-layout :is(#ticket, #levels, #orders, #positions) {
+.terminal-layout :is(#ticket, #levels, #orders, #positions, #simulation, #journal) {
   scroll-margin-top: 10rem;
 }
 
@@ -145,16 +145,18 @@ main:has(.terminal-layout) {
   .terminal-grid #ticket { grid-row: 1; }
   .terminal-jumps {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-around;
+    gap: 0 4px;
     font-size: var(--text-caption);
     color: var(--color-cool);
   }
-  .terminal-jumps a { padding: 6px 8px; }
+  .terminal-jumps a { padding: 6px 8px; white-space: nowrap; }
 }
 
 @container terminal (width < 610px) {
   .terminal-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .terminal-metrics > div { padding: 8px 10px; }
   .terminal-metrics dd { font-size: 1rem; margin-block: 3px; }
-  .terminal-layout :is(#ticket, #levels, #orders, #positions) { scroll-margin-top: 13rem; }
+  .terminal-layout :is(#ticket, #levels, #orders, #positions, #simulation, #journal) { scroll-margin-top: 13rem; }
 }

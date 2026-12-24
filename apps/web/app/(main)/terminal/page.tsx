@@ -19,6 +19,9 @@ import { amount, EntrySummary } from '@/components/terminal/EntrySummary';
 import { MarketWorkspace } from '@/components/terminal/MarketWorkspace';
 import { OrderCenter } from '@/components/terminal/OrderCenter';
 import { ShortcutHelp } from '@/components/terminal/ShortcutHelp';
+import { SessionPanel } from '@/components/terminal/SessionPanel';
+import { SimulationPanel } from '@/components/terminal/SimulationPanel';
+import { JournalPanel } from '@/components/terminal/JournalPanel';
 import { shortcutBlocked } from '@/components/terminal/shortcuts';
 import { orderBookIsVerified, useSymbolOrders } from '@/app/hooks/useSymbolOrders';
 import './terminal.css';
@@ -104,6 +107,7 @@ function TerminalContent() {
 
   const [symbol, setSymbol] = useState(normalizedParam || 'BTCUSDT');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('entry');
+  if (snapshot?.dry_run && activeTab !== 'entry') setActiveTab('entry');
   const [ticker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -193,10 +197,11 @@ function TerminalContent() {
 
   const chartLines = useMemo(() => {
     const lines: ChartPriceLineSpec[] = [];
+    const sourceLabel = snapshot?.dry_run ? 'Simulación' : 'Binance';
     if (currentPosition?.long) {
       lines.push({
         price: currentPosition.long.entryPrice,
-        title: `${verified ? 'Binance · ' : 'Sin verificar · '}Posición LONG (${currentPosition.long.amount})`,
+        title: `${verified ? `${sourceLabel} · ` : 'Sin verificar · '}Posición LONG (${currentPosition.long.amount})`,
         role: 'ok',
         basis: verified ? 'confirmed' : 'unverified',
         lineWidth: 2,
@@ -205,7 +210,7 @@ function TerminalContent() {
     if (currentPosition?.short) {
       lines.push({
         price: currentPosition.short.entryPrice,
-        title: `${verified ? 'Binance · ' : 'Sin verificar · '}Posición SHORT (${currentPosition.short.amount})`,
+        title: `${verified ? `${sourceLabel} · ` : 'Sin verificar · '}Posición SHORT (${currentPosition.short.amount})`,
         role: 'bad',
         basis: verified ? 'confirmed' : 'unverified',
         lineWidth: 2,
@@ -222,7 +227,7 @@ function TerminalContent() {
         const confirmed = verified && currentPosition.protection.confirmed;
         lines.push({
           price: currentPosition.protection.trigger_price,
-          title: `${confirmed ? 'Binance · ' : 'Sin verificar · '}Cobertura`,
+          title: `${confirmed ? `${sourceLabel} · ` : 'Sin verificar · '}Cobertura`,
           basis: confirmed ? 'confirmed' : 'unverified',
           role: 'accent',
           lineWidth: 2,
@@ -252,7 +257,7 @@ function TerminalContent() {
       const confirmed = verified && currentPosition.hedge.sl_confirmed;
       lines.push({
         price: currentPosition.hedge.sl_price,
-        title: `${confirmed ? 'Binance · ' : 'Sin verificar · '}SL desmonte`,
+        title: `${confirmed ? `${sourceLabel} · ` : 'Sin verificar · '}SL desmonte`,
         basis: confirmed ? 'confirmed' : 'unverified',
         role: 'bad',
         lineWidth: 2,
@@ -271,7 +276,7 @@ function TerminalContent() {
         const confirmed = verified && currentPosition.tp.confirmed;
         lines.push({
           price: currentPosition.tp.entry_price * offset,
-          title: `${confirmed ? 'Binance · ' : 'Sin verificar · '}${tpLabel}`,
+          title: `${confirmed ? `${sourceLabel} · ` : 'Sin verificar · '}${tpLabel}`,
           role: 'ok',
           basis: confirmed ? 'confirmed' : 'unverified',
         });
@@ -342,7 +347,7 @@ function TerminalContent() {
       return lines;
     }
     return preview?.symbol === symbol ? [...lines, ...preview.lines] : lines;
-  }, [currentPosition, preview, symbol, activeTab, plan, verified, ordersVerified, symbolOrderBook]);
+  }, [currentPosition, preview, symbol, activeTab, plan, verified, ordersVerified, symbolOrderBook, snapshot?.dry_run]);
 
   const applySymbol = (raw: string) => {
     const clean = raw.trim().toUpperCase();
@@ -390,6 +395,7 @@ function TerminalContent() {
   return (
     <div className="terminal-layout space-y-3">
       <SafetyCenter target={target} onTarget={setTarget} clock={clock} />
+      <SessionPanel />
       {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
       {snapshot?.working_entries?.map(entry => (
         <div key={entry.client_id} className="console-panel p-3 text-xs">
@@ -455,6 +461,8 @@ function TerminalContent() {
         <a href="#levels">{showChart ? 'Gráfico' : 'Niveles'}</a>
         <a href="#orders">Órdenes{openOrderCount !== null ? ` (${openOrderCount})` : ''}</a>
         <a href="#positions">Posiciones ({verified ? snapshot.active_counts.positions : '—'})</a>
+        {snapshot?.dry_run && snapshot.simulation && <a href="#simulation">Simulador</a>}
+        {snapshot?.journal !== undefined && <a href="#journal">Diario</a>}
       </nav>
       <div className="terminal-grid">
         <div className="space-y-3 min-w-0" id="levels">
@@ -463,15 +471,19 @@ function TerminalContent() {
               key={symbol}
               symbol={symbol}
               priceLines={chartLines}
+              confirmedLabel={snapshot?.dry_run ? 'la cartera simulada' : 'Binance'}
               onLastPrice={(sym, price, time) => { if (sym === symbol) setTicker({ symbol: sym, price, time }); }}
               onSelectPrice={setPickedChartPrice}
             />
           )}
           {activeTab === 'entry' && <EntrySummary plan={verified ? plan : null} snapshot={verified ? snapshot : null} />}
+          {snapshot?.dry_run && snapshot.simulation && (
+            <div id="simulation"><SimulationPanel /></div>
+          )}
           {!showChart && chartLines.length > 0 && (!plan || currentPosition) && (
             <div className="console-panel p-3 flex flex-wrap items-center gap-1.5 text-xs">
               <span className="w-full text-[11px] text-muted">
-                Niveles previstos y confirmados. En Binance se muestran con línea continua; el plan, con línea discontinua.
+                Niveles previstos y confirmados. En {snapshot?.dry_run ? 'la cartera simulada' : 'Binance'} se muestran con línea continua; el plan, con línea discontinua.
               </span>
               {chartLines.map((l, idx) => (
                 <span
@@ -509,6 +521,9 @@ function TerminalContent() {
               Protecciones {snapshot.active_counts.protections} / Desmontes {snapshot.active_counts.hedges} / Auto-TP {snapshot.active_counts.tp_monitors}
             </p>}
           </div>
+          {snapshot?.journal !== undefined && (
+            <div id="journal"><JournalPanel /></div>
+          )}
         </div>
         <div className="min-w-0" id="ticket">
           <ActionWorkspace

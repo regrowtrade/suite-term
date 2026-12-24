@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
 import { useEngine } from '@/app/hooks/useEngineStream';
-import { engineApi, EngineSnapshot, RiskLimits, SafetyAction, SafetyPlan, SafetyTarget } from '@/app/lib/engineClient';
+import { engineApi, EngineSnapshot, RiskLimits, SafetyAction, SafetyPlan, SafetyTarget, SimulationClosePlan, SimulationCloseResult } from '@/app/lib/engineClient';
+import { amount } from './EntrySummary';
 
 const labels = {
   VERIFIED: 'Completado y verificado', REVIEW: 'Revisión manual requerida',
@@ -13,7 +14,8 @@ const labels = {
 const limits = {
   trade: 'Riesgo por operación (USDT)', aggregate: 'Riesgo agregado (USDT)',
   exposure: 'Nocional bruto por símbolo (USDT)', leverage: 'Apalancamiento máximo',
-  positions: 'Símbolos simultáneos',
+  positions: 'Símbolos simultáneos', daily_loss: 'Pérdida máxima de sesión (USDT)',
+  daily_trades: 'Entradas máximas por sesión', balance_reserve: 'Reserva mínima de saldo (USDT)',
 };
 type Props = { target: SafetyTarget | null; onTarget: (v: SafetyTarget | null) => void; clock: number };
 
@@ -63,14 +65,18 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
   const [phrase, setPhrase] = useState('');
   const [plan, setPlan] = useState<SafetyPlan | null>(null);
   const [result, setResult] = useState<SafetyAction | null>(null);
+  const [simPlan, setSimPlan] = useState<SimulationClosePlan | null>(null);
+  const [simResult, setSimResult] = useState<SimulationCloseResult | null>(null);
   const [config, setConfig] = useState(snapshot?.safety.limits);
   const { refreshSnapshot } = useEngine();
   const safety = snapshot?.safety;
   const ctx = safety?.context;
+  const simulated = !!snapshot?.dry_run;
   const global = target?.scope === 'ACCOUNT';
   const cancel = target?.scope === 'CANCEL';
   const custom = target?.scope === 'LEG' && !target.percent;
-  const title = cancel ? 'Cancelar entradas propias' : global ? 'Cerrar posiciones de la cuenta' :
+  const title = cancel ? 'Cancelar entradas propias' : global
+    ? (simulated ? 'Cerrar cartera simulada' : 'Cerrar posiciones de la cuenta') :
     target ? `Cerrar ${target.symbol} / ${target.leg ?? 'ambas patas'} ${target.percent ? `${target.percent}%` : ''}` : 'Centro de emergencia';
   useEffect(() => {
     const el = dialog.current;
@@ -88,6 +94,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Verifica el estado en Binance antes de continuar.');
       setPlan(null);
+      setSimPlan(null);
     } finally {
       await refreshSnapshot();
       running.current = false;
@@ -98,6 +105,8 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
   function select(next: SafetyTarget | null) {
     setPlan(null);
     setResult(null);
+    setSimPlan(null);
+    setSimResult(null);
     setError('');
     setQty('');
     setPhrase('');
@@ -114,7 +123,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
         <button className="btn-quiet" aria-label="Cerrar diálogo" disabled={!!busy} onClick={dismiss}><X size={16} /></button>
       </div>
       <div className="space-y-4 p-4">
-        {!online && <p className="text-accent">Motor desconectado. Gestiona la exposición directamente en Binance.</p>}
+        {!online && <p className="text-accent">{simulated ? 'Motor desconectado. No se puede operar la cartera simulada sin confirmar el estado.' : 'Motor desconectado. Gestiona la exposición directamente en Binance.'}</p>}
         {busy && <p role="status" className="text-cool">{busy}…</p>}
         {error && <p role="alert" className="text-bad">{error}</p>}
         <fieldset disabled={!!busy || !online} className="min-w-0 space-y-4">
@@ -135,15 +144,23 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
                   onClick={() => select({scope:'LEG', symbol:p.symbol, leg:l.side, percent:100})}>Cerrar {l.side}</button>)}
                 {p.long && p.short && <button className="btn-quiet" onClick={() => select({scope:'SYMBOL', symbol:p.symbol})}>Ambas</button>}
               </div>)}
-              {snapshot.dry_run && <p className="text-xs text-muted">Simulación de planes. Sin órdenes ni posiciones reales disponibles en este modo.</p>}
+              {snapshot.dry_run && <p className="text-xs text-muted">Cartera virtual: los cierres se ejecutan en la cartera simulada local y nunca envían órdenes reales a Binance.</p>}
               <div className="flex flex-wrap gap-2">
-                <button className="btn-quiet" disabled={snapshot.dry_run} onClick={() => select({scope:'CANCEL'})}>Cancelar entradas pendientes</button>
-                <button className="btn-danger" disabled={snapshot.dry_run} onClick={() => select({scope:'ACCOUNT'})}>Cerrar toda la cuenta</button>
+                {!snapshot.dry_run && (
+                  <>
+                    <button className="btn-quiet" onClick={() => select({scope:'CANCEL'})}>Cancelar entradas pendientes</button>
+                    <button className="btn-danger" onClick={() => select({scope:'ACCOUNT'})}>Cerrar toda la cuenta</button>
+                  </>
+                )}
+                {snapshot.dry_run && (
+                  <button className="btn-danger" disabled={!snapshot.positions.length}
+                    onClick={() => select({scope:'ACCOUNT'})}>Cerrar cartera simulada</button>
+                )}
               </div>
             </div>
             <details>
-              <summary className="cursor-pointer">Límites de entrada / {safety.account}</summary>
-              <p className="my-3 text-xs text-muted">Vacío significa sin límite. Los cambios se aplican a futuras entradas de esta cuenta y modo.</p>
+              <summary className="cursor-pointer">Límites de entrada y sesión / {safety.account}</summary>
+              <p className="my-3 text-xs text-muted">Vacío significa sin límite. Los cambios se aplican a futuras entradas de esta cuenta y modo. Los límites de sesión bloquean nuevas entradas (y recompras si se alcanza la pérdida máxima), nunca los cierres.</p>
               {config && (Object.keys(limits) as (keyof RiskLimits)[]).map(key => (
                 <label key={key} className="mb-2 flex items-center justify-between gap-2 text-xs">{limits[key]}
                   <input className="console-input measured w-32 p-2" type="text" inputMode="decimal" placeholder="Sin límite"
@@ -153,7 +170,39 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
               <button className="btn-primary" onClick={() => config && run('Guardando límites', c => engineApi.limits(config, c))}>Guardar límites</button>
             </details>
           </>}
-          {target && !result && <>
+          {target && !result && (simulated ? <>
+            {custom && !simPlan && !simResult && <label className="flex flex-wrap items-center justify-between gap-2">Cantidad del activo
+              <input inputMode="decimal" className="console-input measured p-2" value={qty}
+                onChange={e => setQty(e.target.value.replace(',', '.'))} /></label>}
+            {simResult ? <>
+              <p role="status" className="text-ok">{simResult.message}</p>
+              {simResult.rows.map(row => <div key={`${row.symbol}-${row.leg}`} className="space-y-1 border-y border-rule py-2 text-xs">
+                <p><strong className="measured text-ink">{row.symbol}</strong> {row.leg} · cierre {row.close} / restante {row.after}</p>
+                <p className="text-muted">{row.message}</p>
+              </div>)}
+              <button type="button" className="btn-quiet ml-2" onClick={() => select(null)}>Volver</button>
+            </> : !simPlan ? (
+              <button type="button" className="btn-primary" disabled={custom && !(Number(qty) > 0)}
+                onClick={() => run('Preparando cierre simulado', async c => setSimPlan(await engineApi.previewSimClose(custom ? {...target, quantity:qty} : target, c)))}>
+                Preparar cierre simulado</button>
+            ) : <>
+              <p className="text-xs text-muted">Simulación / Propuesta válida durante {Math.max(0, Math.min(30, Math.floor((simPlan.expires_at-clock)/1000)))} s</p>
+              {simPlan.rows.map(row => <div key={`${row.symbol}-${row.leg}`} className="space-y-1 border-y border-rule py-3 text-xs">
+                <p><strong className="measured text-ink">{row.symbol}</strong> {row.leg}</p>
+                <p>{row.leg}: {row.before} / Cerrar {row.close} @ {row.mark_price} / Restante {row.after}</p>
+                <p className="text-muted">Promedio {row.average_price} · PnL estimado {amount(row.estimated_pnl, 4)} USDT · comisión salida {amount(row.estimated_fee, 4)} USDT.</p>
+              </div>)}
+              <p className="text-xs text-muted">PnL total estimado: {amount(simPlan.total_estimated_pnl, 4)} USDT.</p>
+              <p className="text-accent">Cierre simulado al último precio marcado, con comisión simulada. No envía órdenes reales a Binance.</p>
+              <button type="button" className="btn-danger" disabled={!clock || clock >= simPlan.expires_at}
+                onClick={() => run('Ejecutando cierre simulado', async c => {
+                  setSimResult(await engineApi.executeSimClose(simPlan.plan_id, c));
+                  setSimPlan(null);
+                })}>Confirmar cierre simulado {target.leg ?? target.symbol ?? 'cartera'}</button>
+              {clock >= simPlan.expires_at && <button type="button" className="btn-quiet" onClick={() => setSimPlan(null)}>Renovar propuesta</button>}
+              <button type="button" className="btn-quiet ml-2" onClick={() => select(null)}>Volver</button>
+            </>}
+          </> : <>
             {custom && !plan && <label className="flex flex-wrap items-center justify-between gap-2">Cantidad del activo
               <input inputMode="decimal" className="console-input measured p-2" value={qty}
                 onChange={e => setQty(e.target.value.replace(',', '.'))} /></label>}
@@ -186,7 +235,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
               {clock >= plan.expires_at && <button className="btn-quiet" onClick={() => { setPhrase(''); setPlan(null); }}>Renovar propuesta</button>}
             </>}
             <button className="btn-quiet ml-2" onClick={() => select(null)}>Volver</button>
-          </>}
+          </>)}
           {(result ? [result] : target ? [] : safety?.actions ?? []).map(a => (
             <div key={a.id} className="space-y-2 break-words border-t border-rule pt-3 text-xs">
               <p className={pending(a) ? 'text-accent' : 'text-ink'}>{labels[a.status]} / {new Date(a.updated_at).toLocaleString()}</p>

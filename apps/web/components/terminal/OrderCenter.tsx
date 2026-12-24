@@ -312,7 +312,7 @@ export function OrderCenter({
 
           {dryRun ? (
             <p className="leading-relaxed text-muted">
-              Simulación de planes sin cartera ejecutada: no hay órdenes reales en Binance ni cancelaciones disponibles.
+              Este panel muestra órdenes reales de Binance. En simulación la cartera y sus órdenes virtuales están en el Simulador; no hay órdenes reales ni cancelaciones desde aquí.
             </p>
           ) : !engineOnline ? (
             <p className="leading-relaxed text-accent">

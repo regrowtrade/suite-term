@@ -126,6 +126,7 @@ export interface PositionGroup {
   hedge: ActiveHedge | null;
   tp: ActiveTpMonitor | null;
   openOrdersCount: number;
+  simulated?: boolean;
 }
 
 export type OrderRole =
@@ -258,7 +259,111 @@ export type SafetyTarget = {
   percent?: number;
   quantity?: string;
 };
-export type RiskLimits = Record<'trade' | 'aggregate' | 'exposure' | 'positions' | 'leverage', string | number | null>;
+export type RiskLimits = Record<
+  'trade' | 'aggregate' | 'exposure' | 'positions' | 'leverage' | 'daily_loss' | 'daily_trades' | 'balance_reserve',
+  string | number | null
+>;
+
+export interface SessionStatus {
+  status: 'active' | 'unverified' | 'uninitialized' | 'corrupt';
+  error: string | null;
+  id: string | null;
+  date: string | null;
+  started_at: string | null;
+  baseline_wallet: string | null;
+  current_wallet: string | null;
+  pnl: string | null;
+  loss: string | null;
+  entries: number | null;
+  blocked: string[];
+}
+
+export interface SimulationOrder {
+  id: number;
+  symbol: string;
+  kind: 'order' | 'algo';
+  role: string;
+  role_label: string;
+  side: string | null;
+  position_side: string | null;
+  type: string | null;
+  status: string | null;
+  price: string | null;
+  trigger_price: string | null;
+  quantity: string | null;
+  executed_qty: string | null;
+  average_price: string | null;
+  reduce_only: boolean;
+  close_position: boolean;
+  created_at: number | null;
+  updated_at: number | null;
+}
+
+export interface SimulationTrade {
+  id: string;
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  qty: string;
+  entry_price: string;
+  exit_price: string;
+  gross_pnl: string;
+  fees: string;
+  net_pnl: string;
+  reason: string;
+  opened_at: string;
+  closed_at: string;
+}
+
+export interface SimulationSnapshot {
+  error?: string | null;
+  initial_balance?: string;
+  balance?: string;
+  equity?: string;
+  available?: string;
+  fee_rate?: string;
+  open_orders?: SimulationOrder[];
+  history?: SimulationOrder[];
+  trades?: SimulationTrade[];
+}
+
+export interface SimulationCloseRow {
+  symbol: string;
+  leg: Side;
+  before: string;
+  close: string;
+  after: string;
+  mark_price: string;
+  average_price: string;
+  estimated_pnl: string;
+  estimated_fee: string;
+}
+
+export interface SimulationClosePlan {
+  plan_id: string;
+  expires_at: number;
+  mode: 'SIM';
+  rows: SimulationCloseRow[];
+  total_estimated_pnl: string;
+}
+
+export interface SimulationCloseResult {
+  status: string;
+  updated_at: string;
+  message: string;
+  rows: { symbol: string; leg: Side; close: string; after: string; realized_pnl: string; message: string }[];
+}
+
+export interface JournalEntry {
+  id: string;
+  account: string;
+  category: string;
+  severity: string;
+  symbol: string | null;
+  title: string;
+  detail: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
 export interface SafetyPlan {
   plan_id: string;
   expires_at: number;
@@ -325,6 +430,9 @@ export interface EngineSnapshot {
   notifications: EngineNotification[];
   pending_entries: { client_id: string; symbol: string; status: string }[];
   working_entries: { client_id: string; symbol: string; status: string; executed: string; quantity: string }[];
+  session?: SessionStatus | null;
+  simulation?: SimulationSnapshot | null;
+  journal?: JournalEntry[];
 }
 
 export interface PriceLevelItem {
@@ -509,6 +617,15 @@ export const engineApi = {
   pause: (control: 'entries' | 'automation', enabled: boolean, ctx: string) =>
     request('api/safety/pause', write(ctx, { control, enabled })),
   limits: (limits: RiskLimits, ctx: string) => request('api/safety/limits', write(ctx, limits, 'PUT')),
+  resetSession: (confirmation: string, ctx: string) =>
+    request<{ ok: boolean; session: SessionStatus }>('api/session/reset', write(ctx, { confirmation })),
+  previewSimClose: (target: SafetyTarget, ctx: string) =>
+    request<SimulationClosePlan>('api/simulation/close/preview', write(ctx, target)),
+  executeSimClose: (plan_id: string, ctx: string) =>
+    request<SimulationCloseResult>('api/simulation/close/execute', write(ctx, { plan_id })),
+  resetSimulation: (confirmation: string, ctx: string) =>
+    request<{ ok: boolean; simulation: SimulationSnapshot; session: SessionStatus }>(
+      'api/simulation/reset', write(ctx, { confirmation })),
 
   startTp: (symbol: string, take_profit_pct: number, ctx?: string) =>
     request<Record<string, unknown>>('api/tp/start', write(ctx, { symbol, take_profit_pct })),

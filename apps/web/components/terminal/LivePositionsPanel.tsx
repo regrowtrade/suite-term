@@ -106,6 +106,7 @@ export function LivePositionsPanel({
 
   const positions = snapshot?.positions || [];
   const ctx = snapshot?.safety.context;
+  const simulated = !!snapshot?.dry_run;
   const fresh = engineOnline && snapshot?.fresh;
 
   async function executePendingConfirm() {
@@ -150,8 +151,9 @@ export function LivePositionsPanel({
       <div className="console-panel overflow-hidden">
         <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <h2 className="text-sm font-medium text-ink">Posiciones activas</h2>
+            <h2 className="text-sm font-medium text-ink">{simulated ? 'Posiciones simuladas' : 'Posiciones activas'}</h2>
             <span className="chip measured">{fresh ? snapshot.active_counts.positions : '—'}</span>
+            {simulated && <span className="chip chip-accent">Cartera virtual</span>}
           </div>
           {positions.length > 0 && <span className="text-xs text-muted">
             Selecciona una fila para sincronizar el gráfico
@@ -191,9 +193,11 @@ export function LivePositionsPanel({
           </div>
         ) : positions.length === 0 ? (
           <div className="p-8 text-center space-y-1.5">
-            <p className="text-sm font-medium text-ink">{snapshot?.dry_run ? 'Simulación de planes sin posiciones ejecutadas' : 'Sin posiciones abiertas en Binance Futures'}</p>
+            <p className="text-sm font-medium text-ink">{simulated ? 'Sin posiciones simuladas' : 'Sin posiciones abiertas en Binance Futures'}</p>
             <p className="text-xs text-muted max-w-sm mx-auto">
-              Consulta los niveles y el riesgo de la boleta antes de confirmar.
+              {simulated
+                ? 'Confirma una entrada en la boleta para abrir una posición virtual. Su evolución queda en el Simulador y en el diario local.'
+                : 'Consulta los niveles y el riesgo de la boleta antes de confirmar.'}
             </p>
           </div>
         ) : (
@@ -232,7 +236,9 @@ export function LivePositionsPanel({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="measured text-sm text-ink">{pos.symbol}</span>
-                      <span className={`chip ${fresh ? meta.chipClass : 'chip-accent'}`}>{fresh ? meta.label : 'Último estado conocido'}</span>
+                      <span className={`chip ${fresh ? meta.chipClass : 'chip-accent'}`}>
+                        {fresh ? (simulated && pos.phase === 'PROTECTED' ? 'Cobertura simulada' : meta.label) : 'Último estado conocido'}
+                      </span>
                       {pos.leverage && <span className="chip measured">{pos.leverage}x</span>}
                       {pos.tp && (
                         <span className="chip measured">
@@ -371,7 +377,7 @@ export function LivePositionsPanel({
                     className="mt-3 pt-2.5 border-t border-rule flex flex-wrap items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {pos.phase === 'UNPROTECTED' && (
+                    {!simulated && pos.phase === 'UNPROTECTED' && (
                       <button
                         type="button"
                         onClick={() => onAction(pos.symbol, 'protect')}
@@ -381,7 +387,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {pos.phase === 'HEDGED' && (
+                    {!simulated && pos.phase === 'HEDGED' && (
                       <button
                         type="button"
                         onClick={() => onAction(pos.symbol, 'hedge')}
@@ -391,7 +397,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {(pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
+                    {!simulated && (pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
                       <button
                         type="button"
                         onClick={() => onAction(pos.symbol, 'tp')}
@@ -401,7 +407,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {pos.tp && (
+                    {!simulated && pos.tp && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -412,7 +418,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {pos.phase === 'PENDING_ENTRY' && (
+                    {!simulated && pos.phase === 'PENDING_ENTRY' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -430,7 +436,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {pos.phase === 'DISMANTLING' && (
+                    {!simulated && pos.phase === 'DISMANTLING' && (
                       <button
                         type="button"
                         disabled={isBusy}

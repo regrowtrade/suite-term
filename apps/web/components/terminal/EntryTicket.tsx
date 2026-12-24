@@ -108,7 +108,9 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
   };
   const unavailable = !engineOnline || !snapshot.fresh || !snapshot.as_of || Math.abs(clock - snapshot.as_of) >= 12000
     ? 'Espera a que el motor confirme los datos de la cuenta.' : !livePrice ? 'Falta un precio reciente.' : '';
+  const sessionBlocked = snapshot.session?.blocked?.length ? snapshot.session.blocked[0] : '';
   const blocked = safety.entries ? 'Las entradas están pausadas.' :
+    sessionBlocked ? sessionBlocked :
     occupied ? 'El par ya tiene una posición, protección o entrada pendiente.' :
     snapshot.pending_entries.length || safety.actions.some(a => ['PARTIAL','EXECUTING','REVIEW'].includes(a.status))
       ? 'Resuelve las operaciones pendientes en Emergencia.' : '';
@@ -154,8 +156,13 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
     try {
       const res = await engineApi.executeEntry({...inputs, request_id:id, plan_id:plan.plan_id}, safety.context);
       const order = res.order as { status?: string; executedQty?: string; orderId?: number; symbol?: string; clientOrderId?: string } | undefined;
+      const simulated = res.simulation as { opened?: boolean } | undefined;
       if (res.dry_run === true && snapshot.dry_run && res.symbol === symbol && res.direction === side &&
-          res.entry_qty === plan.entry_qty) setFeedback(`Plan simulado para ${symbol}. No se abrió ninguna posición.`);
+          res.entry_qty === plan.entry_qty) {
+        setFeedback(simulated?.opened
+          ? `Plan simulado para ${symbol}. Posición ${side} abierta en la cartera virtual.`
+          : `Plan simulado para ${symbol}. No se abrió ninguna posición.`);
+      }
       else if (res.dry_run === false && !snapshot.dry_run && order?.status && order.orderId &&
           order.symbol === symbol && order.clientOrderId === id.replaceAll('-', ''))
         setFeedback(`${symbol} ${side}: ${order.status}. Ejecutado: ${order.executedQty ?? '—'} de ${plan.entry_qty}. Verifica posición y protección.`);

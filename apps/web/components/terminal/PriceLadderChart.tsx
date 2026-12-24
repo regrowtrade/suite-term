@@ -29,6 +29,7 @@ export interface ChartPriceLineSpec {
 interface PriceLadderChartProps {
   symbol: string;
   priceLines: ChartPriceLineSpec[];
+  confirmedLabel?: string;
   onLastPrice?: (symbol: string, price: number, time: number) => void;
   onSelectPrice?: (price: number) => void;
 }
@@ -81,6 +82,7 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
 export function PriceLadderChart({
   symbol,
   priceLines,
+  confirmedLabel = 'Binance',
   onLastPrice,
   onSelectPrice,
 }: PriceLadderChartProps) {
@@ -472,7 +474,7 @@ export function PriceLadderChart({
       {priceLines.length > 0 && (
         <div className="px-4 py-2.5 border-t border-rule bg-paper-2 space-y-2 text-xs">
           <p className="text-[11px] text-muted">
-            Línea continua: confirmado en Binance · Discontinua: plan o dato sin verificar.
+            Línea continua: confirmado en {confirmedLabel} · Discontinua: plan o dato sin verificar.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {priceLines.map((l, idx) => {
