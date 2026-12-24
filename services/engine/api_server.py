@@ -10,6 +10,7 @@ Unifica en un solo proceso asyncio:
 
 import asyncio
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -25,6 +26,7 @@ import database as db
 import risk_manager as risk
 import position_closer as closer
 import entry_profiles
+import order_center
 
 from config import (
     ENGINE_API_SECRET,
@@ -541,6 +543,37 @@ async def get_klines(symbol: str, interval: str = "15m", limit: int = 200):
         return {"symbol": sym, "interval": interval, "candles": candles}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+QUOTE_SYMBOL = re.compile(r"^[A-Z0-9]{2,20}USDT$")
+QUOTE_LIMIT = 16
+
+
+@app.get("/api/market/quotes", dependencies=[Depends(verify_auth)])
+async def get_market_quotes(symbols: str = ""):
+    requested = [part.strip().upper() for part in symbols.split(",") if part.strip()]
+    unique = list(dict.fromkeys(requested))
+    if not unique:
+        raise HTTPException(400, "Indica al menos un símbolo.")
+    if len(unique) > QUOTE_LIMIT or any(not QUOTE_SYMBOL.fullmatch(sym) for sym in unique):
+        raise HTTPException(400, "Símbolos de mercado inválidos.")
+    try:
+        return await exchange.async_get_quotes(unique)
+    except Exception as exc:
+        raise HTTPException(503, "Cotizaciones sin verificar. Revisa el mercado.") from exc
+
+
+@app.get("/api/orders/{symbol}", dependencies=[Depends(verify_auth)])
+async def get_symbol_orders(symbol: str):
+    try:
+        return await order_center.fetch_symbol_orders(symbol)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        logger.warning("No se pudieron consultar órdenes de %s: %s", symbol[:24], type(exc).__name__)
+        raise HTTPException(503, "No se pudieron verificar las órdenes en Binance.") from exc
 
 
 # ─── Boleta de Entrada Limit / Market con Calculadora de Riesgo ──────────────

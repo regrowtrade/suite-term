@@ -276,6 +276,14 @@ def _sync_get_all_open_orders(symbol: str | None = None) -> list:
         raise
 
 
+def _sync_get_all_orders(symbol: str, limit: int = 20) -> list:
+    return binance_client.futures_get_all_orders(symbol=symbol, limit=limit)
+
+
+def _sync_get_all_algo_orders(symbol: str, limit: int = 20) -> list:
+    return binance_client.futures_get_all_algo_orders(symbol=symbol, limit=limit)
+
+
 async def reduce_market(symbol, leg, qty, mode, client_id):
     filters = await asyncio.to_thread(binance_cache.get_filters, symbol)
     if not filters or mode not in ("HEDGE", "ONE_WAY") or leg not in ("LONG", "SHORT"):
@@ -356,6 +364,14 @@ async def async_get_all_open_orders(symbol: str | None = None) -> list:
     return await asyncio.to_thread(_sync_get_all_open_orders, symbol)
 
 
+async def async_get_all_orders(symbol: str, limit: int = 20) -> list:
+    return await asyncio.to_thread(_sync_get_all_orders, symbol, limit)
+
+
+async def async_get_all_algo_orders(symbol: str, limit: int = 20) -> list:
+    return await asyncio.to_thread(_sync_get_all_algo_orders, symbol, limit)
+
+
 async def async_get_all_active_positions() -> list[dict]:
     return await asyncio.to_thread(_sync_get_all_active_positions)
 
@@ -371,6 +387,33 @@ def checked_price(symbol, result):
 async def ticker(symbol):
     row = await asyncio.to_thread(binance_client.futures_symbol_ticker, symbol=symbol)
     return {"symbol": symbol, "price": checked_price(symbol, row), "time": int(row["time"])}
+
+
+def _sync_get_quotes(symbols: list[str]) -> dict:
+    rows = binance_client.futures_symbol_ticker()
+    if not isinstance(rows, list):
+        raise RuntimeError("Cotizaciones sin confirmar.")
+    wanted = list(dict.fromkeys(symbols))
+    by_symbol = {
+        row["symbol"]: row for row in rows
+        if isinstance(row, dict) and row.get("symbol") in wanted
+    }
+    quotes, missing = [], []
+    for symbol in wanted:
+        row = by_symbol.get(symbol)
+        if row is None:
+            missing.append(symbol)
+            continue
+        try:
+            price = checked_price(symbol, row)
+            quotes.append({"symbol": symbol, "price": price, "time": int(row["time"])})
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            missing.append(symbol)
+    return {"quotes": quotes, "missing": missing, "as_of": int(time.time() * 1000)}
+
+
+async def async_get_quotes(symbols: list[str]) -> dict:
+    return await asyncio.to_thread(_sync_get_quotes, symbols)
 
 
 async def async_get_ticker_price(symbol: str) -> float:

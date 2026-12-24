@@ -23,6 +23,7 @@ import { ChartPriceLineSpec } from './PriceLadderChart';
 import { WorkspaceTab } from './LivePositionsPanel';
 import { Switch } from '@/components/ui/Switch';
 import { EntryTicket } from './EntryTicket';
+import { shortcutBlocked } from './shortcuts';
 
 interface ActionWorkspaceProps {
   symbol: string;
@@ -181,6 +182,23 @@ export function ActionWorkspace({
     if (activeTab !== 'entry') emitLines([]);
   }, [activeTab, draft, emitLines]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (shortcutBlocked(event)) return;
+      const key = event.key.toLowerCase();
+      const next: WorkspaceTab | null = key === 'e' ? 'entry'
+        : key === 'p' ? 'protect' : key === 'd' ? 'hedge' : key === 't' ? 'tp' : null;
+      if (!next) return;
+      event.preventDefault();
+      if (submitting || next === activeTab) return;
+      onTabChange(next);
+      setFeedback(null);
+      emitLines([]);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, submitting, onTabChange, emitLines]);
+
   const protectionPayload = {
     symbol,
     risk_pct: parseFloat(protRiskPct) || 0,
@@ -206,15 +224,17 @@ export function ActionWorkspace({
 
       const lines: ChartPriceLineSpec[] = res.levels.map((lvl) => ({
         price: lvl.price,
-        title: lvl.tag,
+        title: `Plan · ${lvl.tag}`,
         role: 'cool',
+        basis: 'planned',
         dashed: true,
       }));
       if (res.trigger_price > 0) {
         lines.push({
           price: res.trigger_price,
-          title: 'Gatillo cobertura',
+          title: 'Plan · Gatillo de cobertura',
           role: 'accent',
+          basis: 'planned',
           dashed: true,
           lineWidth: 2,
         });
@@ -222,8 +242,9 @@ export function ActionWorkspace({
       if (res.clean_tp) {
         lines.push({
           price: res.clean_tp.price,
-          title: 'Auto-TP 1:1.5',
+          title: 'Plan · Auto-TP 1:1.5',
           role: 'ok',
+          basis: 'planned',
           dashed: true,
         });
       }
@@ -276,15 +297,17 @@ export function ActionWorkspace({
 
       const lines: ChartPriceLineSpec[] = res.orders.map((o) => ({
         price: o.precio,
-        title: `Grilla #${o.level} (${o.cantidad})`,
+        title: `Plan · Grilla #${o.level} (${o.cantidad})`,
         role: 'cool',
+        basis: 'planned',
         dashed: true,
       }));
       if (res.sl_price) {
         lines.push({
           price: res.sl_price,
-          title: 'SL conservador',
+          title: 'Plan · SL conservador',
           role: 'bad',
+          basis: 'planned',
           dashed: true,
           lineWidth: 2,
         });

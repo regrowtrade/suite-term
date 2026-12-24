@@ -88,7 +88,14 @@ async function run(browser, js, css, width) {
     if (p.endsWith('/state')) json = frame();
     else if (p.endsWith('/ws-token')) json = {wsUrl:'wss://qa.invalid/stream',ticket:'qa'};
     else if (p.includes('/ticker/')) json = {symbol:p.split('/').at(-1),price,time:Date.now()};
-    else if (p.includes('/entry/')) {
+    else if (p.endsWith('/symbols')) json = {symbols:['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'].map(symbol => ({symbol,tickSize:'0.01',stepSize:'0.1',minQty:'0.1',minNotional:'5'}))};
+    else if (p.endsWith('/market/quotes')) {
+      const symbols = (url.searchParams.get('symbols') || '').split(',').filter(Boolean);
+      json = {quotes:symbols.map(symbol => ({symbol,price:100,time:Date.now()})),missing:[],as_of:Date.now()};
+    } else if (p.includes('/orders/')) {
+      const symbol = p.split('/').at(-1);
+      json = {symbol,dry_run:false,as_of:Date.now(),open_orders:[],open_algos:[],history:[],entries:[]};
+    } else if (p.includes('/entry/')) {
       const body = req.postDataJSON();
       assert.equal(req.headers()['x-execution-context'], state.safety.context);
       if (p.endsWith('/profiles')) {
@@ -130,7 +137,7 @@ async function run(browser, js, css, width) {
   const closed = () => dialog.waitFor({state:'detached'});
   const report = async label => {
     const overflow = await page.evaluate(() => [document.body.scrollWidth-innerWidth,
-      ...Array.from(document.querySelectorAll('dialog[open], #ticket, [role=tablist], .terminal-layout, header, #levels'),
+      ...Array.from(document.querySelectorAll('dialog[open], #ticket, [role=tablist], .terminal-layout, header, #levels, #orders'),
         el => el.scrollWidth - el.clientWidth)]);
     assert(overflow.every(x => x <= 1),`${label} ${width}: ${overflow}`);
     if (process.env.QA_CAPTURES) await page.screenshot({
@@ -277,7 +284,7 @@ async function run(browser, js, css, width) {
       await field('Gatillo de cobertura').fill('90');
       await field('Apalancamiento').fill('10');
       await page.getByText(/por encima de la entrada/).waitFor();
-      await click('ETH');
+      await page.locator('button[data-symbol="ETHUSDT"]').click();
       assert.equal(await field('Gatillo de cobertura').inputValue(),'');
       assert.equal(await field('Apalancamiento').inputValue(),'');
       assert.equal(executions.length,1);

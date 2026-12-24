@@ -128,6 +128,73 @@ export interface PositionGroup {
   openOrdersCount: number;
 }
 
+export type OrderRole =
+  | 'entry' | 'rebuy' | 'coverage' | 'grid' | 'hedge_tp' | 'hedge_sl'
+  | 'tp' | 'external' | 'unknown';
+
+export interface SymbolOrder {
+  kind: 'order' | 'algo';
+  id: number;
+  client_id: string | null;
+  symbol: string;
+  side: string | null;
+  position_side: string | null;
+  type: string | null;
+  status: string | null;
+  price: string | null;
+  trigger_price: string | null;
+  quantity: string | null;
+  executed_qty: string | null;
+  average_price: string | null;
+  reduce_only: boolean | null;
+  close_position: boolean | null;
+  created_at: number | null;
+  updated_at: number | null;
+  owner: 'own' | 'external';
+  role: OrderRole;
+  role_label: string;
+}
+
+export interface EntryOperationSummary {
+  client_id: string | null;
+  status: string | null;
+  updated_at: string | null;
+  order_id: number | null;
+  order_status: string | null;
+  executed_qty: string | null;
+  quantity: string | null;
+}
+
+export interface SymbolOrdersResponse {
+  symbol: string;
+  dry_run: boolean;
+  as_of: number;
+  open_orders: SymbolOrder[];
+  open_algos: SymbolOrder[];
+  history: SymbolOrder[];
+  entries: EntryOperationSummary[];
+}
+
+export interface MarketQuote {
+  symbol: string;
+  price: number;
+  time: number;
+}
+
+export interface MarketQuotesResponse {
+  quotes: MarketQuote[];
+  missing: string[];
+  as_of: number;
+}
+
+export interface SymbolInfo {
+  symbol: string;
+  tickSize: string;
+  stepSize: string;
+  minQty: string;
+  minNotional: string;
+}
+
 export interface EngineNotification {
   id: string;
   category: string;
@@ -399,12 +466,16 @@ function write(context: string | undefined, body?: unknown, method = 'POST'): Re
 
 export const engineApi = {
   getState: () => request<EngineSnapshot>('api/state'),
-  getSymbols: () => request<{ symbols: { symbol: string; tickSize: string; stepSize: string; minNotional: string }[] }>('api/symbols'),
+  getSymbols: () => request<{ symbols: SymbolInfo[] }>('api/symbols'),
   getTicker: (symbol: string) => request<{ symbol: string; price: number; time: number }>(`api/ticker/${encodeURIComponent(symbol)}`),
   getKlines: (symbol: string, interval = '15m', limit = 200) =>
     request<{ symbol: string; interval: string; candles: CandleBar[] }>(
       `api/klines/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`
     ),
+  getQuotes: (symbols: string[], signal?: AbortSignal) =>
+    request<MarketQuotesResponse>(`api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`, { signal }),
+  getSymbolOrders: (symbol: string, signal?: AbortSignal) =>
+    request<SymbolOrdersResponse>(`api/orders/${encodeURIComponent(symbol)}`, { signal }),
 
   saveProfiles: (profiles: EntryProfiles, ctx: string) =>
     request<EntryProfiles>('api/entry/profiles', write(ctx, profiles, 'PUT')),

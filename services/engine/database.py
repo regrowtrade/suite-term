@@ -597,6 +597,15 @@ def get_pending_entries() -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def symbol_entry_operations(symbol: str, limit: int = 10) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT client_id, symbol, status, result, updated_at
+            FROM entry_operations WHERE symbol=? ORDER BY updated_at DESC LIMIT ?
+        """, (symbol, limit)).fetchall()
+    return [dict(row) for row in rows]
+
+
 def reserve_entry(client_id: str, symbol: str, request: str, plan: dict):
     with get_connection() as conn:
         conn.execute("""

@@ -14,12 +14,14 @@ import {
 import { engineApi } from '@/app/lib/engineClient';
 import { Loader2, RefreshCw, Maximize2, Minimize2, Crosshair } from 'lucide-react';
 
-export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool';
+export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool' | 'muted';
+export type PriceLineBasis = 'confirmed' | 'planned' | 'unverified';
 
 export interface ChartPriceLineSpec {
   price: number;
   title: string;
   role: PriceLineRole;
+  basis: PriceLineBasis;
   dashed?: boolean;
   lineWidth?: 1 | 2;
 }
@@ -73,6 +75,7 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
   bad: 'chip-bad',
   accent: 'chip-accent',
   cool: 'chip-cool',
+  muted: '',
 };
 
 export function PriceLadderChart({
@@ -355,7 +358,7 @@ export function PriceLadderChart({
         price: spec.price,
         color: lineColor,
         lineWidth: spec.lineWidth ?? 1,
-        lineStyle: spec.dashed ? LineStyle.Dashed : LineStyle.Solid,
+        lineStyle: (spec.dashed ?? spec.basis !== 'confirmed') ? LineStyle.Dashed : LineStyle.Solid,
         axisLabelVisible: true,
         title: spec.title,
       });
@@ -467,27 +470,36 @@ export function PriceLadderChart({
 
       {/* Escalera de niveles activos */}
       {priceLines.length > 0 && (
-        <div className="px-4 py-2.5 border-t border-rule bg-paper-2 flex flex-wrap items-center gap-2 text-xs">
-          {priceLines.map((l, idx) => {
-            const distPct =
-              livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
-            return (
-              <div key={`${l.title}-${idx}`} className={`chip ${ROLE_CHIP[l.role]}`}>
-                <span>{l.title}</span>
-                <span className="measured text-ink">
-                  {l.price < 1
-                    ? l.price.toPrecision(6)
-                    : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
-                </span>
-                {distPct !== null && (
-                  <span className="measured">
-                    ({distPct >= 0 ? '+' : ''}
-                    {distPct.toFixed(2)}%)
+        <div className="px-4 py-2.5 border-t border-rule bg-paper-2 space-y-2 text-xs">
+          <p className="text-[11px] text-muted">
+            Línea continua: confirmado en Binance · Discontinua: plan o dato sin verificar.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {priceLines.map((l, idx) => {
+              const distPct =
+                livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
+              return (
+                <div
+                  key={`${l.basis}-${l.title}-${idx}`}
+                  data-basis={l.basis}
+                  className={`chip ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
+                >
+                  <span>{l.title}</span>
+                  <span className="measured text-ink">
+                    {l.price < 1
+                      ? l.price.toPrecision(6)
+                      : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
                   </span>
-                )}
-              </div>
-            );
-          })}
+                  {distPct !== null && (
+                    <span className="measured">
+                      ({distPct >= 0 ? '+' : ''}
+                      {distPct.toFixed(2)}%)
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
