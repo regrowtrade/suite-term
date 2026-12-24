@@ -15,7 +15,9 @@ import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { SafetyCenter } from '@/components/terminal/SafetyCenter';
-import type { SafetyTarget } from '@/app/lib/engineClient';
+import type { EntryEstimate, SafetyTarget } from '@/app/lib/engineClient';
+import { amount, EntrySummary } from '@/components/terminal/EntrySummary';
+import './terminal.css';
 
 const QUICK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT'];
 
@@ -47,7 +49,11 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
 function TerminalContent() {
   const searchParams = useSearchParams();
   const { snapshot, engineOnline, refreshSnapshot } = useEngine();
-  const [entryToReview, setEntryToReview] = useState<NonNullable<typeof snapshot>['pending_entries'][number] | null>(null);
+  const [entryToReview, setEntryToReview] = useState<{ client_id: string; symbol: string; context: string } | null>(null);
+  if (entryToReview && (!engineOnline || snapshot?.safety.context !== entryToReview.context ||
+      !snapshot.pending_entries.some(e => e.client_id === entryToReview.client_id && e.status === 'REVIEW'))) {
+    setEntryToReview(null);
+  }
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [target, setTarget] = useState<SafetyTarget | null>(null);
@@ -57,7 +63,7 @@ function TerminalContent() {
     setReviewBusy(true);
     setReviewError(null);
     try {
-      await engineApi.resolveEntry(entryToReview.client_id, snapshot?.safety.context);
+      await engineApi.resolveEntry(entryToReview.client_id, entryToReview.context);
       setEntryToReview(null);
       await refreshSnapshot();
     } catch (error) {
@@ -82,6 +88,7 @@ function TerminalContent() {
       // ignore storage errors
     }
     chartListeners.forEach((fn) => fn());
+    if (next) requestAnimationFrame(() => document.getElementById('levels')?.scrollIntoView({block:'nearest'}));
   };
 
   const paramSym = searchParams.get('symbol');
@@ -106,6 +113,7 @@ function TerminalContent() {
   const [refreshingTicker, setRefreshingTicker] = useState(false);
   const [pickedChartPrice, setPickedChartPrice] = useState<number | null>(null);
   const [preview, setPreview] = useState<{ symbol: string; lines: ChartPriceLineSpec[] } | null>(null);
+  const [estimate, setEstimate] = useState<EntryEstimate | null>(null);
   const updatePreviewLines = useCallback((lines: ChartPriceLineSpec[]) => {
     setPreview({ symbol, lines });
   }, [symbol]);
@@ -134,7 +142,7 @@ function TerminalContent() {
       try {
         const res = await engineApi.getTicker(targetSym);
         if (Number.isFinite(res.price) && res.price > 0) {
-          if (res.symbol === targetSym) setTicker(res);
+          if (res.symbol === targetSym) setTicker(old => old?.symbol === targetSym && old.time > res.time ? old : res);
         }
       } catch {
         // Silent fallback if engine offline or symbol invalid
@@ -166,7 +174,8 @@ function TerminalContent() {
     };
   }, [symbol, showChart, engineOnline]);
 
-  const livePrice = engineOnline ? tickerPrice : null;
+  const livePrice = engineOnline && snapshot?.fresh ? tickerPrice : null;
+  const plan = estimate?.symbol === symbol && activeTab === 'entry' && livePrice ? estimate : null;
 
   const openPositionsMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -247,14 +256,31 @@ function TerminalContent() {
         dashed: true,
       });
     }
+    if (activeTab === 'entry') {
+      if (plan) {
+        for (const level of plan.levels) {
+          lines.push({ price:level.price, title:`Plan: ${level.tag}`, role:'cool', dashed:true });
+        }
+        if (plan.auto_protect) {
+          lines.push({price:plan.trigger_price, title:'Gatillo previsto', role:'accent', dashed:true});
+          if (plan.clean_tp) lines.push({price:plan.clean_tp.price, title:'TP previsto', role:'ok', dashed:true});
+        }
+      }
+      return lines;
+    }
     return preview?.symbol === symbol ? [...lines, ...preview.lines] : lines;
-  }, [currentPosition, preview, symbol, engineOnline, snapshot?.fresh]);
+  }, [currentPosition, preview, symbol, engineOnline, snapshot?.fresh, activeTab, plan]);
 
   const applySymbol = (raw: string) => {
     const clean = raw.trim().toUpperCase();
     if (!clean) return;
     const normalized = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+    if (symbol === normalized) {
+      setSymbolInput(symbol);
+      return;
+    }
     setSymbol(normalized);
+    setActiveTab('entry');
     setSymbolInput(normalized);
     setTicker(null);
     setPickedChartPrice(null);
@@ -267,25 +293,20 @@ function TerminalContent() {
     setActiveTab(tab);
     if (sym !== symbol) setPickedChartPrice(null);
     setPreview(null);
+    document.getElementById('ticket')?.scrollIntoView({block:'nearest'});
   };
 
-  const acc = snapshot?.account;
+  const verified = engineOnline && snapshot?.fresh && snapshot.as_of && Math.abs(clock - snapshot.as_of) < 12000;
+  const acc = verified ? snapshot.account : null;
   const usedPct = acc && acc.marginBalance > 0 ? acc.initialMargin / acc.marginBalance * 100 : null;
   const uPnl = acc?.unrealizedProfit ?? 0;
 
-  const formattedLive =
-    livePrice !== null
-      ? livePrice < 1
-        ? livePrice.toPrecision(6)
-        : livePrice.toLocaleString(undefined, { maximumFractionDigits: 4 })
-      : null;
-
   return (
-    <div className="space-y-4">
+    <div className="terminal-layout space-y-3">
       <SafetyCenter target={target} onTarget={setTarget} clock={clock} />
       {snapshot?.working_entries?.map(entry => (
         <div key={entry.client_id} className="console-panel p-3 text-xs">
-          {entry.symbol} · {entry.status === 'NEW' ? 'Entrada aceptada' : 'Ejecución parcial'} · Ejecutado {entry.executed} de {entry.quantity}.
+          {entry.symbol}: {entry.status === 'NEW' ? 'Entrada aceptada' : 'Ejecución parcial'}. Ejecutado {entry.executed} de {entry.quantity}.
           {' '}Para cancelar el saldo pendiente, abre Emergencia.
         </div>
       ))}
@@ -298,7 +319,8 @@ function TerminalContent() {
             <p className="text-xs text-muted break-all">ID de la orden: {entry.client_id}</p>
           </div>
           {entry.status === 'REVIEW' && (
-            <button type="button" className="btn-quiet" onClick={() => setEntryToReview(entry)}>
+            <button type="button" disabled={!engineOnline} className="btn-quiet"
+              onClick={() => setEntryToReview({...entry, context:snapshot.safety.context})}>
               Confirmar revisión
             </button>
           )}
@@ -314,162 +336,67 @@ function TerminalContent() {
         onClose={() => setEntryToReview(null)}
         onConfirm={confirmEntryReview}
       />
-      {/* JOINED CONSOLE TELEMETRY STRIP */}
-      <div className="console-panels grid-cols-2 lg:grid-cols-4">
-        <div className="px-4 py-3.5">
-          <p className="text-xs font-medium text-muted">Balance Futures</p>
-          <p className="reading-lg text-xl sm:text-2xl text-ink mt-1">
-            {acc
-              ? `$${acc.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-              : '—'}
-          </p>
-          <p className="text-xs text-muted mt-1">USDT en billetera</p>
-        </div>
-
-        <div className="px-4 py-3.5 flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-medium text-muted">Margen disponible</p>
-            <p className="reading-lg text-xl sm:text-2xl text-ink mt-1">
-              {acc
-                ? `$${acc.availableBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                : '—'}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 mt-2">
-            <div className="flex-1 h-1 bg-paper-3 overflow-hidden">
-              <div
-                className={`h-full ${
-                  (usedPct ?? 0) > 70 ? 'bg-bad' : (usedPct ?? 0) > 40 ? 'bg-accent' : 'bg-cool'
-                }`}
-                style={{ width: `${Math.min(100, usedPct ?? 0)}%` }}
-              />
-            </div>
-            <span className="measured text-xs text-muted">{usedPct?.toFixed(0) ?? '—'}% uso</span>
-          </div>
-        </div>
-
-        <div
-          className={`px-4 py-3.5 ${
-            engineOnline && acc && uPnl > 0
-              ? 'row-ok'
-              : engineOnline && acc && uPnl < 0
-                ? 'row-bad'
-                : ''
-          }`}
-        >
-          <p className="text-xs font-medium text-muted">PnL no realizado</p>
-          <p
-            className={`reading-lg text-xl sm:text-2xl mt-1 ${
-              uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : 'text-ink-2'
-            }`}
-          >
-            {acc ? `${uPnl >= 0 ? '+' : ''}$${uPnl.toFixed(2)}` : '—'}
-          </p>
-          <p className="text-xs text-muted mt-1">Flotante en posiciones abiertas</p>
-        </div>
-
-        <div className="px-4 py-3.5">
-          <p className="text-xs font-medium text-muted">Automatizaciones activas</p>
-          <p className="reading-lg text-xl sm:text-2xl text-cool mt-1">
-            {snapshot
-              ? `${snapshot.active_counts.protections} / ${snapshot.active_counts.hedges} / ${snapshot.active_counts.tp_monitors}`
-                : '—'}
-          </p>
-          <p className="text-xs text-muted mt-1">Protecciones / desmontes / Auto-TP</p>
-        </div>
-      </div>
-
-      {/* TICKER STRIP + ON-DEMAND CHART TOGGLE */}
-      <div className="console-panel px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <span className={`text-xs ${livePrice ? 'text-muted' : 'text-accent'}`}>
-          Último: {ticker?.symbol === symbol ? ticker.price : '—'} ({age === null ? 'sin datos' : `${age} s`})
-          {!livePrice && ' / Entrada bloqueada'}
-          {currentPosition?.markPrice != null && ` / Mark: ${currentPosition.markPrice} (${engineOnline && snapshot?.fresh && snapshot.as_of && clock ? `${Math.max(0, Math.floor((clock - snapshot.as_of) / 1000))} s` : 'sin verificar'})`}
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              applySymbol(symbolInput);
-            }}
-            className="flex items-center gap-2"
-          >
+      <dl className="console-panels terminal-metrics" aria-label="Cuenta de futuros en USDT">
+        <div><dt>Patrimonio / USDT</dt><dd className="reading-lg">{amount(acc?.marginBalance, 2)}</dd>
+          <span>Billetera <b className="measured">{amount(acc?.walletBalance, 2)}</b></span></div>
+        <div><dt>Margen disponible</dt><dd className="reading-lg">{amount(acc?.availableBalance, 2)}</dd>
+          <span>Uso de margen <b className="measured">{amount(usedPct, 1)} %</b></span></div>
+        <div><dt>PnL no realizado</dt>
+          <dd className={`reading-lg ${uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : ''}`}>
+            {acc && uPnl > 0 ? '+' : ''}{amount(acc?.unrealizedProfit, 4)}
+          </dd>
+          <span>Posiciones <b className="measured">{verified ? snapshot.active_counts.positions : '—'}</b></span></div>
+        <div><dt>Exposición bruta</dt><dd className="reading-lg">{amount(verified ? snapshot.safety.exposure?.gross : null, 2)}</dd>
+          <span>Neta <b className="measured">{amount(verified ? snapshot.safety.exposure?.net : null, 2)}</b></span></div>
+      </dl>
+      <section className="console-panel" aria-label="Mercado seleccionado">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2">
+          <form onSubmit={e => { e.preventDefault(); applySymbol(symbolInput); }} className="flex items-center gap-1.5">
             <div className="relative">
-              <Search
-                size={13}
-                aria-hidden="true"
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-              />
-              <input
-                type="text"
-                aria-label="Buscar símbolo"
-                value={symbolInput}
-                onChange={(e) => setSymbolInput(e.target.value.toUpperCase())}
-                placeholder="BTCUSDT"
-                className="console-input measured pl-8 pr-3 py-1.5 w-36"
-              />
+              <Search size={14} aria-hidden="true" className="absolute left-2 top-1/2 -translate-y-1/2 text-muted"/>
+              <input aria-label="Buscar símbolo" value={symbolInput} onChange={e => setSymbolInput(e.target.value.toUpperCase())}
+                className="console-input measured pl-7 pr-1 w-32" placeholder="BTCUSDT"/>
             </div>
-            <button type="submit" className="btn-quiet min-h-[34px] px-3">
-              Abrir par
-            </button>
+            <button type="submit" className="btn-quiet">Abrir par</button>
           </form>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {tickerSymbols.map((s) => {
-              const hasPos = openPositionsMap.has(s);
-              const posPnl = openPositionsMap.get(s) ?? 0;
-              const active = symbol === s;
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => applySymbol(s)}
-                  className={`px-2.5 py-1 rounded-chip text-xs border transition-colors flex items-center gap-1.5 cursor-pointer ${
-                    active
-                      ? 'bg-cool-soft border-cool text-cool'
-                      : hasPos
-                        ? 'bg-paper-3 border-rule-2 text-ink hover:border-muted'
-                        : 'bg-paper-3 border-rule text-muted hover:text-ink hover:border-rule-2'
-                  }`}
-                >
-                  <span className="measured">{s.replace('USDT', '')}</span>
-                  {hasPos && (
-                    <span className={`measured text-[11px] ${posPnl >= 0 ? 'text-ok' : 'text-bad'}`}>
-                      {posPnl >= 0 ? '+' : ''}
-                      {posPnl.toFixed(1)}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="order-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:order-none">
+            <span className={livePrice ? 'text-ink' : 'text-accent'}>
+              Último: <span className="measured text-base">{ticker?.symbol === symbol ? ticker.price : '—'}</span>
+              {' '}({age === null ? 'sin datos' : `${age} s`}){!livePrice && ' / Entrada bloqueada'}
+            </span>
+            {currentPosition?.markPrice != null && <span className="text-muted">Mark: <span className="measured text-ink">
+              {currentPosition.markPrice}</span> {engineOnline && snapshot?.fresh && snapshot.as_of && clock ?
+              `(${Math.max(0, Math.floor((clock - snapshot.as_of) / 1000))} s)` : 'sin verificar'}</span>}
+            {!showChart && engineOnline && <button className="p-1.5 cursor-pointer text-muted hover:text-ink"
+              aria-label="Actualizar precio actual" disabled={refreshingTicker} onClick={() => void fetchLightweightPrice(symbol)}>
+              <RefreshCw size={13} className={refreshingTicker ? 'animate-spin' : ''}/>
+            </button>}
           </div>
+          <button type="button" onClick={toggleChart} aria-pressed={showChart}
+            aria-label={showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'} className="btn-quiet ml-auto">
+            <CandlestickChart size={15} aria-hidden="true"/>
+            <span className="hidden sm:inline">{showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'}</span>
+          </button>
         </div>
-
-        {/* Toggle gráfico bajo demanda */}
-        <button
-          type="button"
-          onClick={toggleChart}
-          aria-pressed={showChart}
-          className={`px-3 py-1.5 rounded-pill text-xs font-medium border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-            showChart
-              ? 'bg-cool-soft border-cool text-cool'
-              : 'bg-paper-3 border-rule-2 text-ink-2 hover:text-ink hover:border-muted'
-          }`}
-          title={
-            showChart
-              ? 'Ocultar gráfico y desconectar stream de velas para ahorrar recursos'
-              : 'Mostrar gráfico de velas y escalera visual bajo demanda'
-          }
-        >
-          <CandlestickChart size={14} aria-hidden="true" />
-          <span>{showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'}</span>
-        </button>
-      </div>
-
-      {/* GRID PRINCIPAL: Posiciones (y gráfico solo si el usuario lo activa) | Consola de ejecución */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        <div className="xl:col-span-8 space-y-4 min-w-0">
-          {showChart ? (
+        <div className="flex overflow-x-auto gap-1 border-t border-rule px-2 py-1" aria-label="Acceso rápido a símbolos">
+          {tickerSymbols.map(s => {
+            const pnl = verified ? openPositionsMap.get(s) : null;
+            return <button type="button" key={s} aria-pressed={s === symbol} onClick={() => applySymbol(s)}
+              className="px-2.5 min-h-8 rounded-chip text-xs border border-transparent flex items-center gap-1.5 cursor-pointer text-muted hover:text-ink hover:border-rule-2 aria-pressed:bg-cool-soft aria-pressed:text-cool">
+              <span className="measured">{s.replace(/USDT$/, '')}</span>
+              {pnl != null && <span className={`measured ${pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : ''}`}>{amount(pnl, 2)}</span>}
+            </button>;
+          })}
+        </div>
+      </section>
+      <nav className="terminal-jumps" aria-label="Ir a sección">
+        <a href="#ticket">Boleta</a>
+        <a href="#levels">{showChart ? 'Gráfico' : 'Niveles'}</a>
+        <a href="#positions">Posiciones ({verified ? snapshot.active_counts.positions : '—'})</a>
+      </nav>
+      <div className="terminal-grid">
+        <div className="space-y-3 min-w-0" id="levels">
+          {showChart && (
             <PriceLadderChart
               key={symbol}
               symbol={symbol}
@@ -477,86 +404,42 @@ function TerminalContent() {
               onLastPrice={(sym, price, time) => { if (sym === symbol) setTicker({ symbol: sym, price, time }); }}
               onSelectPrice={setPickedChartPrice}
             />
-          ) : (
-            /* Tira compacta de referencia y escalera numérica (0 WebSocket de velas) */
-            <div className="console-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="measured text-sm text-ink">{symbol}</span>
-                {formattedLive ? (
-                  <span className="chip chip-ok measured">${formattedLive}</span>
-                ) : (
-                  <span className="chip text-muted">Precio sin cargar</span>
-                )}
-                {engineOnline && (
-                  <button
-                    type="button"
-                    disabled={refreshingTicker}
-                    onClick={() => void fetchLightweightPrice(symbol)}
-                    className="p-1 rounded-chip border border-rule bg-paper-3 text-muted hover:text-ink hover:border-rule-2 transition-colors cursor-pointer disabled:opacity-50"
-                    title="Actualizar precio actual"
-                    aria-label="Actualizar precio actual"
-                  >
-                    <RefreshCw
-                      size={12}
-                      aria-hidden="true"
-                      className={refreshingTicker ? 'animate-spin text-cool' : ''}
-                    />
-                  </button>
-                )}
-              </div>
-
-              {chartLines.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {chartLines.map((l, idx) => {
-                    const distPct =
-                      livePrice && livePrice > 0
-                        ? ((l.price - livePrice) / livePrice) * 100
-                        : null;
-                    return (
-                      <span key={`${l.title}-${idx}`} className={`chip ${ROLE_CHIP[l.role]}`}>
-                        <span>{l.title}</span>
-                        <span className="measured text-ink">
-                          {l.price < 1
-                            ? l.price.toPrecision(6)
-                            : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
-                        </span>
-                        {distPct !== null && (
-                          <span className="measured">
-                            ({distPct >= 0 ? '+' : ''}
-                            {distPct.toFixed(2)}%)
-                          </span>
-                        )}
-                      </span>
-                    );
-                  })}
-                </div>
-              ) : (
-                <span className="text-xs text-muted">
-                  Modo ligero activo (sin stream de velas). Usa «Mostrar gráfico» cuando quieras verlo.
-                </span>
-              )}
+          )}
+          {activeTab === 'entry' && <EntrySummary plan={verified ? plan : null} snapshot={verified ? snapshot : null}/>}
+          {!showChart && chartLines.length > 0 && (!plan || currentPosition) && (
+            <div className="console-panel p-3 flex flex-wrap items-center gap-1.5 text-xs">
+              {chartLines.map(l => <span key={l.title} className={`chip ${ROLE_CHIP[l.role]}`}>
+                {l.title} <span className="measured">{amount(l.price,12)}</span>
+                {livePrice && <span className="measured">({amount((l.price / livePrice - 1) * 100,2)} %)</span>}
+              </span>)}
             </div>
           )}
-
-          <LivePositionsPanel
-            key={snapshot?.safety.context}
-            onCloseTarget={setTarget}
-            selectedSymbol={symbol}
-            onSelectSymbol={(s) => applySymbol(s)}
-            onAction={handlePositionAction}
-          />
+          <div id="positions">
+            <LivePositionsPanel
+              key={snapshot?.safety.context}
+              onCloseTarget={setTarget}
+              selectedSymbol={symbol}
+              onSelectSymbol={applySymbol}
+              onAction={handlePositionAction}
+            />
+            {snapshot && <p className="px-1 pt-2 text-xs text-muted">
+              Protecciones {snapshot.active_counts.protections} / Desmontes {snapshot.active_counts.hedges} / Auto-TP {snapshot.active_counts.tp_monitors}
+            </p>}
+          </div>
         </div>
-
-        <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
+        <div className="min-w-0" id="ticket">
           <ActionWorkspace
-            key={`${symbol}:${snapshot?.safety.context}`}
+            key={`${symbol}:${snapshot?.safety.context}:${snapshot?.safety.account}:${snapshot?.dry_run}`}
             symbol={symbol}
             livePrice={livePrice}
+            priceTime={ticker?.symbol === symbol ? ticker.time : null}
             pickedChartPrice={pickedChartPrice}
             activeTab={activeTab}
             onTabChange={setActiveTab}
             position={currentPosition}
             onPreviewLinesChange={updatePreviewLines}
+            onEstimate={setEstimate}
+            clock={clock}
           />
         </div>
       </div>

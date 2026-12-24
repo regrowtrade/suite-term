@@ -1,0 +1,156 @@
+/* La página se desplaza con la ventana. Mantener Emergencia bajo la cabecera. */
+main:has(.terminal-layout) {
+  overflow-y: visible;
+  overflow-x: clip;
+}
+
+.terminal-layout {
+  container: terminal / inline-size;
+  overflow-wrap: anywhere;
+}
+
+.terminal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(365px, 34%, 428px);
+  gap: 12px;
+  align-items: start;
+}
+
+.terminal-layout :is(#ticket, #levels, #positions) {
+  scroll-margin-top: 10rem;
+}
+
+.terminal-jumps {
+  display: none;
+}
+
+.terminal-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  font-size: var(--text-2xs);
+}
+
+.terminal-metrics > div {
+  padding: var(--space-sm) var(--space-md);
+}
+
+.terminal-metrics :is(dt, span), .ticket-totals dt {
+  color: var(--color-muted);
+}
+
+.terminal-metrics b {
+  font-weight: 400;
+  color: var(--color-ink-2);
+}
+
+.terminal-metrics dd {
+  font-size: var(--text-title);
+  margin-block: 6px;
+}
+
+.ticket-options {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper-3);
+}
+
+.ticket-options button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2xs);
+  min-height: 30px;
+  color: var(--color-muted);
+  cursor: pointer;
+  border-radius: var(--radius-chip);
+  font-weight: 500;
+}
+
+.ticket-options button:hover { color: var(--color-ink); }
+.ticket-options [aria-pressed="true"] {
+  background: var(--color-cool-soft);
+  color: var(--color-cool);
+}
+
+.ticket-side button { min-height: 34px; font-size: var(--text-caption); }
+.ticket-side button:first-child[aria-pressed="true"] {
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+}
+.ticket-side button:last-child[aria-pressed="true"] {
+  color: var(--color-bad);
+  background: var(--color-bad-soft);
+}
+
+.ticket-totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 3px;
+}
+.ticket-totals dd, .order-levels :is(td, tfoot td) {
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums slashed-zero;
+  text-align: end;
+}
+
+.ticket-dialog {
+  margin: auto;
+  width: min(94vw, 510px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  font-size: var(--text-caption);
+}
+.ticket-dialog::backdrop { background: color-mix(in oklab, var(--color-paper-3) 78%, transparent); }
+.ticket-dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper-2);
+}
+.ticket-dialog h2 { font-size: 1rem; }
+.order-levels {
+  width: 100%;
+  text-align: end;
+  font-size: var(--text-2xs);
+  table-layout: fixed;
+}
+.order-levels th { font-weight: 400; text-align: start; }
+.order-levels thead th:not(:first-child) { text-align: end; }
+.order-levels :is(th, td) { padding: 10px 2px; overflow-wrap: anywhere; }
+.order-levels tr { border-bottom: 1px solid var(--color-rule); }
+.order-levels tfoot tr { border: 0; }
+.order-levels thead { color: var(--color-muted); }
+.order-levels tfoot { color: var(--color-cool); }
+
+@container terminal (width < 850px) {
+  .terminal-grid { grid-template-columns: minmax(0, 1fr); }
+  .terminal-grid #ticket { grid-row: 1; }
+  .terminal-jumps {
+    display: flex;
+    justify-content: space-around;
+    font-size: var(--text-caption);
+    color: var(--color-cool);
+  }
+  .terminal-jumps a { padding: 6px 8px; }
+}
+
+@container terminal (width < 610px) {
+  .terminal-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .terminal-metrics > div { padding: 8px 10px; }
+  .terminal-metrics dd { font-size: 1rem; margin-block: 3px; }
+  .terminal-layout :is(#ticket, #levels, #positions) { scroll-margin-top: 13rem; }
+}

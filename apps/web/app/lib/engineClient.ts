@@ -228,6 +228,7 @@ export type SafetyAction = Pick<SafetyPlan, 'rows'> & {
   updated_at: string;
 };
 export interface EngineSnapshot {
+  profiles?: EntryProfiles | null;
   as_of: number | null;
   sent_at: number;
   fresh: boolean;
@@ -266,9 +267,38 @@ export interface PriceLevelItem {
   notional: number;
 }
 
-export interface EntryPlanPreview extends ExitOptions {
+export interface EntryPreferences extends ExitOptions {
+  order_type: 'MARKET' | 'LIMIT';
+  sizing_mode: 'by_trigger' | 'by_size';
+  risk_pct: number;
+  dist_pct: number;
+  num_recompras: number;
+  leverage: number;
+  working_type: 'MARK_PRICE' | 'CONTRACT_PRICE';
+}
+export type EntryProfile = EntryPreferences & { id: string; name: string };
+export type EntryProfiles = { revision: number; items: EntryProfile[] };
+export type EntryInputs = EntryPreferences & {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  auto_protect: boolean;
+  entry_price: number | null;
+  trigger_price?: number;
+  margin_usdt?: number;
+};
+export interface EntryPlanPreview extends EntryEstimate {
   plan_id: string;
   expires_at: number;
+}
+export interface EntryEstimate extends ExitOptions {
+  summary: {
+    gross: string;
+    initial_margin: string;
+    margin: string;
+    target: string;
+    risk: string | null;
+    over_target: boolean;
+  } | null;
   symbol: string;
   order_type: 'MARKET' | 'LIMIT';
   mode: 'by_trigger' | 'by_size';
@@ -376,7 +406,11 @@ export const engineApi = {
       `api/klines/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`
     ),
 
-  previewEntry: (payload: Record<string, unknown>, ctx?: string) =>
+  saveProfiles: (profiles: EntryProfiles, ctx: string) =>
+    request<EntryProfiles>('api/entry/profiles', write(ctx, profiles, 'PUT')),
+  estimateEntry: (payload: EntryInputs, ctx: string, signal: AbortSignal) =>
+    request<EntryEstimate>('api/entry/estimate', { ...write(ctx, payload), signal }),
+  previewEntry: (payload: EntryInputs, ctx?: string) =>
     request<EntryPlanPreview>('api/entry/preview', write(ctx, payload)),
   executeEntry: (payload: Record<string, unknown>, ctx?: string) =>
     request<Record<string, unknown>>('api/entry/execute', write(ctx, payload)),

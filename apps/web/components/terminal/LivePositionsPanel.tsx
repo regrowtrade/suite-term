@@ -151,11 +151,11 @@ export function LivePositionsPanel({
         <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-medium text-ink">Posiciones activas</h2>
-          <span className="chip measured">{snapshot?.as_of ? snapshot.active_counts.positions : '—'}</span>
+            <span className="chip measured">{fresh ? snapshot.active_counts.positions : '—'}</span>
           </div>
-          <span className="text-xs text-muted">
+          {positions.length > 0 && <span className="text-xs text-muted">
             Selecciona una fila para sincronizar el gráfico
-          </span>
+          </span>}
         </div>
 
         {actionError && (
@@ -193,7 +193,7 @@ export function LivePositionsPanel({
           <div className="p-8 text-center space-y-1.5">
             <p className="text-sm font-medium text-ink">{snapshot?.dry_run ? 'Simulación de planes sin posiciones ejecutadas' : 'Sin posiciones abiertas en Binance Futures'}</p>
             <p className="text-xs text-muted max-w-sm mx-auto">
-              Usa la consola de Entrada a la derecha para calcular el riesgo y colocar una orden protegida.
+              Consulta los niveles y el riesgo de la boleta antes de confirmar.
             </p>
           </div>
         ) : (
@@ -375,7 +375,7 @@ export function LivePositionsPanel({
                       <button
                         type="button"
                         onClick={() => onAction(pos.symbol, 'protect')}
-                        className="btn-primary min-h-[32px] px-3"
+                          className="btn-quiet min-h-[32px] px-3"
                       >
                         <Shield size={13} aria-hidden="true" /> Proteger ahora
                       </button>
@@ -385,7 +385,7 @@ export function LivePositionsPanel({
                       <button
                         type="button"
                         onClick={() => onAction(pos.symbol, 'hedge')}
-                        className="btn-primary min-h-[32px] px-3"
+                          className="btn-quiet min-h-[32px] px-3"
                       >
                         <Layers size={13} aria-hidden="true" /> Iniciar desmonte
                       </button>

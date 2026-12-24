@@ -48,10 +48,13 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   const [notifFilter, setNotifFilter] = useState<'all' | 'alerts' | 'errors'>('all');
   const [togglingVigilante, setTogglingVigilante] = useState(false);
   const [togglingMode, setTogglingMode] = useState(false);
-  const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
+  const [confirmContext, setConfirmContext] = useState<string | null>(null);
+  if (confirmContext && (!engineOnline || !snapshot?.dry_run || snapshot.safety.context !== confirmContext)) {
+    setConfirmContext(null);
+  }
 
   const getPageTitle = () => {
-    if (pathname.includes('/terminal')) return 'Terminal en vivo';
+    if (pathname.includes('/terminal')) return 'Terminal de futuros';
     if (pathname.includes('/radar')) return 'Market Radar';
     if (pathname.includes('/trades')) return 'Bitácora de operaciones';
     if (pathname.includes('/settings')) return 'Motor y sistema';
@@ -80,6 +83,8 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   }
 
   async function executeToggleDryRun(nextDryRun: boolean) {
+    if (!snapshot || !engineOnline || togglingMode || nextDryRun === snapshot.dry_run ||
+        (!nextDryRun && confirmContext !== snapshot.safety.context)) return;
     setTogglingMode(true);
     try {
       setControlError('');
@@ -89,14 +94,14 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
       setControlError(e instanceof Error ? e.message : 'No se confirmó el modo.');
     } finally {
       setTogglingMode(false);
-      setConfirmLiveOpen(false);
+      setConfirmContext(null);
     }
   }
 
   function handleClickDryRun() {
     if (!snapshot || togglingMode) return;
     if (snapshot.dry_run) {
-      setConfirmLiveOpen(true);
+      setConfirmContext(snapshot.safety.context);
     } else {
       executeToggleDryRun(true);
     }
@@ -128,8 +133,14 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
 
       {/* HEADER MÓVIL */}
       <div className="md:hidden sticky top-0 z-[200] bg-paper border-b border-rule px-4 flex justify-between items-center h-14">
-        <Logo size="sm" />
+        <Logo size="sm" className="max-[380px]:hidden" />
+        <Logo size="icon" className="min-[381px]:hidden" />
         <div className="flex items-center gap-1.5">
+          {snapshot && <button type="button" disabled={!engineOnline || togglingMode}
+            className={`chip min-h-8 ${snapshot.dry_run ? 'chip-accent' : 'chip-bad'}`}
+            aria-label="Cambiar modo de ejecución" onClick={handleClickDryRun}>
+            {snapshot.dry_run ? 'Simulación' : 'Real'}
+          </button>}
           <ThemeToggle className="bg-paper border-transparent" />
           <button
             type="button"
@@ -172,7 +183,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden lg:flex items-center gap-2.5 px-3 py-1.5 rounded-pill bg-paper-3 hover:border-rule-2 border border-rule text-xs text-muted hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
+            className="hidden xl:flex items-center gap-2.5 px-3 py-1.5 rounded-pill bg-paper-3 hover:border-rule-2 border border-rule text-xs text-muted hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
             title="Abrir paleta rápida de pares y acciones (Ctrl+K)"
           >
             <Search size={13} className="text-muted" aria-hidden="true" />
@@ -186,7 +197,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
         {/* Derecha: Telemetría del instrumento + Controles del operador */}
         <div className="flex items-center gap-2">
           {/* Bloque unido por 1px rule: Latencia + Balance/uPnL */}
-          <div className="flex items-center rounded-pill bg-paper-2 border border-rule divide-x divide-rule text-xs overflow-hidden">
+          <div className="hidden lg:flex items-center rounded-pill bg-paper-2 border border-rule divide-x divide-rule text-xs overflow-hidden">
             <div
               role="status"
               className="flex items-center gap-2 px-3 py-1.5"
@@ -225,7 +236,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
             </div>
 
             {snapshot?.account && engineOnline && snapshot.fresh ? (
-              <div className="flex items-center gap-2 px-3 py-1.5">
+              <div className="hidden xl:flex items-center gap-2 px-3 py-1.5">
                 <Wallet size={12} className="text-cool shrink-0" aria-hidden="true" />
                 <span className="measured text-ink text-xs" title="Balance Binance Futures">
                   ${snapshot.account.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -323,8 +334,8 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
 
       {/* MODAL CONFIRMACIÓN REAL BINANCE */}
       <ConfirmModal
-        isOpen={confirmLiveOpen}
-        onClose={() => setConfirmLiveOpen(false)}
+        isOpen={!!confirmContext}
+        onClose={() => setConfirmContext(null)}
         onConfirm={() => executeToggleDryRun(false)}
         loading={togglingMode}
         variant="warning"
@@ -333,7 +344,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
         description="Las órdenes, protecciones y grillas de desmonte que confirmes se enviarán directamente a tu cuenta real de Binance Futures."
         details={[
           { label: 'Modo actual', value: 'Simulación', tone: 'amber' },
-          { label: 'Nuevo modo', value: 'Real Binance', tone: 'emerald' },
+          { label: 'Nuevo modo', value: 'Real Binance', tone: 'amber' },
           {
             label: 'Saldo real',
             value: 'Pendiente de verificación',

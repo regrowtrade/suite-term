@@ -163,20 +163,37 @@ async def check_grid(symbol, levels, trigger):
                 raise ValueError("No se puede garantizar el límite agregado con estas recompras.")
 
 
-async def authorize(plan):
-    symbol = plan["symbol"]
-    if paused("entries") or db.safety_actions(account(), pending=True):
-        await reject("Entradas pausadas o acciones pendientes de revisión.", symbol)
-    caps = limits()
+def entry_costs(plan):
+    """Misma base decimal para la revisión del operador y el control de margen."""
     cost = sum(d(x["qty"]) * d(x["price"]) for x in plan["levels"])
     budget = abs(cost - d(plan["trigger_price"]) * d(plan["total_qty"]))
-    if caps.leverage and plan["leverage"] > caps.leverage:
-        await reject("Se supera el apalancamiento autorizado.", symbol)
     if plan["auto_protect"]:
         # Reservar la exposición bruta de las dos patas al gatillo.
         cost += d(plan["trigger_price"]) * d(plan["total_qty"])
     else:
         cost = d(plan["entry_price"]) * d(plan["entry_qty"])
+    return cost, budget
+
+
+def entry_summary(plan):
+    cost, budget = entry_costs(plan)
+    target = d(plan["balance"]) * d(plan["risk_pct"]) / 100
+    return {
+        "gross": str(cost), "margin": str(cost / plan["leverage"]),
+        "initial_margin": str(d(plan["entry_price"]) * d(plan["entry_qty"]) / plan["leverage"]),
+        "target": str(target), "over_target": plan["auto_protect"] and budget > target,
+        "risk": str(budget) if plan["auto_protect"] else None,
+    }
+
+
+async def authorize(plan):
+    symbol = plan["symbol"]
+    if paused("entries") or db.safety_actions(account(), pending=True):
+        await reject("Entradas pausadas o acciones pendientes de revisión.", symbol)
+    caps = limits()
+    cost, budget = entry_costs(plan)
+    if caps.leverage and plan["leverage"] > caps.leverage:
+        await reject("Se supera el apalancamiento autorizado.", symbol)
     if caps.exposure and cost > caps.exposure:
         await reject("Exposición por símbolo excedida.", symbol)
     if (caps.trade or caps.aggregate) and not plan["auto_protect"]:

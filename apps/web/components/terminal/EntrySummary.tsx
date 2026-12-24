@@ -1,0 +1,117 @@
+import type { EngineSnapshot, EntryEstimate } from '@/app/lib/engineClient';
+
+export function amount(value?: number | string | null, digits = 8) {
+  if (value == null || String(value).trim() === '' || !Number.isFinite(Number(value))) return '—';
+  const n = Number(value);
+  if (n && Math.abs(n) < 10 ** -digits) return String(n);
+  return n.toLocaleString('es-ES', {maximumFractionDigits:digits});
+}
+
+export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
+  if (!p.valid || !p.summary) return p.errors.join(' ') || 'Plan sin verificar.';
+  const { limits, exposure } = snapshot.safety;
+  const { gross, margin, risk } = p.summary;
+  if (limits.leverage && p.leverage > Number(limits.leverage)) return 'Superas el límite de apalancamiento.';
+  if (limits.exposure && Number(gross) > Number(limits.exposure)) return 'El nocional bruto supera el límite por símbolo.';
+  if ((limits.trade || limits.aggregate) && risk == null) return 'Los límites de riesgo requieren cobertura.';
+  if (limits.trade && Number(risk) > Number(limits.trade)) return 'El riesgo supera el límite por operación.';
+  if (limits.aggregate) {
+    if (exposure?.open == null) return 'Falta verificar el riesgo abierto para aplicar el límite agregado.';
+    if (Number(exposure.open) + Number(risk) > Number(limits.aggregate)) return 'Se supera el riesgo agregado.';
+  }
+  if (!snapshot.account || !Number.isFinite(snapshot.account.availableBalance)) return 'Saldo sin verificar.';
+  if (limits.positions && snapshot.positions.filter(pos => pos.long || pos.short).length >= Number(limits.positions))
+    return 'Se alcanzó el límite de símbolos con posición.';
+  if (Number(margin) > snapshot.account.availableBalance) return 'Margen disponible insuficiente para el plan.';
+  return '';
+}
+
+export function PlanRows({ plan: p }: { plan: EntryEstimate }) {
+  const asset = p.symbol.replace(/USDT$/, '');
+  return <>
+    <table className="order-levels">
+      <caption className="sr-only">Niveles previstos para {p.symbol}</caption>
+      <thead><tr><th>Nivel</th><th>Precio</th><th>{asset}</th><th>USDT</th></tr></thead>
+      <tbody>
+        {p.levels.map((l, i) => <tr key={l.tag}>
+          <th scope="row">{i ? `Recompra ${i}` : 'Entrada'}</th>
+          <td>{amount(l.price,12)}</td>
+          <td><div className="relative">{amount(l.qty,12)}
+            <span aria-hidden="true" className="absolute -bottom-1.5 right-0 h-0.5 bg-cool"
+              style={{width:`${100 * l.qty / p.total_qty}%`}}/></div></td>
+          <td>{amount(l.notional)}</td>
+        </tr>)}
+      </tbody>
+      <tfoot><tr>
+        <th scope="row">Promedio</th><td>{amount(p.avg_price)}</td>
+        <td>{amount(p.total_qty,12)}</td><td>{amount(p.total_notional)}</td>
+      </tr></tfoot>
+    </table>
+    {p.auto_protect && <div className="grid grid-cols-2 gap-3 border-t border-rule pt-3">
+      <div>Gatillo / {p.working_type === 'MARK_PRICE' ? 'Mark' : 'Last'}
+        <div className="measured mt-1 text-sm text-accent">{amount(p.trigger_price,12)}</div>
+        <span className="text-muted">{p.direction === 'LONG' ? 'SHORT' : 'LONG'} {amount(p.total_qty,12)} {asset}</span>
+      </div>
+      <div>TP inicial / 1:1,5
+        <div className="measured mt-1 text-sm">{p.clean_tp ? amount(p.clean_tp.price,12) : '—'}</div>
+        <span className={p.clean_tp ? 'text-muted' : 'text-accent'}>{p.clean_tp ? 'Sin recompras ejecutadas' : 'Sin TP automático viable'}</span>
+      </div>
+    </div>}
+  </>;
+}
+
+export function Totals({ plan: p }: { plan: EntryEstimate }) {
+  const risk = p.summary?.risk;
+  return <dl className="ticket-totals">
+    <div><dt>Margen inicial</dt><dd>{amount(p.summary?.initial_margin)} USDT</dd></div>
+    {p.auto_protect && <div><dt>Margen con cobertura</dt><dd>{amount(p.summary?.margin, 4)} USDT</dd></div>}
+    <div><dt>Nocional bruto previsto</dt><dd>{amount(p.summary?.gross, 4)} USDT</dd></div>
+    <div><dt>Riesgo objetivo ({p.risk_pct} %)</dt><dd>{amount(p.summary?.target)} USDT</dd></div>
+    <div><dt>Riesgo al gatillo</dt><dd className="text-accent">{risk == null ? 'Sin cobertura' :
+      `${amount(risk)} USDT / ${amount(Number(risk) * 100 / p.balance, 4)} %`}</dd></div>
+  </dl>;
+}
+
+export function EntrySummary({ plan, snapshot }: { plan: EntryEstimate | null; snapshot: EngineSnapshot | null }) {
+  const caps = snapshot?.safety.limits;
+  const positions = snapshot?.positions.filter(p => p.long || p.short).length;
+  const summary = plan?.summary;
+  return <section className="console-panel text-xs" aria-label="Plan de entrada">
+    <header className="flex items-center justify-between gap-2 border-b border-rule px-4 py-3">
+      <h2 className="text-sm">Plan de entrada</h2>
+      {plan ? <span className="text-cool">{plan.direction} / {plan.order_type} / {plan.leverage}×</span> :
+        <span className="text-muted">Sin calcular</span>}
+    </header>
+    {plan && summary ? <div className="space-y-3 px-4 pb-3">
+      <div className="grid grid-cols-2 gap-4 pt-3 border-b border-rule pb-3">
+        <div>
+          <p className="text-muted">Riesgo al gatillo / objetivo</p>
+          <p className={`measured mt-1 text-sm ${summary.over_target ? 'text-bad' : 'text-accent'}`}>
+            {summary.risk == null ? 'Sin cobertura' : `${amount(summary.risk)} / ${amount(summary.target)} USDT`}
+          </p>
+          {summary.risk != null && <div className="mt-2 h-1 bg-paper-3" aria-hidden="true">
+            <div className={`h-full ${summary.over_target ? 'bg-bad' : 'bg-accent'}`}
+              style={{width:`${Math.min(100, Number(summary.risk) / Number(summary.target) * 100)}%`}}/>
+          </div>}
+        </div>
+        <div>
+          <p className="text-muted">Margen previsto / disponible</p>
+          <p className="measured mt-1 text-sm">{amount(summary.margin,4)} / {amount(snapshot?.account?.availableBalance,2)} USDT</p>
+          {snapshot?.account && snapshot.account.availableBalance > 0 && <div className="mt-2 h-1 bg-paper-3" aria-hidden="true">
+            <div className="h-full bg-cool" style={{width:`${Math.min(100, Number(summary.margin) / snapshot.account.availableBalance * 100)}%`}}/>
+          </div>}
+        </div>
+      </div>
+      <PlanRows plan={plan}/>
+      <p className="border-t border-rule pt-3 text-muted">Estimación previa al envío. El margen incluye {plan.auto_protect ? 'ambas patas' : 'solo la entrada'}. Los costes y el deslizamiento pueden cambiar el resultado.</p>
+    </div> : <div className="space-y-3 p-4">
+      <p className="text-ink-2">Completa la boleta para ver precios, cantidades y nocional por nivel.</p>
+      <dl className="ticket-totals">
+        <div><dt>Riesgo máximo por operación</dt><dd>{!caps ? '—' : caps.trade ? `${amount(caps.trade)} USDT` : 'Sin límite'}</dd></div>
+        <div><dt>Límite agregado</dt><dd>{!caps ? '—' : caps.aggregate ? `${amount(caps.aggregate)} USDT` : 'Sin límite'}</dd></div>
+        <div><dt>Símbolos con posición</dt><dd>{snapshot?.fresh ? positions : '—'}{caps?.positions && ` / ${caps.positions}`}</dd></div>
+        <div><dt>Apalancamiento máximo</dt><dd>{!caps ? '—' : caps.leverage ? `${caps.leverage}×` : 'Sin límite'}</dd></div>
+      </dl>
+    </div>}
+  </section>;
+}

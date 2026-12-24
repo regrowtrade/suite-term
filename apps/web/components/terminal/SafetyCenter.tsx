@@ -29,18 +29,16 @@ export function SafetyCenter(props: Props) {
   const fresh = engineOnline && snapshot?.fresh && age !== null && age < 12;
   const reviews = safety?.actions.filter(pending).length;
   return (
-    <section className="console-panel sticky top-14 z-[100] bg-paper-2 px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className={snapshot?.dry_run ? 'text-accent' : 'text-bad'}>
-          {snapshot ? `${snapshot.dry_run ? 'SIMULACIÓN' : 'REAL'} / ${safety?.account}` : 'Modo sin confirmar'}
+    <section className="console-panel sticky top-14 z-[100] px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span className={snapshot?.dry_run ? 'chip chip-accent' : snapshot ? 'chip chip-bad' : 'chip'}>
+          {snapshot ? snapshot.dry_run ? 'Simulación' : `Real / ${safety?.account}` : 'Modo sin confirmar'}
         </span>
-        <span className={fresh ? 'text-muted' : 'text-accent'}>
+        <span className={`order-3 sm:order-none ${fresh ? 'text-muted' : 'text-accent'}`}>
           {fresh ? 'Actualizado' : 'Sin confirmar'} {age !== null && `hace ${age} s`}
         </span>
-        <span>Equity <span className="measured">{value(snapshot?.account?.marginBalance)}</span></span>
-        <span>Exposición bruta / neta <span className="measured">{value(safety?.exposure?.gross)} / {value(safety?.exposure?.net)}</span></span>
-        <span>Riesgo estimado <span className="measured">{value(safety?.exposure?.open)} USDT</span></span>
-        <button type="button" className="btn-quiet ml-auto border-bad text-bad" onClick={() => setOpen(true)}>
+        <span className="order-4 sm:order-none text-muted">Riesgo abierto <span className="measured text-ink">{value(fresh ? safety?.exposure?.open : null)} USDT</span></span>
+        <button type="button" className="btn-danger ml-auto" onClick={() => setOpen(true)}>
           <ShieldAlert size={15} /> Emergencia y límites
         </button>
       </div>

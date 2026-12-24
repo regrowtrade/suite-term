@@ -24,6 +24,7 @@ import binance_service as exchange
 import database as db
 import risk_manager as risk
 import position_closer as closer
+import entry_profiles
 
 from config import (
     ENGINE_API_SECRET,
@@ -260,6 +261,7 @@ async def build_live_snapshot() -> dict:
 
     pending = db.safety_actions(risk.account(), pending=True)
     history = db.safety_actions(risk.account())
+    profiles = entry_profiles.read()
     for item in by_symbol.values():
         if risk.held(item["symbol"]):
             item["phase"] = "REVIEW"
@@ -272,6 +274,7 @@ async def build_live_snapshot() -> dict:
         "account": account,
         "vigilante_enabled": is_vigilante_enabled(),
         "config": load_defaults(),
+        "profiles": profiles.model_dump(mode="json") if profiles is not None else None,
         "radar_config": load_radar_config(),
         "journal_link": get_linked_journal_target(),
         "positions": list(by_symbol.values()),
@@ -542,7 +545,7 @@ async def get_klines(symbol: str, interval: str = "15m", limit: int = 200):
 
 # ─── Boleta de Entrada Limit / Market con Calculadora de Riesgo ──────────────
 
-async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
+async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict:
     if (req.trailing or req.unload) and not req.auto_protect:
         raise HTTPException(400, "Activa Auto-proteger para gestionar las salidas.")
     if req.unload and not req.num_recompras:
@@ -558,7 +561,8 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
     elif not entry_price or entry_price <= 0:
         raise HTTPException(400, "Indica un precio límite positivo.")
 
-    balance = DRY_RUN_BALANCE if is_dry_run_mode(DRY_RUN) else await async_get_wallet_balance()
+    if balance is None:
+        balance = DRY_RUN_BALANCE if is_dry_run_mode(DRY_RUN) else await async_get_wallet_balance()
     if balance <= 0:
         raise HTTPException(status_code=400, detail="No se pudo confirmar balance USDT disponible en Binance.")
     risk_usd = balance * req.risk_pct / 100.0
@@ -598,7 +602,7 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
     return {
         "symbol": sym,
         "order_type": req.order_type,
-        "balance": round(balance, 2),
+        "balance": balance,
         "risk_pct": req.risk_pct,
         "dist_pct": req.dist_pct,
         "num_recompras": req.num_recompras,
@@ -610,10 +614,30 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
     }
 
 
+@app.put("/api/entry/profiles", dependencies=write)
+async def save_profiles(req: entry_profiles.Profiles):
+    return entry_profiles.save(req)
+
+
+@app.post("/api/entry/estimate", dependencies=[Depends(verify_auth)])
+async def entry_estimate(req: EntryPreviewRequest, x_execution_context: str = Header()):
+    """Borrador sin ticket, sin reservar el bloqueo de ejecución al escribir en la boleta."""
+    if x_execution_context != risk.context():
+        raise HTTPException(409, "Cambió la sesión de la boleta.")
+    snap = await build_live_snapshot()
+    if not snap["fresh"] or not snap["account"]:
+        raise HTTPException(409, "El saldo no está confirmado.")
+    plan = await _compute_entry_plan(req, balance=snap["account"]["walletBalance"])
+    if x_execution_context != risk.context() or time.time() * 1000 - snap["as_of"] >= 12000:
+        raise HTTPException(409, "Actualiza la boleta y vuelve a calcular.")
+    return {**plan, "summary": risk.entry_summary(plan) if plan["valid"] else None}
+
+
 @app.post("/api/entry/preview", dependencies=write)
 async def entry_preview(req: EntryPreviewRequest):
     plan = await _compute_entry_plan(req)
-    return risk.ticket("entry", req.model_dump(), plan)
+    return {**risk.ticket("entry", req.model_dump(), plan),
+            "summary": risk.entry_summary(plan) if plan["valid"] else None}
 
 
 @app.post("/api/entry/execute", dependencies=write)
