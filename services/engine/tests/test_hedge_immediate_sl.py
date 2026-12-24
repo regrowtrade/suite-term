@@ -26,6 +26,7 @@ class ImmediateStopTests(unittest.IsolatedAsyncioTestCase):
             return Mock()
 
         with patch.object(hedge_manager, "is_dry_run_mode", return_value=False), \
+             patch.object(hedge_manager.risk, "account", return_value="offline"), \
              patch.object(hedge_manager.binance_cache, "get_filters", return_value=filters), \
              patch.object(hedge_manager, "async_get_wallet_balance", AsyncMock(return_value=1000.0)), \
              patch.object(hedge_manager, "get_hedge", return_value=None), \
@@ -41,7 +42,8 @@ class ImmediateStopTests(unittest.IsolatedAsyncioTestCase):
              patch.object(hedge_manager.asyncio, "create_task", side_effect=start_monitor):
             await hedge_manager.start_hedge_dismantle("BTCUSDT", "short", 100, 100.0, 10.0)
             self.assertEqual(events, ["sl", "monitor"])
-            persist.assert_called_once_with("BTCUSDT", sl_order_id=42)
+            persist.assert_called_once_with("BTCUSDT", sl_order_id=42,
+                                            intent_key=hedge_manager.risk.hedge_key("BTCUSDT", "sl"))
             self.assertEqual(hedge_manager.MONITORING_TASKS["BTCUSDT"]["sl_order_id"], 42)
 
 

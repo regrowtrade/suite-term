@@ -72,6 +72,16 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   const [vetStats, setVetStats] = useState<VetStats | null>(null);
   const [logs, setLogs] = useState<EngineLogEntry[]>([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const lastFrame = useRef(0);
+  const newest = useRef(0);
+  const receive = useCallback((snap: EngineSnapshot) => {
+    if (!snap.safety || !Number.isFinite(snap.sent_at) || snap.sent_at <= newest.current) return;
+    newest.current = snap.sent_at;
+    lastFrame.current = Date.now();
+    setSnapshot({...snap, fresh: snap.fresh && !!snap.as_of && Math.abs(Date.now() - snap.as_of) < 12000});
+    setEngineOnline(true);
+    setNotifications(snap.notifications || []);
+  }, []);
 
   const soundRef = useRef(soundEnabled);
   useEffect(() => {
@@ -95,13 +105,11 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   const refreshSnapshot = useCallback(async () => {
     try {
       const snap = await engineApi.getState();
-      setSnapshot(snap);
-      setNotifications(snap.notifications || []);
-      setEngineOnline(true);
+      receive(snap);
     } catch {
       setEngineOnline(false);
     }
-  }, []);
+  }, [receive]);
 
   const refreshRadar = useCallback(async () => {
     try {
@@ -166,7 +174,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
           if (!active) return;
           reconnectDelay = 1000;
           setWsConnected(true);
-          setEngineOnline(true);
+          lastFrame.current = Date.now();
           pingTimer = setInterval(() => {
             if (ws?.readyState === WebSocket.OPEN) ws.send('ping');
           }, 20000);
@@ -178,11 +186,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
             const frame = JSON.parse(evt.data);
             if (frame.type === 'state_snapshot') {
               const snap = frame.data as EngineSnapshot;
-              setSnapshot(snap);
-              setEngineOnline(true);
-              if (snap.notifications) {
-                setNotifications(snap.notifications);
-              }
+              receive(snap);
             } else if (frame.type === 'watchdog_status') {
               setSnapshot((prev) => (prev ? { ...prev, watchdog: frame.data } : prev));
             } else if (frame.type === 'notification') {
@@ -221,15 +225,24 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     }
 
     bootstrap();
+    const timeout = setInterval(() => {
+      setSnapshot(prev => prev?.fresh && (!prev.as_of || Math.abs(Date.now() - prev.as_of) >= 12000)
+        ? {...prev, fresh:false} : prev);
+      if (lastFrame.current && Date.now() - lastFrame.current > 12000) {
+        setEngineOnline(false);
+        if (ws?.readyState === WebSocket.OPEN) ws.close();
+      }
+    }, 1000);
 
     return () => {
       active = false;
+      clearInterval(timeout);
       requests.abort();
       if (pingTimer) clearInterval(pingTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [refreshSnapshot, refreshRadar, pushToast]);
+  }, [refreshSnapshot, refreshRadar, pushToast, receive]);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 

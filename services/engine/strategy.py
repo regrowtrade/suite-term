@@ -102,9 +102,11 @@ def build_protection_plan(direction: str, entry_price: float, entry_qty: float,
     tick = filters["tickSize"]
     step = filters["stepSize"]
 
-    levels = [(entry_price, entry_qty)]
-    f = (1 - dist_pct / 100) if direction == "LONG" else (1 + dist_pct / 100)
-    prev = entry_price
+    # La segunda recompra duplica la base negociable, no la cantidad teórica.
+    entry_qty = Decimal(round_quantity(entry_qty, step))
+    prev = Decimal(round_price(entry_price, tick))
+    levels = [(prev, entry_qty)]
+    f = 1 + (-1 if direction == "LONG" else 1) * Decimal(str(dist_pct)) / 100
     if num_recompras >= 1:
         prev = prev * f
         levels.append((prev, entry_qty))
@@ -118,9 +120,9 @@ def build_protection_plan(direction: str, entry_price: float, entry_qty: float,
         rq = float(round_quantity(q, step))
         rounded.append((rp, rq))
 
-    total_qty = sum(q for _, q in rounded)
-    avg = sum(p * q for p, q in rounded) / total_qty if total_qty > 0 else 0.0
-    return rounded, total_qty, avg
+    total_qty = sum(Decimal(str(q)) for _, q in rounded)
+    cost = sum(Decimal(str(p)) * Decimal(str(q)) for p, q in rounded)
+    return rounded, float(total_qty), float(cost / total_qty) if total_qty else 0.0
 
 
 def calculate_clean_tp(direction: str, entry_price: float, trigger_price: float, rr: float = 1.5) -> dict | None:

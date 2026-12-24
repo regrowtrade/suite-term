@@ -10,6 +10,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from uuid import uuid4
 
 import binance_service as exchange
+import risk_manager as risk
 from database import get_tp_monitor, update_exit_strategy_state
 from exit_strategy import break_even_price, plan_rebuy_unload, trailing_stop
 from strategy import build_protection_plan
@@ -260,6 +261,7 @@ async def _submit(p, kind, price, qty, events):
 
 async def _rebuild(p, events):
     grid = p["exit_strategy"]["grid"]
+    await risk.check_grid(p["symbol"], [(grid["entry"], p["entry_qty"]), *grid["levels"]], grid["trigger"])
     while len(p["recompra_order_ids"]) < len(grid["levels"]):
         pos = await _single(p)
         if (pos["cantidad"] != p["entry_qty"] or pos["precio_entrada"] != grid["entry"]
@@ -289,6 +291,7 @@ async def _restore_unfilled(p, events):
         return
     for price, qty in residual[len(p["recompra_order_ids"]) - s["kept"]:]:
         pos = await _single(p)
+        await risk.check_grid(p["symbol"], [(pos["precio_entrada"], expected), *residual], p["trigger_price"])
         if (_d(pos["cantidad"]) != expected or _d(qty) < filters["minQty"]
                 or _d(price) * _d(qty) < filters["minNotional"]
                 or not await _confirmed_hedge(p, p["trigger_price"], p["total_qty"])):

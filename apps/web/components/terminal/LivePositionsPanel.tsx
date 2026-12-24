@@ -11,19 +11,21 @@ import {
   Clock,
   AlertTriangle,
 } from 'lucide-react';
-import { ExitStrategy, PositionGroup, engineApi } from '@/app/lib/engineClient';
+import { ExitStrategy, PositionGroup, SafetyTarget, engineApi } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 export type WorkspaceTab = 'entry' | 'protect' | 'hedge' | 'tp';
 
 interface LivePositionsPanelProps {
+  onCloseTarget: (target: SafetyTarget) => void;
   selectedSymbol: string;
   onSelectSymbol: (symbol: string) => void;
   onAction: (symbol: string, tab: WorkspaceTab) => void;
 }
 
 const PHASE_META: Record<PositionGroup['phase'], { label: string; chipClass: string }> = {
+  REVIEW: { label: 'Verificar exposición', chipClass: 'chip-accent' },
   UNPROTECTED: {
     label: 'Sin proteger',
     chipClass: 'chip-bad',
@@ -33,11 +35,11 @@ const PHASE_META: Record<PositionGroup['phase'], { label: string; chipClass: str
     chipClass: 'chip-cool',
   },
   PROTECTED: {
-    label: 'Protegida',
+    label: 'Cobertura confirmada',
     chipClass: 'chip-ok',
   },
   HEDGED: {
-    label: 'Cobertura activada',
+    label: 'Dos patas abiertas',
     chipClass: 'chip-accent',
   },
   DISMANTLING: {
@@ -92,6 +94,7 @@ function ExitStatus({ state }: { state: ExitStrategy }) {
 }
 
 export function LivePositionsPanel({
+  onCloseTarget,
   selectedSymbol,
   onSelectSymbol,
   onAction,
@@ -102,6 +105,8 @@ export function LivePositionsPanel({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const positions = snapshot?.positions || [];
+  const ctx = snapshot?.safety.context;
+  const fresh = engineOnline && snapshot?.fresh;
 
   async function executePendingConfirm() {
     if (!pendingConfirm) return;
@@ -110,9 +115,10 @@ export function LivePositionsPanel({
     setActionError(null);
     try {
       if (type === 'cancel-protection') {
-        await engineApi.cancelProtection(symbol);
+        await engineApi.cancelProtection(symbol, ctx);
       } else if (type === 'abort-hedge') {
-        await engineApi.abortHedge(symbol);
+        const result = await engineApi.abortHedge(symbol, ctx);
+        if (result.failures?.length) throw new Error(`Revisa estas órdenes: ${result.failures.join(', ')}`);
       }
       await refreshSnapshot();
       setPendingConfirm(null);
@@ -130,7 +136,7 @@ export function LivePositionsPanel({
     setBusySymbol(symbol);
     setActionError(null);
     try {
-      await engineApi.cancelTp(symbol);
+      await engineApi.cancelTp(symbol, ctx);
       await refreshSnapshot();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : 'Error cancelando Auto-TP');
@@ -145,7 +151,7 @@ export function LivePositionsPanel({
         <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-medium text-ink">Posiciones activas</h2>
-            <span className="chip measured">{positions.length}</span>
+          <span className="chip measured">{snapshot?.as_of ? snapshot.active_counts.positions : '—'}</span>
           </div>
           <span className="text-xs text-muted">
             Selecciona una fila para sincronizar el gráfico
@@ -168,9 +174,9 @@ export function LivePositionsPanel({
           </div>
         )}
 
-        {!engineOnline ? (
+        {!fresh && !positions.length ? (
           <div className="p-8 text-center space-y-2">
-            <p className="text-sm font-medium text-ink">Motor Python desconectado</p>
+            <p className="text-sm font-medium text-ink">Posiciones sin confirmar. Verifica Binance.</p>
             <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
               Inicia el motor con{' '}
               <code className="measured text-cool bg-paper-3 border border-rule px-1.5 py-0.5 rounded-chip">
@@ -185,7 +191,7 @@ export function LivePositionsPanel({
           </div>
         ) : positions.length === 0 ? (
           <div className="p-8 text-center space-y-1.5">
-            <p className="text-sm font-medium text-ink">Sin posiciones abiertas en Binance Futures</p>
+            <p className="text-sm font-medium text-ink">{snapshot?.dry_run ? 'Simulación de planes sin posiciones ejecutadas' : 'Sin posiciones abiertas en Binance Futures'}</p>
             <p className="text-xs text-muted max-w-sm mx-auto">
               Usa la consola de Entrada a la derecha para calcular el riesgo y colocar una orden protegida.
             </p>
@@ -226,10 +232,11 @@ export function LivePositionsPanel({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="measured text-sm text-ink">{pos.symbol}</span>
-                      <span className={`chip ${meta.chipClass}`}>{meta.label}</span>
-                      <span className="chip measured">{pos.leverage}x</span>
+                      <span className={`chip ${fresh ? meta.chipClass : 'chip-accent'}`}>{fresh ? meta.label : 'Último estado conocido'}</span>
+                      {pos.leverage && <span className="chip measured">{pos.leverage}x</span>}
                       {pos.tp && (
-                        <span className="chip chip-ok measured">
+                        <span className="chip measured">
+                          {(!fresh || !pos.tp.confirmed) && 'Sin confirmar: '}
                           TP {pos.tp.mode === 'clean' ? '1:1.5' : `${pos.tp.take_profit.toFixed(2)}%`}
                         </span>
                       )}
@@ -240,7 +247,7 @@ export function LivePositionsPanel({
                         pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-muted'
                       }`}
                     >
-                      {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}
+                      {pos.long || pos.short ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '—'}
                     </span>
                   </div>
 
@@ -263,6 +270,24 @@ export function LivePositionsPanel({
                       </div>
                     )}
                   </dl>
+                  <div className="mt-2 space-y-2" onClick={e => e.stopPropagation()}>
+                    {[pos.long, pos.short].map(leg => leg && (
+                      <div key={leg.side} className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-muted">Reducir {leg.side}</span>
+                        {[25, 50, 75, 100].map(percent => (
+                          <button type="button" className="btn-quiet" key={percent} disabled={!engineOnline}
+                            aria-label={`Revisar cierre ${percent}% ${leg.side} ${pos.symbol}`}
+                            onClick={() => onCloseTarget({scope:'LEG', symbol:pos.symbol, leg:leg.side, percent})}>
+                            {percent}%
+                          </button>
+                        ))}
+                        <button type="button" className="btn-quiet" disabled={!engineOnline}
+                          onClick={() => onCloseTarget({scope:'LEG', symbol:pos.symbol, leg:leg.side})}>Otra cantidad</button>
+                      </div>
+                    ))}
+                    {pos.long && pos.short && <button type="button" className="btn-danger" disabled={!engineOnline}
+                      onClick={() => onCloseTarget({scope:'SYMBOL', symbol:pos.symbol})}>Revisar cierre de ambas patas</button>}
+                  </div>
 
                   {/* Contexto de protección */}
                   {pos.protection && (
@@ -288,13 +313,15 @@ export function LivePositionsPanel({
                       {pos.protection.rearm_pending === 1 && (
                         <span className="text-accent inline-flex items-center gap-1">
                           <Clock size={11} className="animate-spin" aria-hidden="true" />
-                          Recalculando
+                          Ajuste manual pendiente
                         </span>
                       )}
                     </div>
                   )}
 
                   {pos.protection?.exit_strategy && <ExitStatus state={pos.protection.exit_strategy} />}
+                  {pos.protection && pos.protection.total_qty > (pos.long?.amount ?? pos.short?.amount ?? 0) &&
+                    <p className="mt-2 text-xs text-accent">Cobertura {fresh && pos.protection.confirmed ? 'confirmada' : 'sin verificar'} de {pos.protection.total_qty}: supera la cantidad ejecutada. Revisa el riesgo de exposición contraria.</p>}
                   {pos.phase === 'HEDGED' && hedgeSpread !== null && (
                     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-accent">
                       <span>
@@ -324,10 +351,10 @@ export function LivePositionsPanel({
                           SL nativo{' '}
                           <strong
                             className={`measured font-normal ${
-                              pos.hedge.sl_order_id ? 'text-ok' : 'text-accent'
+                              fresh && pos.hedge.sl_confirmed ? 'text-ok' : 'text-accent'
                             }`}
                           >
-                            {pos.hedge.sl_price ?? 'N/A'} ({pos.hedge.sl_order_id ? 'Armado' : 'En espera'})
+                            {pos.hedge.sl_price ?? 'N/A'} ({fresh && pos.hedge.sl_confirmed ? 'Armado' : 'Sin verificar'})
                           </strong>
                         </span>
                       </div>
@@ -340,7 +367,7 @@ export function LivePositionsPanel({
                   )}
 
                   {/* Acciones contextuales */}
-                  <div
+                  <fieldset disabled={!fresh}
                     className="mt-3 pt-2.5 border-t border-rule flex flex-wrap items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -385,7 +412,7 @@ export function LivePositionsPanel({
                       </button>
                     )}
 
-                    {(pos.phase === 'PROTECTED' || pos.phase === 'PENDING_ENTRY') && (
+                    {pos.phase === 'PENDING_ENTRY' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -420,7 +447,7 @@ export function LivePositionsPanel({
                         Abortar grilla
                       </button>
                     )}
-                  </div>
+                  </fieldset>
                 </div>
               );
             })}
@@ -441,8 +468,8 @@ export function LivePositionsPanel({
         }
         description={
           pendingConfirm?.type === 'cancel-protection'
-            ? 'Se cancelarán las órdenes de recompra y la cobertura STOP_MARKET pendientes en Binance. Tu posición abierta permanecerá activa.'
-            : 'Se detendrá el monitoreo del desmonte y se cancelarán las órdenes pendientes de la grilla. Ambas patas quedarán intactas.'
+            ? 'Solo se retirarán las recompras y la cobertura propias si no hay exposición ni entradas pendientes. Cancela primero la entrada desde Emergencia.'
+            : 'Se intentará cancelar la grilla del motor. Verifica posibles ejecuciones durante la cancelación.'
         }
         confirmLabel={
           pendingConfirm?.type === 'cancel-protection' ? 'Cancelar protección' : 'Abortar grilla'

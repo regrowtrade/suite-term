@@ -12,11 +12,12 @@ export interface WatchdogState {
 }
 
 export interface BinanceAccountSummary {
+  initialMargin: number;
   walletBalance: number;
   availableBalance: number;
   unrealizedProfit: number;
   marginBalance: number;
-  marginRatio: number;
+  marginRatio: number | null;
 }
 
 export interface BinancePositionLeg {
@@ -26,9 +27,9 @@ export interface BinancePositionLeg {
   amount: number;
   entryPrice: number;
   markPrice: number;
-  liquidationPrice: number;
+  liquidationPrice: number | null;
   unrealizedProfit: number;
-  leverage: number;
+  leverage: number | null;
   notional: number;
 }
 
@@ -52,6 +53,7 @@ export interface ExitStrategy extends ExitOptions {
 }
 
 export interface ActiveProtection {
+  confirmed: boolean;
   exit_strategy?: ExitStrategy | null;
   symbol: string;
   direction: 'LONG' | 'SHORT';
@@ -76,6 +78,7 @@ export interface ActiveProtection {
 }
 
 export interface ActiveHedge {
+  sl_confirmed: boolean;
   symbol: string;
   lado: 'short' | 'long';
   direction: 'down' | 'up';
@@ -93,6 +96,7 @@ export interface ActiveHedge {
 }
 
 export interface ActiveTpMonitor {
+  confirmed: boolean;
   symbol: string;
   side: 'LONG' | 'SHORT';
   take_profit: number;
@@ -103,6 +107,7 @@ export interface ActiveTpMonitor {
 }
 
 export type OperationalPhase =
+  | 'REVIEW'
   | 'PENDING_ENTRY'
   | 'UNPROTECTED'
   | 'PROTECTED'
@@ -114,8 +119,8 @@ export interface PositionGroup {
   long: BinancePositionLeg | null;
   short: BinancePositionLeg | null;
   unrealizedProfit: number;
-  markPrice: number;
-  leverage: number;
+  markPrice: number | null;
+  leverage: number | null;
   phase: OperationalPhase;
   protection: ActiveProtection | null;
   hedge: ActiveHedge | null;
@@ -178,10 +183,66 @@ export interface EngineLogEntry {
   message: string;
 }
 
+export type Side = 'LONG' | 'SHORT';
+export type SafetyTarget = {
+  scope: 'LEG' | 'SYMBOL' | 'ACCOUNT' | 'CANCEL';
+  symbol?: string;
+  leg?: Side;
+  percent?: number;
+  quantity?: string;
+};
+export type RiskLimits = Record<'trade' | 'aggregate' | 'exposure' | 'positions' | 'leverage', string | number | null>;
+export interface SafetyPlan {
+  plan_id: string;
+  expires_at: number;
+  mode: 'HEDGE' | 'ONE_WAY';
+  target: SafetyTarget;
+  phrase: string;
+  costs: Record<string, {fee: string; slippage: string; time: number} | null>;
+  untouched: string[];
+  pending_symbols?: string[];
+  rows: {
+    symbol: string;
+    before: Record<string, { qty: string }>;
+    close: Record<string, string>;
+    after: Record<string, string>;
+    cancel: number[];
+    cleanup: string[];
+    covered: number | null;
+    trigger: number | null;
+    tp: number | null;
+    hedge: boolean;
+    external: string[];
+    remaining?: Record<string, string>;
+    sent?: Record<string, { id: string; filled?: string; status?: string }>;
+    orders_left?: string[];
+    message?: string;
+    required_qty?: string;
+  }[];
+}
+export type SafetyAction = Pick<SafetyPlan, 'rows'> & {
+  id: string;
+  outstanding?: string[];
+  pending_symbols?: string[];
+  status: 'EXECUTING' | 'REVIEW' | 'PARTIAL' | 'VERIFIED' | 'SKIPPED' | 'RECONCILED';
+  updated_at: string;
+};
 export interface EngineSnapshot {
+  as_of: number | null;
+  sent_at: number;
+  fresh: boolean;
+  safety: {
+    account: string;
+    context: string;
+    limits: RiskLimits;
+    exposure: { gross: string | null; net: string | null; open: string | null } | null;
+    entries: boolean;
+    automation: boolean;
+    actions: SafetyAction[];
+  };
   dry_run: boolean;
   watchdog: WatchdogState;
-  account: BinanceAccountSummary;
+  account: BinanceAccountSummary | null;
   vigilante_enabled: boolean;
   config: EngineConfig;
   radar_config: RadarConfig;
@@ -195,6 +256,7 @@ export interface EngineSnapshot {
   };
   notifications: EngineNotification[];
   pending_entries: { client_id: string; symbol: string; status: string }[];
+  working_entries: { client_id: string; symbol: string; status: string; executed: string; quantity: string }[];
 }
 
 export interface PriceLevelItem {
@@ -205,6 +267,8 @@ export interface PriceLevelItem {
 }
 
 export interface EntryPlanPreview extends ExitOptions {
+  plan_id: string;
+  expires_at: number;
   symbol: string;
   order_type: 'MARKET' | 'LIMIT';
   mode: 'by_trigger' | 'by_size';
@@ -234,6 +298,7 @@ export interface EntryPlanPreview extends ExitOptions {
 }
 
 export interface ProtectionPlanPreview extends ExitOptions {
+  plan_id: string;
   symbol: string;
   direction: 'LONG' | 'SHORT';
   balance: number;
@@ -252,6 +317,7 @@ export interface ProtectionPlanPreview extends ExitOptions {
 }
 
 export interface HedgePlanPreview {
+  plan_id: string;
   symbol: string;
   lado: 'short' | 'long';
   direction: 'down' | 'up';
@@ -290,61 +356,70 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || data.error || `Error ${res.status}`);
+    throw new Error(Array.isArray(data.detail) ? 'Parámetros inválidos. Revisa cantidades y límites.' :
+      data.detail || data.error || `Error ${res.status}. Verifica el resultado antes de repetir.`);
   }
   return data as T;
+}
+
+function write(context: string | undefined, body?: unknown, method = 'POST'): RequestInit {
+  if (!context) throw new Error('Sin sesión del motor. Actualiza antes de continuar.');
+  return { method, headers: { 'X-Execution-Context': context }, body: JSON.stringify(body) };
 }
 
 export const engineApi = {
   getState: () => request<EngineSnapshot>('api/state'),
   getSymbols: () => request<{ symbols: { symbol: string; tickSize: string; stepSize: string; minNotional: string }[] }>('api/symbols'),
-  getTicker: (symbol: string) => request<{ symbol: string; price: number }>(`api/ticker/${encodeURIComponent(symbol)}`),
+  getTicker: (symbol: string) => request<{ symbol: string; price: number; time: number }>(`api/ticker/${encodeURIComponent(symbol)}`),
   getKlines: (symbol: string, interval = '15m', limit = 200) =>
     request<{ symbol: string; interval: string; candles: CandleBar[] }>(
       `api/klines/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`
     ),
 
-  previewEntry: (payload: Record<string, unknown>) =>
-    request<EntryPlanPreview>('api/entry/preview', { method: 'POST', body: JSON.stringify(payload) }),
-  executeEntry: (payload: Record<string, unknown>) =>
-    request<Record<string, unknown>>('api/entry/execute', { method: 'POST', body: JSON.stringify(payload) }),
-  resolveEntry: (id: string) =>
-    request<{ status: string }>(`api/entry/${encodeURIComponent(id)}/resolve`, { method: 'POST' }),
+  previewEntry: (payload: Record<string, unknown>, ctx?: string) =>
+    request<EntryPlanPreview>('api/entry/preview', write(ctx, payload)),
+  executeEntry: (payload: Record<string, unknown>, ctx?: string) =>
+    request<Record<string, unknown>>('api/entry/execute', write(ctx, payload)),
+  resolveEntry: (id: string, ctx?: string) =>
+    request<{ status: string }>(`api/entry/${encodeURIComponent(id)}/resolve`, write(ctx)),
 
-  previewProtection: (payload: Record<string, unknown>) =>
-    request<ProtectionPlanPreview>('api/protection/preview', { method: 'POST', body: JSON.stringify(payload) }),
-  placeProtection: (payload: Record<string, unknown>) =>
-    request<Record<string, unknown>>('api/protection/place', { method: 'POST', body: JSON.stringify(payload) }),
-  cancelProtection: (symbol: string) =>
-    request<Record<string, unknown>>(`api/protection/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+  previewProtection: (payload: Record<string, unknown>, ctx?: string) =>
+    request<ProtectionPlanPreview>('api/protection/preview', write(ctx, payload)),
+  placeProtection: (payload: Record<string, unknown>, ctx?: string) =>
+    request<Record<string, unknown>>('api/protection/place', write(ctx, payload)),
+  cancelProtection: (symbol: string, ctx?: string) =>
+    request<Record<string, unknown>>(`api/protection/${encodeURIComponent(symbol)}`, write(ctx, undefined, 'DELETE')),
 
-  previewHedge: (payload: Record<string, unknown>) =>
-    request<HedgePlanPreview>('api/hedge/preview', { method: 'POST', body: JSON.stringify(payload) }),
-  startHedge: (payload: Record<string, unknown>) =>
-    request<Record<string, unknown>>('api/hedge/start', { method: 'POST', body: JSON.stringify(payload) }),
-  abortHedge: (symbol: string) =>
-    request<Record<string, unknown>>(`api/hedge/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
-  closeAllPositions: (symbol: string) =>
-    request<Record<string, unknown>>(`api/positions/${encodeURIComponent(symbol)}/close-all`, { method: 'POST' }),
+  previewHedge: (payload: Record<string, unknown>, ctx?: string) =>
+    request<HedgePlanPreview>('api/hedge/preview', write(ctx, payload)),
+  startHedge: (payload: Record<string, unknown>, ctx?: string) =>
+    request<Record<string, unknown>>('api/hedge/start', write(ctx, payload)),
+  abortHedge: (symbol: string, ctx?: string) =>
+    request<{ failures: string[] }>(`api/hedge/${encodeURIComponent(symbol)}`, write(ctx, undefined, 'DELETE')),
+  safetyPreview: (target: SafetyTarget, ctx: string) =>
+    request<SafetyPlan>('api/safety/preview', write(ctx, target)),
+  safetyExecute: (plan_id: string, confirmation: string, ctx: string) =>
+    request<SafetyAction>('api/safety/execute', write(ctx, { plan_id, confirmation })),
+  recheck: (id: string, ctx: string) => request<SafetyAction>(`api/safety/recheck/${id}`, write(ctx)),
+  pause: (control: 'entries' | 'automation', enabled: boolean, ctx: string) =>
+    request('api/safety/pause', write(ctx, { control, enabled })),
+  limits: (limits: RiskLimits, ctx: string) => request('api/safety/limits', write(ctx, limits, 'PUT')),
 
-  startTp: (symbol: string, take_profit_pct: number) =>
-    request<Record<string, unknown>>('api/tp/start', {
-      method: 'POST',
-      body: JSON.stringify({ symbol, take_profit_pct }),
-    }),
-  cancelTp: (symbol: string) =>
-    request<Record<string, unknown>>(`api/tp/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+  startTp: (symbol: string, take_profit_pct: number, ctx?: string) =>
+    request<Record<string, unknown>>('api/tp/start', write(ctx, { symbol, take_profit_pct })),
+  cancelTp: (symbol: string, ctx?: string) =>
+    request<Record<string, unknown>>(`api/tp/${encodeURIComponent(symbol)}`, write(ctx, undefined, 'DELETE')),
 
   getRadar: () => request<{ config: RadarConfig; stats: VetStats; alerts: MarketAlertItem[] }>('api/radar'),
   updateRadarConfig: (payload: Partial<RadarConfig>) =>
     request<{ config: RadarConfig }>('api/radar/config', { method: 'PUT', body: JSON.stringify(payload) }),
 
-  updateConfig: (payload: Partial<EngineConfig>) =>
-    request<{ config: EngineConfig }>('api/config', { method: 'PUT', body: JSON.stringify(payload) }),
-  toggleVigilante: (enabled: boolean) =>
-    request<{ vigilante_enabled: boolean }>('api/vigilante', { method: 'POST', body: JSON.stringify({ enabled }) }),
-  setDryRun: (dry_run: boolean) =>
-    request<{ dry_run: boolean }>('api/mode/dry-run', { method: 'POST', body: JSON.stringify({ dry_run }) }),
+  updateConfig: (payload: Partial<EngineConfig>, ctx?: string) =>
+    request<{ config: EngineConfig }>('api/config', write(ctx, payload, 'PUT')),
+  toggleVigilante: (enabled: boolean, ctx?: string) =>
+    request<{ vigilante_enabled: boolean }>('api/vigilante', write(ctx, { enabled })),
+  setDryRun: (dry_run: boolean, ctx?: string) =>
+    request<{ dry_run: boolean }>('api/mode/dry-run', write(ctx, { dry_run })),
   updateJournalLink: (account_id: number) =>
     request<{ journal_link: { user_id: string | null; account_id: number | null } }>('api/journal-link', {
       method: 'PUT',
@@ -353,9 +428,6 @@ export const engineApi = {
   markNotificationsRead: (ids?: string[]) =>
     request<{ ok: boolean }>('api/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) }),
   getLogs: () => request<{ logs: EngineLogEntry[] }>('api/logs'),
-  safeShutdown: (force = false) =>
-    request<{ status: string; can_force?: boolean; errors: string[]; warnings: string[] }>('api/system/shutdown', {
-      method: 'POST',
-      body: JSON.stringify({ force }),
-    }),
+  safeShutdown: (force = false, ctx?: string) =>
+    request<{ status: string; can_force?: boolean; errors: string[]; warnings: string[] }>('api/system/shutdown', write(ctx, { force })),
 };

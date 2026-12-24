@@ -20,6 +20,10 @@ from uuid import UUID
 from binance.exceptions import BinanceAPIException
 from fastapi import FastAPI, Depends, HTTPException, Header, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
+import binance_service as exchange
+import database as db
+import risk_manager as risk
+import position_closer as closer
 
 from config import (
     ENGINE_API_SECRET,
@@ -63,7 +67,6 @@ from binance_service import (
     async_create_limit_order,
     async_create_market_order,
     async_get_wallet_balance,
-    async_close_all_positions,
     async_cancel_tracked_order,
     async_find_order,
     async_get_positions,
@@ -106,6 +109,8 @@ BACKGROUND_TASKS: list[asyncio.Task] = []
 snapshot_lock = asyncio.Lock()
 snapshot_account_data = None
 snapshot_valid_until = 0.0
+snapshot_time = None
+snapshot_context = None
 ws_tickets: dict[str, float] = {}
 entry_lock = asyncio.Lock()
 
@@ -130,29 +135,62 @@ def preload_binance_filters(max_wait: float = 20.0, delay: float = 3.0):
 
 async def build_live_snapshot() -> dict:
     """Construye el estado completo de la terminal agrupado por símbolo y fase operativa."""
-    global snapshot_account_data, snapshot_valid_until
+    global snapshot_account_data, snapshot_valid_until, snapshot_context, snapshot_time
+    dry = is_dry_run_mode(DRY_RUN)
+    session = risk.context()
+    tracked = [] if dry else db.tracked_entries()
+    tracked_ids = {(op["symbol"], op["client_id"]) for op in tracked}
     async with snapshot_lock:
+        if session != snapshot_context:
+            snapshot_account_data = snapshot_time = None
+            snapshot_context = session
         if snapshot_account_data is None or time.monotonic() >= snapshot_valid_until:
-            if BINANCE_CONFIGURED:
-                account, positions = await asyncio.gather(
-                    async_get_account_summary(), async_get_all_active_positions(),
-                )
-            else:
-                account = {"walletBalance": 0, "availableBalance": 0, "marginBalance": 0,
-                           "unrealizedProfit": 0, "marginRatio": 0}
-                positions = []
-            symbols = {position["symbol"] for position in positions}
-            if len(symbols) > 8:
-                open_orders = await async_get_all_open_orders()
-            else:
-                orders_by_symbol = await asyncio.gather(*(async_get_all_open_orders(symbol) for symbol in symbols))
-                open_orders = [order for orders in orders_by_symbol for order in orders]
-            snapshot_account_data = account, positions, open_orders
+            try:
+                started = int(time.time() * 1000)
+                if dry:
+                    account = {"walletBalance": DRY_RUN_BALANCE, "availableBalance": DRY_RUN_BALANCE,
+                               "marginBalance": DRY_RUN_BALANCE, "initialMargin": 0,
+                               "unrealizedProfit": 0, "marginRatio": 0}
+                    positions, open_orders, algos = [], [], []
+                elif BINANCE_CONFIGURED:
+                    account, positions = await asyncio.gather(
+                        async_get_account_summary(), async_get_all_active_positions())
+                    symbols = {position["symbol"] for position in positions}
+                    symbols.update(p["symbol"] for p in get_active_protections())
+                    symbols.update(op["symbol"] for op in tracked)
+                    if len(symbols) > 8:
+                        open_orders, algos = await asyncio.gather(async_get_all_open_orders(), exchange.async_open_algos())
+                    else:
+                        orders_by_symbol, algos_by_symbol = await asyncio.gather(
+                            asyncio.gather(*(async_get_all_open_orders(s) for s in symbols)),
+                            asyncio.gather(*(exchange.async_open_algos(s) for s in symbols)))
+                        open_orders = [o for orders in orders_by_symbol for o in orders]
+                        algos = [a for group in algos_by_symbol for a in group]
+                else:
+                    raise RuntimeError("Sin acceso a Binance.")
+                if session != risk.context():
+                    raise RuntimeError("Cambio de sesión.")
+                snapshot_account_data = account, positions, open_orders, algos, True
+                snapshot_time = started
+            except Exception:
+                data = snapshot_account_data or (None, [], [], [], False)
+                snapshot_account_data = (*data[:4], False)
             snapshot_valid_until = time.monotonic() + 2.5
-        account, positions, open_orders = snapshot_account_data
-    protections = {p["symbol"]: p for p in get_active_protections()}
-    hedges = {h["symbol"]: h for h in get_active_hedges()}
-    tps = {t["symbol"]: t for t in get_active_tp_monitors()}
+        account, positions, open_orders, algos, fresh = snapshot_account_data
+    if session != risk.context():
+        raise HTTPException(409, "Actualizando modo.")
+    fresh = bool(fresh and 0 <= time.time() * 1000 - snapshot_time < 12000)
+    protections = {} if dry else {p["symbol"]: p for p in get_active_protections()}
+    hedges = {} if dry else {h["symbol"]: h for h in get_active_hedges()}
+    tps = {} if dry else {t["symbol"]: t for t in get_active_tp_monitors()}
+    for p in protections.values():
+        p["confirmed"] = (fresh and not p["rearm_pending"] and not risk.held(p["symbol"])
+                          and risk.coverage(p, algos))
+    for tp in tps.values():
+        tp["confirmed"] = fresh and any(o["symbol"] == tp["symbol"] and o["orderId"] == tp["order_id"] for o in open_orders)
+    for h in hedges.values():
+        h["sl_confirmed"] = fresh and any(a["symbol"] == h["symbol"] and a["algoId"] == h["sl_order_id"]
+                                          and a["algoStatus"] == "NEW" for a in algos)
 
     by_symbol: dict[str, dict] = {}
     for pos in positions:
@@ -188,21 +226,24 @@ async def build_live_snapshot() -> dict:
                 "long": None,
                 "short": None,
                 "unrealizedProfit": 0.0,
-                "markPrice": prot["entry_price"],
-                "leverage": 1,
-                "phase": "PENDING_ENTRY",
+                "markPrice": None,
+                "leverage": None,
+                "phase": "PENDING_ENTRY" if fresh and any(
+                    o["symbol"] == sym and o["orderId"] in prot["entry_order_ids"] for o in open_orders) else "REVIEW",
                 "protection": prot,
                 "hedge": hedges.get(sym),
                 "tp": tps.get(sym),
-                "openOrdersCount": len(prot.get("entry_order_ids", [])) + len(prot.get("recompra_order_ids", [])),
+                "openOrdersCount": sum(o["symbol"] == sym for o in open_orders),
             }
 
     for sym, item in by_symbol.items():
-        if item["phase"] == "PENDING_ENTRY":
+        if item["phase"] in ("PENDING_ENTRY", "REVIEW"):
             continue
         has_long = item["long"] is not None
         has_short = item["short"] is not None
-        if has_long and has_short:
+        if has_long and has_short and item["protection"]:
+            item["phase"] = "REVIEW"
+        elif has_long and has_short:
             if item["hedge"]:
                 item["phase"] = "DISMANTLING"
                 mem = MONITORING_TASKS.get(sym, {})
@@ -210,12 +251,23 @@ async def build_live_snapshot() -> dict:
             else:
                 item["phase"] = "HEDGED"
         elif item["protection"]:
-            item["phase"] = "PROTECTED"
+            p = item["protection"]
+            leg = item["long"] or item["short"]
+            item["phase"] = ("PROTECTED" if p["confirmed"] and leg["side"] == p["direction"]
+                             and leg["amount"] == p["total_qty"] else "REVIEW")
         else:
             item["phase"] = "UNPROTECTED"
 
+    pending = db.safety_actions(risk.account(), pending=True)
+    history = db.safety_actions(risk.account())
+    for item in by_symbol.values():
+        if risk.held(item["symbol"]):
+            item["phase"] = "REVIEW"
     return {
-        "dry_run": is_dry_run_mode(DRY_RUN),
+        "dry_run": dry,
+        "fresh": fresh, "as_of": snapshot_time, "sent_at": int(time.time() * 1000),
+        "safety": {**risk.settings(), "actions": pending + [a for a in history if a not in pending][:3],
+                   "exposure": risk.exposure(positions, protections.values(), algos, open_orders) if fresh else None},
         "watchdog": get_watchdog_state(),
         "account": account,
         "vigilante_enabled": is_vigilante_enabled(),
@@ -224,15 +276,20 @@ async def build_live_snapshot() -> dict:
         "journal_link": get_linked_journal_target(),
         "positions": list(by_symbol.values()),
         "active_counts": {
-            "positions": len(by_symbol),
+            "positions": len(positions),
             "protections": len(protections),
             "hedges": len(hedges),
             "tp_monitors": len(tps),
         },
         "notifications": get_notifications(40),
+        "working_entries": [
+            {"symbol": o["symbol"], "status": o["status"], "executed": o["executedQty"],
+             "quantity": o["origQty"], "client_id": o["clientOrderId"]}
+            for o in open_orders if fresh and (o["symbol"], o.get("clientOrderId")) in tracked_ids
+        ],
         "pending_entries": [
             {key: op[key] for key in ("client_id", "symbol", "status")}
-            for op in get_pending_entries()
+            for op in get_pending_entries() if not dry
         ],
     }
 
@@ -261,6 +318,8 @@ async def lifespan(_app: FastAPI):
     snapshot_account_data = None
     ws_tickets.clear()
     init_db()
+    risk.gate = asyncio.Lock()
+    risk.invalidate()
     if not ALLOW_LIVE_TRADING or not BINANCE_CONFIGURED:
         set_dry_run_mode(True)
     current_dry = is_dry_run_mode(DRY_RUN)
@@ -273,6 +332,10 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(preload_binance_filters)
 
     if not current_dry:
+        verify_account_binding()
+        for action in db.safety_actions(risk.account(), pending=True):
+            if action["status"] == "EXECUTING":
+                await closer.run(action, recovery=True)
         restore_monitors()
 
     _spawn(recover_entries_task())
@@ -322,9 +385,31 @@ def verify_auth(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="No autorizado: token de motor inválido.")
 
 
+def verify_account_binding():
+    bound = db.get_setting("execution_account")
+    if bound and bound != risk.LIVE_ACCOUNT:
+        raise HTTPException(409, "Cuenta distinta de la vinculada a esta base. Revisa el estado antes de operar.")
+    db.set_setting("execution_account", risk.LIVE_ACCOUNT)
+
+
+async def guarded_write(x_execution_context: str = Header()):
+    global snapshot_valid_until
+    async with risk.gate:
+        if x_execution_context != risk.context():
+            raise HTTPException(409, "Cambió la cuenta, el modo o la sesión. Actualiza antes de confirmar.")
+        try:
+            yield
+        finally:
+            snapshot_valid_until = 0
+
+
+write = [Depends(verify_auth), Depends(guarded_write)]
+
+
 # ─── Schemas Pydantic ─────────────────────────────────────────────────────────
 
 class EntryPreviewRequest(BaseModel):
+    model_config = {"allow_inf_nan": False}
     symbol: str
     direction: Literal["LONG", "SHORT"]
     order_type: Literal["MARKET", "LIMIT"] = "LIMIT"
@@ -344,19 +429,24 @@ class EntryPreviewRequest(BaseModel):
 
 class EntryExecuteRequest(EntryPreviewRequest):
     request_id: UUID | None = None
+    plan_id: str | None = None
 
 
 class ProtectionRequest(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    plan_id: str | None = None
     symbol: str
     trailing: bool = False
     unload: bool = False
-    risk_pct: float | None = None
-    dist_pct: float | None = None
-    num_recompras: int | None = None
-    working_type: str | None = None
+    risk_pct: float | None = Field(None, gt=0, le=50)
+    dist_pct: float | None = Field(None, gt=0, le=50)
+    num_recompras: int | None = Field(None, ge=0, le=2)
+    working_type: Literal["MARK_PRICE", "CONTRACT_PRICE"] | None = None
 
 
 class HedgeRequest(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    plan_id: str | None = None
     symbol: str
     lado: Literal["short", "long"]
     pct: Literal[5, 10, 25, 50, 100]
@@ -370,10 +460,11 @@ class TpRequest(BaseModel):
 
 
 class ConfigUpdateRequest(BaseModel):
-    risk_pct: float | None = None
-    dist_pct: float | None = None
-    num_recompras: int | None = None
-    working_type: str | None = None
+    model_config = {"allow_inf_nan": False}
+    risk_pct: float | None = Field(None, gt=0, le=50)
+    dist_pct: float | None = Field(None, gt=0, le=50)
+    num_recompras: int | None = Field(None, ge=0, le=2)
+    working_type: Literal["MARK_PRICE", "CONTRACT_PRICE"] | None = None
 
 
 class VigilanteRequest(BaseModel):
@@ -434,8 +525,7 @@ async def get_symbols():
 async def get_ticker(symbol: str):
     sym = normalize_symbol(symbol)
     try:
-        price = await async_get_ticker_price(sym)
-        return {"symbol": sym, "price": price}
+        return await exchange.ticker(sym)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -463,8 +553,10 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
         raise HTTPException(status_code=400, detail=f"Símbolo {sym} no disponible en Binance Futures.")
 
     entry_price = req.entry_price
-    if req.order_type == "MARKET" or not entry_price or entry_price <= 0:
+    if req.order_type == "MARKET":
         entry_price = await async_get_ticker_price(sym)
+    elif not entry_price or entry_price <= 0:
+        raise HTTPException(400, "Indica un precio límite positivo.")
 
     balance = DRY_RUN_BALANCE if is_dry_run_mode(DRY_RUN) else await async_get_wallet_balance()
     if balance <= 0:
@@ -489,6 +581,20 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    if plan["valid"] and "market" in filters:
+        try:
+            for index, row in enumerate(plan["levels"]):
+                exchange.order_quantity(filters, row["qty"], market=index == 0 and req.order_type == "MARKET")
+                if not filters["minPrice"] <= risk.d(row["price"]) <= filters["maxPrice"]:
+                    raise ValueError("Precio fuera de los límites del contrato.")
+            if req.auto_protect:
+                exchange.order_quantity(filters, plan["total_qty"], market=True)
+                trigger = risk.d(plan["trigger_price"])
+                if (not filters["minPrice"] <= trigger <= filters["maxPrice"]
+                        or trigger * risk.d(plan["total_qty"]) < filters["minNotional"]):
+                    raise ValueError("Precio o nocional de la cobertura fuera de los filtros.")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     return {
         "symbol": sym,
         "order_type": req.order_type,
@@ -504,30 +610,37 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
     }
 
 
-@app.post("/api/entry/preview", dependencies=[Depends(verify_auth)])
+@app.post("/api/entry/preview", dependencies=write)
 async def entry_preview(req: EntryPreviewRequest):
-    return await _compute_entry_plan(req)
+    plan = await _compute_entry_plan(req)
+    return risk.ticket("entry", req.model_dump(), plan)
 
 
-@app.post("/api/entry/execute", dependencies=[Depends(verify_auth)])
+@app.post("/api/entry/execute", dependencies=write)
 async def entry_execute(req: EntryExecuteRequest):
-    request = req.model_dump_json(exclude={"request_id"})
+    request = req.model_dump_json(exclude={"request_id", "plan_id"})
     client_id = req.request_id.hex if req.request_id else None
     async with entry_lock:
         existing = get_entry_operation(client_id) if client_id else None
         if existing:
+            if is_dry_run_mode(DRY_RUN):
+                raise HTTPException(409, "La operación pertenece a otra sesión de ejecución.")
             if request != existing["request"]:
                 raise HTTPException(409, "La solicitud ya existe con otros parámetros.")
             if existing["status"] == "DONE":
                 return json.loads(existing["result"])
             raise HTTPException(409, f"Entrada {existing['status']}. Consulta el estado y no repitas la orden.")
 
+        if not client_id:
+            raise HTTPException(422, "Falta identificador de solicitud.")
+        approved = risk.consume(req.plan_id, "entry", req.model_dump(exclude={"plan_id", "request_id"}))
         plan = await _compute_entry_plan(req)
+        if approved != plan:
+            raise HTTPException(409, "El plan cambió. Vuelve a revisar cantidades y precios.")
         if not plan["valid"]:
             raise HTTPException(status_code=400, detail=" | ".join(plan["errors"]))
+        await risk.authorize(plan)
         if not is_dry_run_mode(DRY_RUN):
-            if not client_id:
-                raise HTTPException(422, "La entrada real requiere un identificador de solicitud.")
             return await submit_live_entry(req, request, client_id, plan)
 
         await event_bus.emit(
@@ -547,11 +660,25 @@ async def submit_live_entry(req, request, client_id, plan):
         if any(op["symbol"] == sym for op in get_pending_entries()):
             raise HTTPException(409, f"Hay una entrada de {sym} pendiente de reconciliación.")
         existing = get_protection(sym)
-        if req.auto_protect and ((existing and existing["status"] == "ACTIVE")
-                                 or any(await async_get_positions(sym))):
-            raise HTTPException(409, "La entrada protegida requiere un símbolo sin posición ni protección activa.")
+        if (existing and existing["status"] == "ACTIVE") or any(await async_get_positions(sym)) or risk.held(sym):
+            raise HTTPException(409, "La entrada requiere un símbolo sin posición, protección ni cierre pendiente.")
         try:
-            await async_set_leverage(sym, req.leverage)
+            current_price = await async_get_ticker_price(sym)
+            if req.auto_protect:
+                reference = await exchange.mark_price(sym) if req.working_type == "MARK_PRICE" else current_price
+                if ((req.direction == "LONG" and reference <= plan["trigger_price"]) or
+                        (req.direction == "SHORT" and reference >= plan["trigger_price"])):
+                    raise HTTPException(409, "El mercado ya alcanzó el gatillo de cobertura.")
+            if req.order_type == "MARKET" and current_price != plan["entry_price"]:
+                raise HTTPException(409, "Cambió el precio de mercado. Revisa el plan nuevamente.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "Precio reciente sin confirmar. Entrada bloqueada.") from exc
+        try:
+            leverage = await async_set_leverage(sym, req.leverage)
+            if leverage["symbol"] != sym or int(leverage["leverage"]) != req.leverage:
+                raise ValueError("Apalancamiento distinto.")
         except Exception as exc:
             raise HTTPException(503, "No se confirmó el apalancamiento; no se envió la entrada.") from exc
         try:
@@ -559,6 +686,11 @@ async def submit_live_entry(req, request, client_id, plan):
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Ya existe una entrada pendiente para este símbolo.") from exc
 
+        return await send_reserved_entry(req, client_id, plan)
+
+
+async def send_reserved_entry(req, client_id, plan):
+    sym = plan["symbol"]
     side = "BUY" if req.direction == "LONG" else "SELL"
     try:
         if req.order_type == "MARKET":
@@ -575,13 +707,21 @@ async def submit_live_entry(req, request, client_id, plan):
     except Exception as e:
         raise HTTPException(503, "Binance no confirmó la orden. El motor comprobará su estado.") from e
     update_entry(client_id, "ACCEPTED", {"order": order})
-    return await finish_entry(client_id, req, plan, order)
+    return await finish_entry(client_id, req, plan, order, locked=True)
 
 
-async def finish_entry(client_id, req, plan, order):
+async def finish_entry(client_id, req, plan, order, *, locked=False):
     sym = plan["symbol"]
     result = {"dry_run": False, "order": order, "plan": plan, "protection": None}
-    if order.get("status") in FINAL_ORDER_STATUSES and not float(order.get("executedQty") or 0):
+    if (order.get("status") not in FINAL_ORDER_STATUSES | exchange.OPEN_ORDER_STATUSES
+            or not order.get("orderId") or order.get("executedQty") is None
+            or order.get("symbol", sym) != sym or order.get("clientOrderId", client_id) != client_id
+            or order.get("positionSide", req.direction) != req.direction
+            or order.get("side", "BUY" if req.direction == "LONG" else "SELL") !=
+            ("BUY" if req.direction == "LONG" else "SELL")):
+        await flag_entry_review(client_id, sym, result)
+        raise HTTPException(409, "Respuesta incoherente. Verifica la orden en Binance.")
+    if order.get("status") in FINAL_ORDER_STATUSES and not risk.d(order["executedQty"]):
         update_entry(client_id, "REJECTED", result)
         raise HTTPException(409, "La orden terminó sin ejecución.")
     if req.auto_protect:
@@ -592,22 +732,24 @@ async def finish_entry(client_id, req, plan, order):
                 req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
                 entry_order_ids=[order["orderId"]], entry_request_id=client_id,
                 trailing=req.trailing, unload=req.unload,
+                authorized=plan, locked=locked,
                 use_live_position=req.order_type == "MARKET" or order.get("status") in FINAL_ORDER_STATUSES,
             )
         except Exception as exc:
             existing = get_protection(sym)
-            if existing and existing["protection_order_id"] and order["orderId"] in existing["entry_order_ids"]:
-                result["protection"] = existing
-            else:
-                await review_unprotected_entry(client_id, sym, req.order_type, result)
-                raise HTTPException(409, "La entrada fue aceptada, pero no se confirmó su protección. Revisa Binance.") from exc
+            result["protection"] = existing
+            await review_unprotected_entry(client_id, sym, req.order_type, result)
+            raise HTTPException(409, "Entrada aceptada. Verifica la cantidad real, la cobertura y las recompras en Binance.") from exc
+    if not req.auto_protect:
+        risk.pause("manual:" + sym, True)
     update_entry(client_id, "DONE", result)
+    executed = order["status"] == "FILLED" and risk.d(order["executedQty"]) == risk.d(plan["entry_qty"])
     await event_bus.emit(
         "ENTRY",
-        "success",
-        f"Entrada ejecutada en {sym}",
-        f"{req.direction} {req.order_type} {plan['entry_qty']} @ {plan['entry_price']}"
-        + (" con protección activa." if result["protection"] else "."),
+        "success" if executed else "info",
+        f"Entrada {'ejecutada' if executed else 'aceptada, verifica ejecuciones'} en {sym}",
+        f"{req.direction} {req.order_type}: {order['executedQty']} ejecutado de {plan['entry_qty']}"
+        + (" con protección registrada; verifica cobertura." if result["protection"] else "."),
         symbol=sym,
         payload={"order_id": order.get("orderId"), "auto_protect": req.auto_protect},
     )
@@ -642,25 +784,56 @@ async def recover_entries_task():
                 if op["status"] == "REVIEW":
                     continue
                 try:
-                    async with entry_lock:
+                    async with risk.gate, entry_lock, position_order_locks[op["symbol"]]:
+                        if is_dry_run_mode(DRY_RUN) or risk.held(op["symbol"]):
+                            continue
                         current = get_entry_operation(op["client_id"])
                         if current["status"] not in ("SUBMITTING", "ACCEPTED", "PROTECTING"):
                             continue
-                        await recover_entry(current)
+                        await recover_entry(current, locked=True)
                 except HTTPException as exc:
                     logger.warning("[Entry] %s: %s", op["symbol"], exc.detail)
                 except Exception:
                     logger.exception("[Entry] Falló la reconciliación de %s", op["symbol"])
+            for op in db.tracked_entries():
+                if is_dry_run_mode(DRY_RUN):
+                    break
+                try:
+                    async with position_order_locks[op["symbol"]]:
+                        await reconcile_working_entry(op)
+                except Exception:
+                    logger.warning("Sin confirmación de la orden de entrada de %s", op["symbol"])
         await asyncio.sleep(5)
 
 
-async def recover_entry(op):
+async def reconcile_working_entry(op):
+    """Actualizar acuses LIMIT sin repetir la entrada o crear una segunda protección."""
+    client_id, symbol = op["client_id"], op["symbol"]
+    result = json.loads(op["result"])
+    previous = result["order"]
+    order = await async_find_order(symbol, client_id=client_id)
+    if not order or (order.get("symbol"), order.get("clientOrderId"), order.get("orderId")) != (
+            symbol, client_id, previous["orderId"]):
+        raise RuntimeError("No se pudo identificar la orden.")
+    if order["status"] not in FINAL_ORDER_STATUSES | exchange.OPEN_ORDER_STATUSES:
+        raise RuntimeError("Estado de entrada desconocido.")
+    if (order["status"], order["executedQty"]) == (previous["status"], previous["executedQty"]):
+        return
+    result["order"] = order
+    update_entry(client_id, "DONE", result)
+    await event_bus.emit("ENTRY", "info", f"{symbol}: {order['status']}",
+                         f"Ejecutado {order['executedQty']} de {order['origQty']}.", symbol=symbol)
+
+
+async def recover_entry(op, *, locked=False):
     client_id, symbol = op["client_id"], op["symbol"]
     request = EntryPreviewRequest.model_validate_json(op["request"])
     result = json.loads(op["result"]) if op["result"] else {}
     if op["status"] == "PROTECTING":
         existing = get_protection(symbol)
-        if existing and existing["protection_order_id"] and result["order"]["orderId"] in existing["entry_order_ids"]:
+        if (existing and existing["status"] == "ACTIVE" and existing["protection_order_id"]
+                and result["order"]["orderId"] in existing["entry_order_ids"]
+                and risk.coverage(existing, await exchange.async_open_algos(symbol))):
             result["protection"] = existing
             update_entry(client_id, "DONE", result)
         else:
@@ -672,11 +845,13 @@ async def recover_entry(op):
         await flag_entry_review(client_id, symbol, result)
         return
     update_entry(client_id, "ACCEPTED", {"order": order})
-    await finish_entry(client_id, request, json.loads(op["plan"]), order)
+    await finish_entry(client_id, request, json.loads(op["plan"]), order, locked=locked)
 
 
-@app.post("/api/entry/{request_id}/resolve", dependencies=[Depends(verify_auth)])
+@app.post("/api/entry/{request_id}/resolve", dependencies=write)
 async def resolve_entry(request_id: UUID):
+    if is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "No se pueden resolver operaciones reales en simulación.")
     async with entry_lock:
         op = get_entry_operation(request_id.hex)
         if not op or op["status"] != "REVIEW":
@@ -691,23 +866,33 @@ async def resolve_entry(request_id: UUID):
 
 # ─── Protección ───────────────────────────────────────────────────────────────
 
-@app.post("/api/protection/preview", dependencies=[Depends(verify_auth)])
+@app.post("/api/protection/preview", dependencies=write)
 async def api_protection_preview(req: ProtectionRequest):
     try:
-        return await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
+        plan = await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
                                         trailing=req.trailing, unload=req.unload)
+        return risk.ticket("protection", req.model_dump(exclude={"plan_id"}), plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/protection/place", dependencies=[Depends(verify_auth)])
-async def api_protection_place(req: ProtectionRequest):
+@app.post("/api/protection/place", dependencies=write)
+async def confirm_protection(req: ProtectionRequest):
+    plan = risk.consume(req.plan_id, "protection", req.model_dump(exclude={"plan_id"}))
+    return await api_protection_place(req, approved=plan)
+
+
+async def api_protection_place(req: ProtectionRequest, approved=None):
     try:
         preview = await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
-                                           trailing=req.trailing, unload=req.unload)
+                                            trailing=req.trailing, unload=req.unload)
+        if approved is not None and approved != preview:
+            raise ValueError("Cambió la posición. Vuelve a previsualizar.")
         if not preview["valid"]:
             raise ValueError(" | ".join(preview["errors"]))
         entry_lvl = preview["levels"][0]
+        if approved is not None:
+            approved = {**approved, "risk_usd_effective": preview["risk_usd"]}
         res = await place_protection(
             preview["symbol"],
             preview["direction"],
@@ -718,6 +903,7 @@ async def api_protection_place(req: ProtectionRequest):
             preview["num_recompras"],
             preview["working_type"],
             trailing=req.trailing, unload=req.unload,
+            authorized=approved,
         )
         return res
     except ValueError as e:
@@ -726,7 +912,7 @@ async def api_protection_place(req: ProtectionRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/api/protection/{symbol}", dependencies=[Depends(verify_auth)])
+@app.delete("/api/protection/{symbol}", dependencies=write)
 async def api_protection_cancel(symbol: str):
     try:
         return await cancel_protection(symbol)
@@ -736,46 +922,94 @@ async def api_protection_cancel(symbol: str):
 
 # ─── Desmonte de Cobertura ───────────────────────────────────────────────────
 
-@app.post("/api/hedge/preview", dependencies=[Depends(verify_auth)])
+@app.post("/api/hedge/preview", dependencies=write)
 async def api_hedge_preview(req: HedgeRequest):
     try:
-        return await preview_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd)
+        plan = await preview_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd)
+        return risk.ticket("hedge", req.model_dump(exclude={"plan_id"}), plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/hedge/start", dependencies=[Depends(verify_auth)])
+@app.post("/api/hedge/start", dependencies=write)
 async def api_hedge_start(req: HedgeRequest):
+    plan = risk.consume(req.plan_id, "hedge", req.model_dump(exclude={"plan_id"}))
     try:
-        return await start_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd)
+        async with position_order_locks[plan["symbol"]]:
+            existing = get_protection(plan["symbol"])
+            if risk.held(plan["symbol"]) or (existing and existing["status"] == "ACTIVE"):
+                raise ValueError("Revisa el cierre pendiente.")
+            return await start_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd,
+                                               approved=plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/api/hedge/{symbol}", dependencies=[Depends(verify_auth)])
+@app.delete("/api/hedge/{symbol}", dependencies=write)
 async def api_hedge_abort(symbol: str):
     try:
-        return await abort_hedge(symbol)
+        async with position_order_locks[normalize_symbol(symbol)]:
+            return await abort_hedge(symbol)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/positions/{symbol}/close-all", dependencies=[Depends(verify_auth)])
-async def api_close_all(symbol: str):
-    sym = normalize_symbol(symbol)
-    if is_dry_run_mode(DRY_RUN):
-        return {"dry_run": True, "symbol": sym, "message": f"[DRY RUN] Se cerrarían todas las posiciones de {sym}."}
-    async with position_order_locks[sym]:
-        await async_close_all_positions(sym)
-    await event_bus.emit("SYSTEM", "warning", f"Cierre de emergencia en {sym}", "Todas las posiciones del par fueron cerradas a mercado.", symbol=sym)
-    return {"dry_run": False, "symbol": sym}
+@app.post("/api/safety/preview", dependencies=write)
+async def safety_preview(req: closer.Target):
+    try:
+        return risk.ticket("safety", None, await closer.prepare(req))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/safety/execute", dependencies=write)
+async def safety_execute(req: closer.Confirmation):
+    prior = db.safety_actions(risk.account(), action_id=req.plan_id)
+    if prior:
+        return prior[0]
+    plan = risk.consume(req.plan_id, "safety", None)
+    if req.confirmation != plan["phrase"]:
+        raise HTTPException(409, "Confirmación incorrecta.")
+    return await closer.execute(req.plan_id, plan)
+
+
+@app.post("/api/safety/recheck/{key}", dependencies=write)
+async def safety_recheck(key: UUID):
+    pending = db.safety_actions(risk.account(), pending=True, action_id=key.hex)
+    if not pending:
+        raise HTTPException(404, "Acción pendiente no encontrada.")
+    if pending[0]["status"] == "EXECUTING":
+        raise HTTPException(409, "Acción en curso. Espera su resultado antes de reconciliar.")
+    return await closer.run(pending[0], recovery=True)
+
+
+class PauseRequest(BaseModel):
+    control: Literal["entries", "automation"]
+    enabled: bool
+
+
+@app.post("/api/safety/pause", dependencies=write)
+async def safety_pause(req: PauseRequest):
+    risk.pause(req.control, req.enabled)
+    risk.invalidate()
+    label = "Entradas" if req.control == "entries" else "Vigilante, trailing y descarga"
+    await event_bus.emit("SAFETY", "warning", label, "Pausa activada" if req.enabled else "Pausa retirada")
+    return risk.settings()
+
+
+@app.put("/api/safety/limits", dependencies=write)
+async def safety_limits(req: risk.Limits):
+    db.set_setting("limits:" + risk.account(), req.model_dump_json())
+    risk.invalidate()
+    await event_bus.emit("RISK", "info", "Límites actualizados", risk.account(), payload=req.model_dump(mode="json"))
+    return risk.settings()
 
 
 # ─── Auto-TP ──────────────────────────────────────────────────────────────────
 
-@app.post("/api/tp/start", dependencies=[Depends(verify_auth)])
+@app.post("/api/tp/start", dependencies=write)
 async def api_tp_start(req: TpRequest):
     try:
         return await start_manual_tp(req.symbol, req.take_profit_pct)
@@ -783,7 +1017,7 @@ async def api_tp_start(req: TpRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.delete("/api/tp/{symbol}", dependencies=[Depends(verify_auth)])
+@app.delete("/api/tp/{symbol}", dependencies=write)
 async def api_tp_cancel(symbol: str):
     try:
         return await cancel_tp_monitor(symbol)
@@ -807,17 +1041,18 @@ async def api_radar_config(req: RadarConfigRequest):
     return {"config": save_radar_config(req.model_dump(exclude_none=True))}
 
 
-@app.put("/api/config", dependencies=[Depends(verify_auth)])
+@app.put("/api/config", dependencies=write)
 async def api_config_update(req: ConfigUpdateRequest):
     try:
         cfg = save_defaults(req.risk_pct, req.dist_pct, req.num_recompras, req.working_type)
+        risk.invalidate()
         await event_bus.emit("SYSTEM", "info", "Configuración actualizada", f"Riesgo {cfg['risk_pct']}% | Dist {cfg['dist_pct']}% | Recompras {cfg['num_recompras']} | {cfg['working_type']}")
         return {"config": cfg}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/vigilante", dependencies=[Depends(verify_auth)])
+@app.post("/api/vigilante", dependencies=write)
 async def api_vigilante_toggle(req: VigilanteRequest):
     state = set_vigilante_enabled(req.enabled)
     await event_bus.emit(
@@ -829,7 +1064,7 @@ async def api_vigilante_toggle(req: VigilanteRequest):
     return {"vigilante_enabled": state}
 
 
-@app.post("/api/mode/dry-run", dependencies=[Depends(verify_auth)])
+@app.post("/api/mode/dry-run", dependencies=write)
 async def api_dry_run_toggle(req: DryRunRequest):
     async with entry_lock:
         previous = is_dry_run_mode(DRY_RUN)
@@ -837,9 +1072,14 @@ async def api_dry_run_toggle(req: DryRunRequest):
             raise HTTPException(403, "La operación real está deshabilitada o faltan las claves de Binance.")
         if req.dry_run and not previous and (
             get_pending_entries() or get_active_hedges() or get_active_protections() or get_active_tp_monitors()
+            or db.safety_actions(risk.account(), pending=True) or await async_get_all_active_positions()
+            or await async_get_all_open_orders() or await exchange.async_open_algos()
         ):
             raise HTTPException(409, "Antes de activar la simulación, resuelve las operaciones que el motor administra.")
+        if not req.dry_run:
+            verify_account_binding()
         dry = set_dry_run_mode(req.dry_run)
+        risk.invalidate()
         if previous and not dry:
             restore_monitors()
     await event_bus.emit(
@@ -873,7 +1113,7 @@ async def api_logs():
     return {"logs": list(LOG_BUFFER)}
 
 
-@app.post("/api/system/shutdown", dependencies=[Depends(verify_auth)])
+@app.post("/api/system/shutdown", dependencies=write)
 async def api_safe_shutdown(req: ShutdownRequest):
     if is_dry_run_mode(DRY_RUN):
         raise HTTPException(409, "La pausa de órdenes reales no está disponible en simulación.")

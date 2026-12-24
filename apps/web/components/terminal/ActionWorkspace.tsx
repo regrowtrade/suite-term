@@ -107,6 +107,12 @@ export function ActionWorkspace({
 }: ActionWorkspaceProps) {
   const { snapshot, engineOnline, refreshSnapshot } = useEngine();
   const cfg = snapshot?.config;
+  const ctx = snapshot?.safety.context;
+  const occupied = !!position || snapshot?.working_entries?.some(entry => entry.symbol === symbol);
+  const blocked = !engineOnline || !snapshot?.fresh || !livePrice || !!occupied || snapshot.safety.entries ||
+    snapshot.pending_entries.length > 0 || snapshot.safety.actions.some(a => ['PARTIAL', 'EXECUTING', 'REVIEW'].includes(a.status));
+  const version = useRef(0);
+  const sending = useRef(false);
   const hydratedCfgRef = useRef(false);
   const priceSeededSymbolRef = useRef<string | null>(null);
 
@@ -210,12 +216,12 @@ export function ActionWorkspace({
     symbol,
     direction: entryDir,
     order_type: orderType,
-    entry_price: orderType === 'LIMIT' ? parseFloat(entryPrice) || livePrice : livePrice,
+    entry_price: orderType === 'LIMIT' ? parseFloat(entryPrice) || null : null,
     sizing_mode: sizingMode,
     risk_pct: parseFloat(entryRiskPct) || 0,
     trigger_price: sizingMode === 'by_trigger' ? parseFloat(triggerPrice) : undefined,
     margin_usdt: sizingMode === 'by_size' ? parseFloat(marginUsdt) : undefined,
-    leverage: Math.max(1, parseInt(leverage) || 1),
+    leverage: Number(leverage),
     dist_pct: parseFloat(entryDistPct) || 0,
     num_recompras: entryRecompras,
     auto_protect: autoProtect,
@@ -224,12 +230,40 @@ export function ActionWorkspace({
     working_type: workingType,
   });
 
+  const draft = JSON.stringify([activeTab, buildEntryPayload(), hedgeLado, hedgePct, hedgeStartPrice,
+    hedgeMaxLoss, protRiskPct, protDistPct, protRecompras, protExits, blocked]);
+  const [previousDraft, setPreviousDraft] = useState(draft);
+  if (previousDraft !== draft) {
+    setPreviousDraft(draft);
+    setEntryPreview(null);
+    setHedgePreview(null);
+    setProtPreview(null);
+    setPendingOrderConfirm(null);
+  }
+  useEffect(() => {
+    version.current++;
+    emitLines([]);
+  }, [draft, emitLines]);
+
+  function changeSide(side: 'LONG' | 'SHORT') {
+    if (entryDir === side) return;
+    setEntryDir(side);
+    const base = orderType === 'LIMIT' ? Number(entryPrice) : livePrice;
+    if (base) {
+      const distance = Math.abs(base - Number(triggerPrice || base));
+      const level = base + (side === 'LONG' ? -distance : distance);
+      setTriggerPrice(level > 0 && distance > 0 ? String(Number(level.toPrecision(12))) : '');
+    } else setTriggerPrice('');
+  }
+
   const handlePreviewEntry = async () => {
+    const seq = ++version.current;
     setEntryError(null);
     setFeedback(null);
     try {
       const payload = buildEntryPayload();
-      const res = await engineApi.previewEntry(payload);
+      const res = await engineApi.previewEntry(payload, ctx);
+      if (seq !== version.current) return;
       checkExitSupport(payload, res);
       setEntryPreview(res);
 
@@ -258,6 +292,7 @@ export function ActionWorkspace({
       }
       emitLines(lines);
     } catch (err) {
+      if (seq !== version.current) return;
       setEntryPreview(null);
       setEntryError(err instanceof Error ? err.message : 'Error calculando entrada');
       emitLines([]);
@@ -267,7 +302,7 @@ export function ActionWorkspace({
   const executeEnableLiveBinance = async () => {
     setSubmitting(true);
     try {
-      await engineApi.setDryRun(false);
+      await engineApi.setDryRun(false, ctx);
       await refreshSnapshot();
       setFeedback({ type: 'ok', text: 'Modo real Binance activado. Ya puedes enviar órdenes reales.' });
     } catch (e) {
@@ -282,14 +317,17 @@ export function ActionWorkspace({
   };
 
   const submitEntryOrder = async (payload: Parameters<typeof engineApi.executeEntry>[0]) => {
+    if (blocked || sending.current) return;
+    sending.current = true;
     setSubmitting(true);
     try {
-      const res = await engineApi.executeEntry(payload);
+      const res = await engineApi.executeEntry(payload, ctx);
+      const order = res.order as { status?: string; executedQty?: string } | undefined;
       setFeedback({
         type: 'ok',
         text: res.dry_run
-          ? `Entrada simulada correctamente en ${symbol}. Activa Real Binance para enviarla al exchange.`
-          : `Orden ${entryDir} enviada a Binance Futures en ${symbol}.`,
+          ? `Plan simulado para ${symbol}. Sin ejecución ni apertura de posición.`
+          : `${symbol} ${entryDir}: ${order?.status ?? 'pendiente de verificación'}. Ejecutado: ${order?.executedQty ?? '—'}.`,
       });
       await refreshSnapshot();
     } catch (err) {
@@ -298,18 +336,26 @@ export function ActionWorkspace({
         text: err instanceof Error ? err.message : 'Error ejecutando entrada',
       });
     } finally {
+      sending.current = false;
       setSubmitting(false);
       setPendingOrderConfirm(null);
     }
   };
 
   const handleExecuteEntry = async () => {
+    if (blocked || submitting || sending.current) return;
+    const seq = ++version.current;
     setSubmitting(true);
     setEntryError(null);
     setFeedback(null);
     try {
-      const payload = { ...buildEntryPayload(), request_id: window.crypto.randomUUID() };
-      const preview = await engineApi.previewEntry(payload);
+      const inputs = buildEntryPayload();
+      const preview = await engineApi.previewEntry(inputs, ctx);
+      if (seq !== version.current) {
+        setSubmitting(false);
+        return;
+      }
+      const payload = { ...inputs, request_id: window.crypto.randomUUID(), plan_id: preview.plan_id };
       checkExitSupport(payload, preview);
       setEntryPreview(preview);
       if (!preview.valid) {
@@ -348,10 +394,12 @@ export function ActionWorkspace({
   );
 
   const handlePreviewProtection = async () => {
+    const seq = ++version.current;
     setProtError(null);
     setFeedback(null);
     try {
-      const res = await engineApi.previewProtection(protectionPayload);
+      const res = await engineApi.previewProtection(protectionPayload, ctx);
+      if (seq !== version.current) return;
       checkExitSupport(protectionPayload, res);
       setProtPreview(res);
 
@@ -380,6 +428,7 @@ export function ActionWorkspace({
       }
       emitLines(lines);
     } catch (err) {
+      if (seq !== version.current) return;
       setProtPreview(null);
       setProtError(err instanceof Error ? err.message : 'Error calculando protección');
       emitLines([]);
@@ -391,12 +440,12 @@ export function ActionWorkspace({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await engineApi.placeProtection(protectionPayload);
+      const res = await engineApi.placeProtection({ ...protectionPayload, plan_id: protPreview.plan_id }, ctx);
       setFeedback({
         type: 'ok',
         text: res.dry_run
           ? `Protección simulada en ${symbol}.`
-          : `Protección activada en ${symbol}.`,
+          : `Protección registrada en ${symbol}. Comprueba la confirmación.`,
       });
       await refreshSnapshot();
     } catch (err) {
@@ -410,6 +459,7 @@ export function ActionWorkspace({
   };
 
   const handlePreviewHedge = async () => {
+    const seq = ++version.current;
     setHedgeError(null);
     setFeedback(null);
     try {
@@ -419,7 +469,8 @@ export function ActionWorkspace({
         pct: hedgePct,
         precio_inicio: parseFloat(hedgeStartPrice) || livePrice || 0,
         perdida_max_usd: parseFloat(hedgeMaxLoss) || 0,
-      });
+      }, ctx);
+      if (seq !== version.current) return;
       setHedgePreview(res);
 
       const lines: ChartPriceLineSpec[] = res.orders.map((o) => ({
@@ -439,6 +490,7 @@ export function ActionWorkspace({
       }
       emitLines(lines);
     } catch (err) {
+      if (seq !== version.current) return;
       setHedgePreview(null);
       setHedgeError(err instanceof Error ? err.message : 'Error calculando desmonte');
       emitLines([]);
@@ -451,12 +503,13 @@ export function ActionWorkspace({
     setFeedback(null);
     try {
       const res = await engineApi.startHedge({
+        plan_id: hedgePreview.plan_id,
         symbol,
         lado: hedgeLado,
         pct: hedgePct,
         precio_inicio: parseFloat(hedgeStartPrice) || livePrice || 0,
         perdida_max_usd: parseFloat(hedgeMaxLoss) || 0,
-      });
+      }, ctx);
       setFeedback({
         type: 'ok',
         text: res.dry_run
@@ -484,7 +537,7 @@ export function ActionWorkspace({
     }
     setSubmitting(true);
     try {
-      const res = await engineApi.startTp(symbol, pctNum);
+      const res = await engineApi.startTp(symbol, pctNum, ctx);
       setFeedback({
         type: 'ok',
         text: res.dry_run
@@ -598,7 +651,7 @@ export function ActionWorkspace({
               <div className="grid grid-cols-2 gap-1.5 bg-paper-3 p-1 rounded-pill border border-rule">
                 <button
                   type="button"
-                  onClick={() => setEntryDir('LONG')}
+                  onClick={() => changeSide('LONG')}
                   className={`py-1.5 rounded-chip font-medium border transition-colors cursor-pointer ${
                     entryDir === 'LONG'
                       ? 'bg-ok-soft border-ok text-ok'
@@ -609,7 +662,7 @@ export function ActionWorkspace({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEntryDir('SHORT')}
+                  onClick={() => changeSide('SHORT')}
                   className={`py-1.5 rounded-chip font-medium border transition-colors cursor-pointer ${
                     entryDir === 'SHORT'
                       ? 'bg-bad-soft border-bad text-bad'
@@ -859,9 +912,10 @@ export function ActionWorkspace({
                   Previsualizar plan y niveles
                 </button>
 
+                {occupied && <p className="text-accent">Hay una posición, entrada o protección en este par. Revisa su estado antes de abrir otra.</p>}
                 <button
                   type="button"
-                  disabled={!engineOnline || submitting}
+                  disabled={blocked || submitting}
                   onClick={handleExecuteEntry}
                   className="btn-primary w-full"
                 >
@@ -869,7 +923,7 @@ export function ActionWorkspace({
                   <span>
                     {snapshot?.dry_run
                       ? `Simular ${entryDir}`
-                      : `Colocar ${entryDir} ${orderType} en Binance`}
+                      : `Revisar ${entryDir} ${orderType}`}
                   </span>
                 </button>
               </div>
@@ -1044,7 +1098,7 @@ export function ActionWorkspace({
                   )}
                   <button
                     type="button"
-                    disabled={!protectionCurrent || !protPreview.valid || submitting}
+                    disabled={!engineOnline || !snapshot?.fresh || !protectionCurrent || !protPreview.valid || submitting}
                     onClick={handlePlaceProtection}
                     className="btn-primary w-full mt-2"
                   >
@@ -1206,7 +1260,7 @@ export function ActionWorkspace({
                   )}
                   <button
                     type="button"
-                    disabled={!hedgePreview.valid || submitting}
+                    disabled={!engineOnline || !snapshot?.fresh || !hedgePreview.valid || submitting}
                     onClick={handleStartHedge}
                     className="btn-primary w-full mt-2"
                   >
@@ -1297,7 +1351,7 @@ export function ActionWorkspace({
 
       {/* CONFIRMAR ORDEN REAL */}
       <ConfirmModal
-        isOpen={pendingOrderConfirm !== null}
+        isOpen={pendingOrderConfirm !== null && !blocked}
         onClose={() => setPendingOrderConfirm(null)}
         onConfirm={() => {
           if (pendingOrderConfirm) {
@@ -1306,15 +1360,15 @@ export function ActionWorkspace({
         }}
         loading={submitting}
         variant="live-order"
-        title={`Confirmar orden ${entryDir} real`}
-        description="Esta orden se enviará directamente a tu cuenta de Binance Futures. Verifica los valores antes de confirmar."
+        title={`Confirmar ${pendingOrderConfirm?.preview.direction ?? ''} real`}
+        description={`Cuenta ${snapshot?.safety.account}. La cobertura puede superar la posición antes de completar las recompras. No garantiza una pérdida máxima. Si cambia el precio de ejecución, verifica la protección residual.`}
         details={
           pendingOrderConfirm
             ? [
                 {
                   label: 'Par y orden',
-                  value: `${pendingOrderConfirm.preview.symbol} ${entryDir} ${orderType} ${pendingOrderConfirm.preview.leverage}x`,
-                  tone: entryDir === 'LONG' ? 'emerald' : 'rose',
+                  value: `${pendingOrderConfirm.preview.symbol} ${pendingOrderConfirm.preview.direction} ${pendingOrderConfirm.preview.order_type} ${pendingOrderConfirm.preview.leverage}x`,
+                  tone: pendingOrderConfirm.preview.direction === 'LONG' ? 'emerald' : 'rose',
                 },
                 {
                   label: 'Entrada',
@@ -1332,8 +1386,8 @@ export function ActionWorkspace({
                 },
                 {
                   label: 'Auto-proteger',
-                  value: autoProtect ? 'Activo' : 'Desactivado',
-                  tone: autoProtect ? 'emerald' : 'default',
+                  value: pendingOrderConfirm.preview.auto_protect ? 'Activo' : 'Desactivado',
+                  tone: pendingOrderConfirm.preview.auto_protect ? 'emerald' : 'amber',
                 },
                 ...(pendingOrderConfirm.preview.trailing ? [{
                   label: 'Trailing asistido',
@@ -1355,7 +1409,7 @@ export function ActionWorkspace({
               ]
             : []
         }
-        confirmLabel={`Enviar ${entryDir} a Binance`}
+        confirmLabel={`Enviar ${pendingOrderConfirm?.preview.direction ?? ''} a Binance`}
         cancelLabel="Revisar"
       />
 

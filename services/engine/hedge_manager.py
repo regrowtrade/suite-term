@@ -7,6 +7,8 @@ TP promedio dinámico, recuperación ante reinicios y apagado seguro.
 
 import asyncio
 import math
+import risk_manager as risk
+from position_closer import native_stop
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 from config import DRY_RUN, logger
@@ -28,8 +30,9 @@ from binance_service import (
     async_create_limit_order,
     async_create_sl_market_order,
     async_cancel_order,
-    async_cancel_sl_order,
-    async_close_all_positions,
+    async_cancel_tracked_order,
+    cancel_checked_algo,
+    position_order_locks,
 )
 from database import (
     save_hedge,
@@ -44,6 +47,18 @@ from event_bus import event_bus
 
 MONITORING_TASKS: dict[str, dict] = {}
 SHUTTING_DOWN = False
+
+
+async def monitor_ticks(symbol):
+    while not SHUTTING_DOWN:
+        async with position_order_locks[symbol]:
+            hedge = get_hedge(symbol)
+            if not hedge or hedge["status"] != "ACTIVE":
+                MONITORING_TASKS.pop(symbol, None)
+                return
+            if not risk.held(symbol):
+                yield
+        await asyncio.sleep(1)
 
 
 async def monitorear_async(
@@ -68,12 +83,7 @@ async def monitorear_async(
 
     logger.info(f"[Hedge] Iniciando monitoreo de desmonte para {symbol} (SL: {sl_str})")
 
-    first_pass = True
-    while not SHUTTING_DOWN:
-        if first_pass:
-            first_pass = False
-        else:
-            await asyncio.sleep(1)
+    async for _ in monitor_ticks(symbol):
         if SHUTTING_DOWN:
             break
 
@@ -130,25 +140,27 @@ async def monitorear_async(
                 sl_st = await async_get_sl_order(symbol, sl_order_id)
                 sl_status = sl_st.get("algoStatus")
                 actual_order_id = sl_st.get("actualOrderId")
-                actual_order = await async_get_order(symbol, actual_order_id) if actual_order_id else {}
-                if actual_order.get("status") == "FILLED":
+                actual_order = await async_get_order(symbol, actual_order_id) if str(actual_order_id or "0") != "0" else {}
+                if (actual_order.get("status") == "FILLED" and actual_order.get("symbol") == symbol
+                        and actual_order.get("side") == sl_side and actual_order.get("positionSide") == sl_pos_side
+                        and Decimal(actual_order["executedQty"]) > 0):
                     logger.warning(f"[Hedge] Stop Loss nativo ejecutado en Binance para {symbol}")
-                    for oid in order_ids:
-                        await async_cancel_order(symbol, oid)
-                    if tp_order_id:
-                        await async_cancel_order(symbol, tp_order_id)
-                    await async_close_all_positions(symbol)
+                    for oid in order_ids + ([tp_order_id] if tp_order_id else []):
+                        await async_cancel_tracked_order(symbol, oid)
+                    await native_stop(symbol)
                     mark_hedge_status(symbol, "STOPPED")
                     await event_bus.emit(
                         "HEDGE",
                         "error",
                         f"Stop Loss ejecutado en {symbol}",
-                        f"Gatillo {sl_str} activado en Binance. Cobertura cerrada y riesgo contenido.",
+                        f"Gatillo {sl_str} activado en Binance. Sin posición tras la verificación.",
                         symbol=symbol,
                         payload={"event": "HEDGE_STOPPED", "sl_price": sl_price},
                     )
                     MONITORING_TASKS.pop(symbol, None)
                     return
+                elif actual_order or sl_status not in ("NEW", "CANCELED", "REJECTED", "EXPIRED"):
+                    raise RuntimeError("Ejecución del stop sin confirmar.")
                 elif sl_status in ["CANCELED", "REJECTED", "EXPIRED"]:
                     logger.warning(f"[Hedge] SL nativo {sl_order_id} cancelado externamente en {symbol}. Se rearmará.")
                     sl_order_id = None
@@ -157,6 +169,7 @@ async def monitorear_async(
                         MONITORING_TASKS[symbol]["sl_order_id"] = None
             except Exception as e:
                 logger.error(f"[Hedge] Error verificando SL {sl_order_id}: {e}")
+                continue
 
         # Verificar Take Profit
         if tp_order_id:
@@ -166,9 +179,17 @@ async def monitorear_async(
                     fp = float(tp_st.get("avgPrice") or tp_st.get("price", 0))
                     fq = float(tp_st.get("executedQty", 0))
                     for oid in order_ids:
-                        await async_cancel_order(symbol, oid)
+                        await async_cancel_tracked_order(symbol, oid)
+                    long, short = await async_get_positions(symbol)
+                    if (long or short) and (not long or not short or Decimal(long["exact_qty"]) != Decimal(short["exact_qty"])):
+                        if not risk.paused("tp_review:" + symbol):
+                            risk.pause("tp_review:" + symbol, True)
+                            await event_bus.emit("HEDGE", "warning", f"Exposición residual en {symbol}",
+                                                 "TP ejecutado. Verifica la cantidad restante y el stop.", symbol=symbol)
+                        continue
                     if sl_order_id:
-                        await async_cancel_sl_order(symbol, sl_order_id)
+                        await cancel_checked_algo(symbol, sl_order_id)
+                    risk.pause("tp_review:" + symbol, False)
                     mark_hedge_status(symbol, "COMPLETED")
                     await event_bus.emit(
                         "HEDGE",
@@ -182,6 +203,7 @@ async def monitorear_async(
                     return
             except Exception as e:
                 logger.error(f"[Hedge] Error consultando TP {tp_order_id}: {e}")
+                continue
 
         # Armar SL Nativo en Binance apenas haya 1 ejecución
         if len(filled) > 0 and sl_price and sl_order_id is None:
@@ -189,7 +211,7 @@ async def monitorear_async(
                 sl_res = await async_create_sl_market_order(symbol, sl_side, sl_pos_side, sl_price)
                 sl_order_id = sl_res["algoId"]
                 sl_error_count = 0
-                update_hedge_orders(symbol, sl_order_id=sl_order_id)
+                update_hedge_orders(symbol, sl_order_id=sl_order_id, intent_key=risk.hedge_key(symbol, "sl"))
                 if symbol in MONITORING_TASKS:
                     MONITORING_TASKS[symbol]["sl_order_id"] = sl_order_id
                 await event_bus.emit(
@@ -208,7 +230,7 @@ async def monitorear_async(
                         "HEDGE",
                         "error",
                         f"Error armando SL nativo en {symbol}",
-                        f"{e} — Se reintentará automáticamente.",
+                        "Verifica el stop en Binance. El motor consultará la intención pendiente sin reenviarla.",
                         symbol=symbol,
                     )
 
@@ -230,7 +252,7 @@ async def monitorear_async(
             try:
                 res = await async_create_limit_order(symbol, tp_side, total_q, tp_price, tp_pos_side)
                 tp_order_id = res["orderId"]
-                update_hedge_orders(symbol, tp_order_id=tp_order_id)
+                update_hedge_orders(symbol, tp_order_id=tp_order_id, intent_key=risk.hedge_key(symbol, "limit"))
                 if symbol in MONITORING_TASKS:
                     MONITORING_TASKS[symbol]["tp_order_id"] = tp_order_id
                     MONITORING_TASKS[symbol]["tp_price"] = tp_price
@@ -365,11 +387,19 @@ async def start_hedge_dismantle(
     pct: float,
     precio_inicio: float,
     perdida_max_usd: float,
+    *, approved=None,
 ) -> dict:
     if SHUTTING_DOWN:
         raise RuntimeError("El motor se está apagando; no se aceptan nuevas coberturas.")
 
     plan = await preview_hedge_dismantle(symbol, lado, pct, precio_inicio, perdida_max_usd)
+    if approved:
+        for k in ("orders", "sl_price", "direction", "lado", "new_dist"):
+            if plan[k] != approved[k]:
+                raise ValueError("Cambió el plan de desmonte. Vuelve a revisar.")
+        for key in ("pos_long", "pos_short"):
+            if plan[key]["exact_qty"] != approved[key]["exact_qty"]:
+                raise ValueError("Cambió la cantidad de la posición.")
     if not plan["valid"]:
         raise ValueError(" | ".join(plan["errors"]))
 
@@ -413,7 +443,7 @@ async def start_hedge_dismantle(
         for o in orders:
             res = await async_create_limit_order(symbol, close_side, o["cantidad"], o["precio"], close_pos_side)
             order_ids.append(res["orderId"])
-            update_grid_orders(symbol, order_ids)
+            update_grid_orders(symbol, order_ids, intent_key=risk.hedge_key(symbol, "limit"))
 
             if sl_order_id is None:
                 for oid in order_ids:
@@ -423,7 +453,7 @@ async def start_hedge_dismantle(
                         sl_pos_side = "LONG" if direction == "down" else "SHORT"
                         sl_res = await async_create_sl_market_order(symbol, sl_side, sl_pos_side, sl_price)
                         sl_order_id = sl_res["algoId"]
-                        update_hedge_orders(symbol, sl_order_id=sl_order_id)
+                        update_hedge_orders(symbol, sl_order_id=sl_order_id, intent_key=risk.hedge_key(symbol, "sl"))
                         break
 
         task = asyncio.create_task(monitorear_async(
@@ -480,6 +510,11 @@ async def abort_hedge(symbol: str) -> dict:
     if is_dry_run_mode(DRY_RUN):
         return {"dry_run": True, "symbol": symbol, "message": f"[DRY RUN] Se abortaría cobertura en {symbol}."}
 
+    hedge = get_hedge(symbol)
+    if risk.held(symbol):
+        raise ValueError("Verifica el cierre antes de abortar el desmonte.")
+    if hedge and hedge.get("sl_order_id") and any(await async_get_positions(symbol)):
+        raise ValueError("El desmonte tiene un stop activo. Revisa la exposición antes de retirarlo.")
     task_info = MONITORING_TASKS.pop(symbol, None)
     if task_info:
         task_info["task"].cancel()
@@ -514,7 +549,7 @@ async def abort_hedge(symbol: str) -> dict:
 
     for oid in sl_ids:
         try:
-            await async_cancel_sl_order(symbol, oid)
+            await cancel_checked_algo(symbol, oid)
             canceladas += 1
         except Exception as e:
             logger.warning("No se pudo cancelar SL %s: %s", oid, e)

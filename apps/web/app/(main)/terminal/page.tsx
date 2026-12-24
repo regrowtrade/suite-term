@@ -14,6 +14,8 @@ import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePosi
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { SafetyCenter } from '@/components/terminal/SafetyCenter';
+import type { SafetyTarget } from '@/app/lib/engineClient';
 
 const QUICK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT'];
 
@@ -48,13 +50,14 @@ function TerminalContent() {
   const [entryToReview, setEntryToReview] = useState<NonNullable<typeof snapshot>['pending_entries'][number] | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [target, setTarget] = useState<SafetyTarget | null>(null);
 
   async function confirmEntryReview() {
     if (!entryToReview) return;
     setReviewBusy(true);
     setReviewError(null);
     try {
-      await engineApi.resolveEntry(entryToReview.client_id);
+      await engineApi.resolveEntry(entryToReview.client_id, snapshot?.safety.context);
       setEntryToReview(null);
       await refreshSnapshot();
     } catch (error) {
@@ -91,8 +94,15 @@ function TerminalContent() {
   const [symbol, setSymbol] = useState(normalizedParam || 'BTCUSDT');
   const [symbolInput, setSymbolInput] = useState(normalizedParam || 'BTCUSDT');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('entry');
-  const [ticker, setTicker] = useState<{ symbol: string; price: number } | null>(null);
-  const tickerPrice = ticker?.symbol === symbol ? ticker.price : null;
+  const [ticker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
+  const [clock, setClock] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const age = ticker?.symbol === symbol && clock && ticker.time <= clock + 1500
+    ? Math.max(0, Math.floor((clock - ticker.time) / 1000)) : null;
+  const tickerPrice = ticker && age !== null && age < 10 ? ticker.price : null;
   const [refreshingTicker, setRefreshingTicker] = useState(false);
   const [pickedChartPrice, setPickedChartPrice] = useState<number | null>(null);
   const [preview, setPreview] = useState<{ symbol: string; lines: ChartPriceLineSpec[] } | null>(null);
@@ -124,7 +134,7 @@ function TerminalContent() {
       try {
         const res = await engineApi.getTicker(targetSym);
         if (Number.isFinite(res.price) && res.price > 0) {
-          setTicker({ symbol: targetSym, price: res.price });
+          if (res.symbol === targetSym) setTicker(res);
         }
       } catch {
         // Silent fallback if engine offline or symbol invalid
@@ -138,32 +148,30 @@ function TerminalContent() {
   useEffect(() => {
     if (showChart || !engineOnline) return;
     let cancelled = false;
-    engineApi
+    const update = () => engineApi
       .getTicker(symbol)
       .then((res) => {
-        if (!cancelled && Number.isFinite(res.price) && res.price > 0) {
-          setTicker({ symbol, price: res.price });
+        if (!cancelled && res.symbol === symbol && Number.isFinite(res.price) && res.price > 0) {
+          setTicker(old => old?.symbol === symbol && old.time > res.time ? old : res);
         }
       })
       .catch(() => {
         // Ignore
       });
+    void update();
+    const timer = setInterval(update, 4000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [symbol, showChart, engineOnline]);
 
-  // Priorizar markPrice en vivo de la posición abierta si existe y el gráfico está cerrado
-  const livePrice = showChart
-    ? tickerPrice
-    : currentPosition?.markPrice && currentPosition.markPrice > 0
-      ? currentPosition.markPrice
-      : tickerPrice;
+  const livePrice = engineOnline ? tickerPrice : null;
 
   const openPositionsMap = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of snapshot?.positions || []) {
-      map.set(p.symbol, p.unrealizedProfit);
+      if (p.long || p.short) map.set(p.symbol, p.unrealizedProfit);
     }
     return map;
   }, [snapshot]);
@@ -195,7 +203,8 @@ function TerminalContent() {
       const exits = currentPosition.protection.exit_strategy;
       lines.push({
         price: currentPosition.protection.trigger_price,
-        title: exits?.reason ? 'Última cobertura registrada' : 'Cobertura activa',
+        title: currentPosition.protection.confirmed && engineOnline && snapshot?.fresh ? 'Cobertura confirmada' : 'Cobertura sin verificar',
+        dashed: !currentPosition.protection.confirmed || !engineOnline || !snapshot?.fresh,
         role: 'accent',
         lineWidth: 2,
       });
@@ -217,7 +226,8 @@ function TerminalContent() {
     if (currentPosition?.hedge?.sl_price) {
       lines.push({
         price: currentPosition.hedge.sl_price,
-        title: 'SL desmonte',
+        title: currentPosition.hedge.sl_confirmed && engineOnline && snapshot?.fresh ? 'SL desmonte' : 'SL sin verificar',
+        dashed: !currentPosition.hedge.sl_confirmed || !engineOnline || !snapshot?.fresh,
         role: 'bad',
         lineWidth: 2,
       });
@@ -238,7 +248,7 @@ function TerminalContent() {
       });
     }
     return preview?.symbol === symbol ? [...lines, ...preview.lines] : lines;
-  }, [currentPosition, preview, symbol]);
+  }, [currentPosition, preview, symbol, engineOnline, snapshot?.fresh]);
 
   const applySymbol = (raw: string) => {
     const clean = raw.trim().toUpperCase();
@@ -260,10 +270,7 @@ function TerminalContent() {
   };
 
   const acc = snapshot?.account;
-  const wallet = acc?.walletBalance ?? 0;
-  const available = acc?.availableBalance ?? 0;
-  const usedPct =
-    wallet > 0 ? Math.min(100, Math.max(0, ((wallet - available) / wallet) * 100)) : 0;
+  const usedPct = acc && acc.marginBalance > 0 ? acc.initialMargin / acc.marginBalance * 100 : null;
   const uPnl = acc?.unrealizedProfit ?? 0;
 
   const formattedLive =
@@ -275,6 +282,13 @@ function TerminalContent() {
 
   return (
     <div className="space-y-4">
+      <SafetyCenter target={target} onTarget={setTarget} clock={clock} />
+      {snapshot?.working_entries?.map(entry => (
+        <div key={entry.client_id} className="console-panel p-3 text-xs">
+          {entry.symbol} · {entry.status === 'NEW' ? 'Entrada aceptada' : 'Ejecución parcial'} · Ejecutado {entry.executed} de {entry.quantity}.
+          {' '}Para cancelar el saldo pendiente, abre Emergencia.
+        </div>
+      ))}
       {snapshot?.pending_entries.map((entry) => (
         <div key={entry.client_id} className="console-panel border-accent p-3 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -305,9 +319,9 @@ function TerminalContent() {
         <div className="px-4 py-3.5">
           <p className="text-xs font-medium text-muted">Balance Futures</p>
           <p className="reading-lg text-xl sm:text-2xl text-ink mt-1">
-            {engineOnline && acc
+            {acc
               ? `$${acc.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-              : '0.00'}
+              : '—'}
           </p>
           <p className="text-xs text-muted mt-1">USDT en billetera</p>
         </div>
@@ -316,21 +330,21 @@ function TerminalContent() {
           <div>
             <p className="text-xs font-medium text-muted">Margen disponible</p>
             <p className="reading-lg text-xl sm:text-2xl text-ink mt-1">
-              {engineOnline && acc
+              {acc
                 ? `$${acc.availableBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                : '0.00'}
+                : '—'}
             </p>
           </div>
           <div className="flex items-center gap-2 mt-2">
             <div className="flex-1 h-1 bg-paper-3 overflow-hidden">
               <div
                 className={`h-full ${
-                  usedPct > 70 ? 'bg-bad' : usedPct > 40 ? 'bg-accent' : 'bg-cool'
+                  (usedPct ?? 0) > 70 ? 'bg-bad' : (usedPct ?? 0) > 40 ? 'bg-accent' : 'bg-cool'
                 }`}
-                style={{ width: `${usedPct}%` }}
+                style={{ width: `${Math.min(100, usedPct ?? 0)}%` }}
               />
             </div>
-            <span className="measured text-xs text-muted">{usedPct.toFixed(0)}% uso</span>
+            <span className="measured text-xs text-muted">{usedPct?.toFixed(0) ?? '—'}% uso</span>
           </div>
         </div>
 
@@ -349,7 +363,7 @@ function TerminalContent() {
               uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : 'text-ink-2'
             }`}
           >
-            {engineOnline && acc ? `${uPnl >= 0 ? '+' : ''}$${uPnl.toFixed(2)}` : '$0.00'}
+            {acc ? `${uPnl >= 0 ? '+' : ''}$${uPnl.toFixed(2)}` : '—'}
           </p>
           <p className="text-xs text-muted mt-1">Flotante en posiciones abiertas</p>
         </div>
@@ -359,7 +373,7 @@ function TerminalContent() {
           <p className="reading-lg text-xl sm:text-2xl text-cool mt-1">
             {snapshot
               ? `${snapshot.active_counts.protections} / ${snapshot.active_counts.hedges} / ${snapshot.active_counts.tp_monitors}`
-              : '0 / 0 / 0'}
+                : '—'}
           </p>
           <p className="text-xs text-muted mt-1">Protecciones / desmontes / Auto-TP</p>
         </div>
@@ -367,6 +381,11 @@ function TerminalContent() {
 
       {/* TICKER STRIP + ON-DEMAND CHART TOGGLE */}
       <div className="console-panel px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <span className={`text-xs ${livePrice ? 'text-muted' : 'text-accent'}`}>
+          Último: {ticker?.symbol === symbol ? ticker.price : '—'} ({age === null ? 'sin datos' : `${age} s`})
+          {!livePrice && ' / Entrada bloqueada'}
+          {currentPosition?.markPrice != null && ` / Mark: ${currentPosition.markPrice} (${engineOnline && snapshot?.fresh && snapshot.as_of && clock ? `${Math.max(0, Math.floor((clock - snapshot.as_of) / 1000))} s` : 'sin verificar'})`}
+        </span>
         <div className="flex flex-wrap items-center gap-2">
           <form
             onSubmit={(e) => {
@@ -452,9 +471,10 @@ function TerminalContent() {
         <div className="xl:col-span-8 space-y-4 min-w-0">
           {showChart ? (
             <PriceLadderChart
+              key={symbol}
               symbol={symbol}
               priceLines={chartLines}
-              onLastPrice={(price) => setTicker(price === null ? null : { symbol, price })}
+              onLastPrice={(sym, price, time) => { if (sym === symbol) setTicker({ symbol: sym, price, time }); }}
               onSelectPrice={setPickedChartPrice}
             />
           ) : (
@@ -519,6 +539,8 @@ function TerminalContent() {
           )}
 
           <LivePositionsPanel
+            key={snapshot?.safety.context}
+            onCloseTarget={setTarget}
             selectedSymbol={symbol}
             onSelectSymbol={(s) => applySymbol(s)}
             onAction={handlePositionAction}
@@ -527,7 +549,7 @@ function TerminalContent() {
 
         <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
           <ActionWorkspace
-            key={symbol}
+            key={`${symbol}:${snapshot?.safety.context}`}
             symbol={symbol}
             livePrice={livePrice}
             pickedChartPrice={pickedChartPrice}

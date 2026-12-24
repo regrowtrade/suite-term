@@ -4,9 +4,11 @@ Sin dependencia de Telegram: emite eventos estructurados al EventBus (WebSocket 
 """
 
 import asyncio
+from contextlib import nullcontext
 import time
 from decimal import Decimal
 from uuid import uuid4
+import risk_manager as risk
 
 from config import DRY_RUN, logger
 from strategy import round_price, build_protection_plan, calculate_clean_tp
@@ -25,8 +27,8 @@ from binance_service import (
     async_create_stop_market_qty_order,
     async_cancel_tracked_order,
     async_cancel_algo_order,
-    async_cancel_all_open_orders,
-    async_cancel_all_algo_open_orders,
+    async_open_algos,
+    order_quantity,
     FINAL_ORDER_STATUSES,
     position_order_locks,
 )
@@ -50,7 +52,6 @@ from database import (
 from auto_tp import read_tp_fill, _sync_tp, _cancel_tp_order, CleanTpRejected, TP_TASKS
 from exit_monitor import initial_state, reconcile, sync_exit
 from event_bus import event_bus
-from binance.exceptions import BinanceAPIException
 
 PROTECTION_TASKS: dict[str, asyncio.Task] = {}
 _FAILED_UNTIL: dict[str, float] = {}
@@ -103,11 +104,6 @@ def is_vigilante_enabled() -> bool:
 def set_vigilante_enabled(enabled: bool) -> bool:
     set_setting("vigilante_enabled", "1" if enabled else "0")
     return is_vigilante_enabled()
-
-
-async def _cancel_all_orders(symbol: str):
-    await async_cancel_all_open_orders(symbol)
-    await async_cancel_all_algo_open_orders(symbol)
 
 
 def build_plan(direction: str, entry_price: float, entry_qty: float,
@@ -180,7 +176,7 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
     num_recompras = defaults["num_recompras"] if num_recompras is None else max(0, min(2, int(num_recompras)))
     working_type = _map_working_type(working_type) if working_type else defaults["working_type"]
 
-    filters = binance_cache.get_filters(symbol)
+    filters = await asyncio.to_thread(binance_cache.get_filters, symbol)
     if not filters:
         raise ValueError(f"Símbolo {symbol} no disponible en Binance Futures.")
 
@@ -191,6 +187,8 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
         raise ValueError(f"No hay una posición abierta en {symbol}.")
 
     direction = "LONG" if pos_long else "SHORT"
+    if (pos_long or pos_short).get("position_side", direction) != direction:
+        raise ValueError("La cobertura contraria requiere Hedge Mode. Puedes reducir la posición en Emergencia.")
     entry_price = pos_long["precio_entrada"] if pos_long else pos_short["precio_entrada"]
     entry_qty = pos_long["cantidad"] if pos_long else pos_short["cantidad"]
 
@@ -222,6 +220,8 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
     return {
         "symbol": symbol,
         "direction": direction,
+        "entry_price": entry_price,
+        "entry_qty": entry_qty,
         "balance": round(balance, 2),
         "risk_pct": risk_pct,
         "risk_usd": round(risk_usd, 2),
@@ -249,7 +249,7 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
                            entry_qty: float, risk_pct: float, dist_pct: float,
                            num_recompras: int, working_type: str = "MARK_PRICE",
                            entry_order_ids: list | None = None, *, use_live_position: bool = False,
-                           entry_request_id: str | None = None, trailing=False, unload=False):
+                           entry_request_id: str | None = None, trailing=False, unload=False, authorized=None, locked=False):
     symbol = normalize_symbol(symbol)
     entry_order_ids = entry_order_ids or []
     working_type = _map_working_type(working_type)
@@ -259,7 +259,9 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
                                            trailing=trailing, unload=unload)
         return {**preview, "dry_run": True}
 
-    async with position_order_locks[symbol]:
+    async with nullcontext() if locked else position_order_locks[symbol]:
+        if risk.held(symbol):
+            raise ValueError("Verifica el cierre pendiente antes de iniciar otra protección.")
         if any(op["symbol"] == symbol and op["client_id"] != entry_request_id for op in get_pending_entries()):
             raise ValueError(f"Hay una entrada pendiente de reconciliación para {symbol}.")
         existing = get_protection(symbol)
@@ -271,17 +273,40 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
             if not pos:
                 raise ValueError(f"Ya no hay una posición {direction} sin cobertura en {symbol}.")
             entry_price, entry_qty = pos["precio_entrada"], pos["cantidad"]
+            if pos.get("position_side", direction) != direction:
+                raise ValueError("Posición incompatible con la cobertura contraria.")
+            if authorized and not entry_request_id and (
+                    entry_price != authorized["entry_price"] or entry_qty != authorized["entry_qty"]):
+                raise ValueError("Cambió la posición. Revisa de nuevo la protección.")
+        if not entry_request_id:
+            if await async_open_algos(symbol):
+                raise ValueError("Hay órdenes condicionales abiertas. Revisa su compatibilidad en Binance.")
+            if num_recompras and risk.paused("entries"):
+                raise ValueError("Entradas pausadas. Solicita una protección sin recompras.")
+            previous = get_setting(f"protection_batch:{risk.account()}:{symbol}")
+            if previous and any(o.get("clientOrderId", "").startswith(previous + "-")
+                                for o in await async_get_all_open_orders(symbol)):
+                raise ValueError("Hay recompras de un intento anterior. Verifícalas antes de continuar.")
+            # Impedir nuevos intentos automáticos si el proceso se interrumpe durante el envío.
+            risk.pause("manual:" + symbol, True)
         result = await _place_protection_orders(
             symbol, direction, entry_price, entry_qty, risk_pct, dist_pct,
             num_recompras, working_type, entry_order_ids, tp_filled, entry_request_id=entry_request_id,
-            trailing=trailing, unload=unload,
+            trailing=trailing, unload=unload, authorized=authorized,
         )
         _start_protection_monitor(symbol)
+        if authorized:
+            saved = get_protection(symbol)
+            if not saved or not risk.coverage(saved, await async_open_algos(symbol)):
+                raise RuntimeError("Cobertura sin verificar.")
+            if saved["total_qty"] != authorized["total_qty"] or saved["entry_price"] != authorized["entry_price"]:
+                raise RuntimeError("Ejecución distinta: verifica la cobertura residual y las recompras.")
+        risk.pause("manual:" + symbol, False)
 
     await event_bus.emit(
         "PROTECTION",
         "success",
-        f"Protección activa en {symbol}",
+        f"Protección registrada en {symbol}",
         f"{direction} | Riesgo {result['risk_usd']:.2f} USDT ({risk_pct}%) | Gatillo {result['trigger']:.6g}",
         symbol=symbol,
         payload={
@@ -304,13 +329,13 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
 
 async def _place_protection_orders(symbol, direction, entry_price, entry_qty, risk_pct,
                                    dist_pct, num_recompras, working_type,
-                                   entry_order_ids, tp_filled_at_start, rearm=False, *, entry_request_id=None,
-                                   trailing=False, unload=False):
-    filters = binance_cache.get_filters(symbol)
+                                   entry_order_ids, tp_filled_at_start, *, entry_request_id=None,
+                                    trailing=False, unload=False, authorized=None):
+    filters = await asyncio.to_thread(binance_cache.get_filters, symbol)
     if not filters:
         raise ValueError(f"Filtros no encontrados para {symbol}")
 
-    balance = await async_get_wallet_balance()
+    balance = authorized["balance"] if authorized else await async_get_wallet_balance()
     if balance <= 0:
         raise ValueError("No se pudo confirmar un saldo disponible para calcular el riesgo.")
     risk_usd = balance * risk_pct / 100
@@ -320,6 +345,21 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
         raise ValueError("La posición restante es demasiado pequeña para protegerla.")
     trigger = avg - risk_usd / total_qty if direction == "LONG" else avg + risk_usd / total_qty
     trigger = float(round_price(trigger, filters["tickSize"]))
+    if authorized:
+        trigger = authorized["trigger_price"]
+        risk_usd = authorized["risk_usd_effective"]
+        if (entry_qty != authorized["entry_qty"] or entry_price != authorized["entry_price"]
+                or (entry_request_id and num_recompras and risk.paused("entries"))):
+            # Al recuperar tras una pausa tampoco se autoriza enviar nuevas recompras.
+            if entry_qty > authorized["entry_qty"]:
+                raise ValueError("La posición supera la cantidad autorizada. Revisa Binance.")
+            levels = [(entry_price, entry_qty)]
+            total_qty, avg, num_recompras = entry_qty, entry_price, 0
+            risk_usd = abs(entry_price - trigger) * entry_qty
+            trailing = unload = False
+        else:
+            levels = [(x["price"], x["qty"]) for x in authorized["levels"]]
+            total_qty, avg = authorized["total_qty"], authorized["avg_price"]
 
     prices = [p for p, _ in levels]
     if trigger <= 0:
@@ -328,65 +368,55 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
         raise ValueError(f"El gatillo calculado ({trigger:g}) se activaría antes de completar las recompras.")
 
     min_notional = filters.get("minNotional", Decimal("5.0"))
+    if "market" in filters:
+        order_quantity(filters, total_qty, market=True)
+        for price, qty in levels[1:]:
+            order_quantity(filters, qty)
+        if any(not filters["minPrice"] <= Decimal(str(price)) <= filters["maxPrice"] for price in prices + [trigger]):
+            raise ValueError("Precio fuera de los límites del contrato.")
+        if Decimal(str(total_qty)) * Decimal(str(trigger)) < min_notional:
+            raise ValueError("La cobertura queda por debajo del mínimo nocional.")
+    if not entry_request_id and num_recompras:
+        await risk.check_grid(symbol, levels, trigger)
     for p, q in levels:
         if Decimal(str(q)) * Decimal(str(p)) < min_notional:
             raise ValueError(f"Nivel {q} @ {p} por debajo del mínimo nocional de Binance ({min_notional} USDT).")
 
-    if rearm:
-        position = _single_position(await async_get_positions(symbol), direction)
-        if not position or (position["cantidad"], position["precio_entrada"]) != (entry_qty, entry_price):
-            raise RuntimeError("La posición cambió durante el recálculo.")
-
+    batch = entry_request_id or uuid4().hex
+    if not entry_request_id:
+        set_setting(f"protection_batch:{risk.account()}:{symbol}", batch)
     recompra_ids = []
     recompra_side = "BUY" if direction == "LONG" else "SELL"
     placed_levels = [levels[0]]
     errors = []
     for index, (p, q) in enumerate(levels[1:], 1):
-        client_id = f"{entry_request_id}-r{index}" if entry_request_id else uuid4().hex if rearm else None
-        if rearm:
-            update_protection_orders(symbol, pending_order=f"rebuy:{client_id}")
+        client_id = f"{batch}-r{index}"
         try:
             res = await async_create_limit_order(symbol, recompra_side, q, p, direction, client_id=client_id)
-        except Exception as e:
-            if rearm and (not isinstance(e, BinanceAPIException) or e.status_code >= 500
-                          or e.code in (-1000, -1001, -1006, -1007)):
-                raise
-            res = await async_find_order(symbol, client_id=client_id) if client_id else None
-            if not res:
-                if rearm:
-                    update_protection_orders(symbol, pending_order=None)
-                errors.append(str(e))
-                logger.error(f"[Proteccion] Error colocando recompra {q}@{p} en {symbol}: {e}")
-                continue
+        except Exception:
+            res = await async_find_order(symbol, client_id=client_id)
+            if not res or res.get("status") not in ("NEW", "PARTIALLY_FILLED", "FILLED"):
+                errors.append(f"Recompra {index} sin confirmar.")
+                break
         recompra_ids.append(res["orderId"])
         placed_levels.append((p, q))
-        if rearm:
-            update_protection_orders(symbol, recompra_order_ids=recompra_ids, pending_order=None)
 
     if errors:
-        total_qty = sum(q for _, q in placed_levels)
-        avg = sum(p * q for p, q in placed_levels) / total_qty if total_qty > 0 else 0.0
-        trigger = avg - risk_usd / total_qty if direction == "LONG" else avg + risk_usd / total_qty
-        trigger = float(round_price(trigger, filters["tickSize"]))
-
+        for oid in recompra_ids:
+            await async_cancel_tracked_order(symbol, oid)
+        raise RuntimeError("Recompras incompletas. Verifica la exposición y las órdenes.")
     prot_side = "SELL" if direction == "LONG" else "BUY"
     prot_pos_side = "SHORT" if direction == "LONG" else "LONG"
-    client_id = f"{entry_request_id}-s" if entry_request_id else uuid4().hex if rearm else None
-    if rearm:
-        position = _single_position(await async_get_positions(symbol), direction)
-        if not position or position["cantidad"] < entry_qty:
-            raise RuntimeError("Se redujo la posición antes de colocar la nueva cobertura.")
-        update_protection_orders(symbol, pending_order=f"stop:{client_id}")
+    client_id = f"{batch}-s"
     try:
         res = await async_create_stop_market_qty_order(
             symbol, prot_side, prot_pos_side, trigger, total_qty, working_type, client_id=client_id,
         )
     except Exception:
-        res = await async_find_algo_order(symbol, client_id=client_id) if entry_request_id else None
+        res = await async_find_algo_order(symbol, client_id=client_id)
         if not res or res.get("algoStatus") not in ("NEW", "TRIGGERING", "TRIGGERED", "FINISHED"):
-            if not rearm:
-                for oid in recompra_ids:
-                    await async_cancel_tracked_order(symbol, oid)
+            for oid in recompra_ids:
+                await async_cancel_tracked_order(symbol, oid)
             raise
 
     protection_order_id = res["algoId"]
@@ -398,7 +428,7 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
         entry_order_ids=entry_order_ids, recompra_order_ids=recompra_ids,
         protection_order_id=protection_order_id, working_type=working_type,
         tp_filled_at_start=tp_filled_at_start,
-        clean_tp_enabled=not rearm,
+        clean_tp_enabled=True,
         exit_state=initial_state(trailing, unload, entry_price, trigger),
     )
 
@@ -416,11 +446,19 @@ async def cancel_protection(symbol: str) -> dict:
         return {"dry_run": True, "symbol": symbol, "message": f"[DRY RUN] Se detendría protección en {symbol}."}
 
     async with position_order_locks[symbol]:
+        p = get_protection(symbol)
+        if not p or p["status"] != "ACTIVE" or risk.held(symbol):
+            raise ValueError("No hay protección disponible para retirar o existe una revisión pendiente.")
+        if any(await async_get_positions(symbol)):
+            raise ValueError("Hay exposición abierta. Cierra la posición o ajusta su cobertura en Binance.")
+        if p["entry_order_ids"] and await _entry_state(symbol, p["entry_order_ids"]) == "active":
+            raise ValueError("Cancela primero la entrada pendiente desde Emergencia.")
+        risk.pause("manual:" + symbol, True)
         await _stop_clean_tp(symbol, "STOPPED")
+        await _remove_protection_orders(p)
         task = PROTECTION_TASKS.pop(symbol, None)
         if task:
             task.cancel()
-        await _cancel_all_orders(symbol)
         mark_protection_status(symbol, "CANCELED")
 
     msg = f"Protección detenida en {symbol}. Recompras y cobertura pendientes canceladas."
@@ -515,9 +553,7 @@ async def _cancel_protection_stop(symbol, algo_id, working_type=None):
     order = await async_get_sl_order(symbol, algo_id)
     working_type = working_type or order.get("workingType")
     if order.get("algoStatus") == "NEW":
-        result = await async_cancel_algo_order(symbol, algo_id)
-        if result and str(result.get("code")) == "200":
-            return working_type
+        await async_cancel_algo_order(symbol, algo_id)
         order = await async_get_sl_order(symbol, algo_id)
     if (
         order.get("algoStatus") in {"CANCELED", "EXPIRED", "REJECTED"}
@@ -530,12 +566,14 @@ async def _cancel_protection_stop(symbol, algo_id, working_type=None):
 async def _remove_protection_orders(p):
     symbol = p["symbol"]
     await _recover_protection_order(p)
+    for oid in p["recompra_order_ids"]:
+        await async_cancel_tracked_order(symbol, oid)
+    if any(await async_get_positions(symbol)):
+        raise RuntimeError("Hay exposición. Se mantiene la cobertura; revisa el símbolo.")
     if p["protection_order_id"] is not None:
         working_type = await _cancel_protection_stop(symbol, p["protection_order_id"], p["working_type"])
         update_protection_orders(symbol, protection_order_id=None, working_type=working_type)
         p["working_type"] = working_type
-    for oid in p["recompra_order_ids"]:
-        await async_cancel_tracked_order(symbol, oid)
     update_protection_orders(symbol, recompra_order_ids=[])
 
 
@@ -546,42 +584,20 @@ async def _recover_protection_order(p):
     kind, client_id = p["pending_order"].split(":", 1)
     if kind == "stop":
         stop = await async_find_algo_order(symbol, client_id=client_id)
-        p["protection_order_id"] = stop["algoId"] if stop else None
+        if not stop:
+            raise RuntimeError("Stop pendiente de verificación. No se reenviará.")
+        p["protection_order_id"] = stop["algoId"]
     else:
         order = await async_find_order(symbol, client_id=client_id)
-        if order:
-            p["recompra_order_ids"].append(order["orderId"])
+        if not order:
+            raise RuntimeError("Recompra pendiente de verificación. No se reenviará.")
+        p["recompra_order_ids"].append(order["orderId"])
     update_protection_orders(
         symbol,
         protection_order_id=p["protection_order_id"],
         recompra_order_ids=p["recompra_order_ids"],
         pending_order=None,
     )
-
-
-async def _rearm_protection(p):
-    symbol, direction = p["symbol"], p["direction"]
-    await _remove_protection_orders(p)
-    tp_filled = await _tp_filled_quantity(symbol)
-    pos = _single_position(await async_get_positions(symbol), direction)
-    if not pos:
-        return None
-
-    result = await _place_protection_orders(
-        symbol, direction, pos["precio_entrada"], pos["cantidad"], p["risk_pct"],
-        p["dist_pct"], p["num_recompras"],
-        p["working_type"] or load_defaults()["working_type"], [], tp_filled, rearm=True,
-    )
-    return {
-        "event": "REARMED",
-        "message": (
-            f"Protección recalculada en {symbol}: quedan {pos['cantidad']:.12g} @ {pos['precio_entrada']:.12g}. "
-            f"Nueva cobertura: {result['total_qty']:.12g} @ gatillo {result['trigger']:.12g}"
-        ),
-        "entry_price": pos["precio_entrada"],
-        "entry_qty": pos["cantidad"],
-        "trigger_price": result["trigger"],
-    }
 
 
 async def _entry_state(symbol: str, entry_order_ids: list) -> str:
@@ -618,12 +634,18 @@ async def _sync_protection(p, reported):
             await reconcile(p, [])
             for oid in set(p["recompra_order_ids"]) - tracked:
                 await async_cancel_tracked_order(symbol, oid)
+        stop = await async_get_sl_order(symbol, p["protection_order_id"]) if p["protection_order_id"] else {}
+        oid = stop.get("actualOrderId")
+        fill = await async_get_order(symbol, oid) if str(oid or "0") != "0" else {}
+        if (not pos or fill.get("status") != "FILLED" or fill.get("symbol") != symbol
+                or fill.get("positionSide") != ("SHORT" if direction == "LONG" else "LONG")
+                or fill.get("side") != ("SELL" if direction == "LONG" else "BUY")
+                or risk.d(fill["executedQty"]) != risk.d(opposite["cantidad"])):
+            raise RuntimeError("Pata contraria detectada sin confirmar el fill de cobertura. Revisa Binance.")
         mark_protection_status(symbol, "TRIGGERED")
-        locked = 0
-        if pos:
-            qty = min(pos["cantidad"], opposite["cantidad"])
-            locked = ((opposite["precio_entrada"] - pos["precio_entrada"]) *
-                      (1 if direction == "LONG" else -1) * qty)
+        qty = min(pos["cantidad"], opposite["cantidad"])
+        locked = ((opposite["precio_entrada"] - pos["precio_entrada"]) *
+                  (1 if direction == "LONG" else -1) * qty)
         return [{
             "severity": "warning",
             "title": f"Cobertura ejecutada en {symbol}",
@@ -644,8 +666,12 @@ async def _sync_protection(p, reported):
         if tp and tp.get("mode") == "clean" and tp["status"] == "ACTIVE":
             order = await read_tp_fill(symbol, tp)
             if order and float(order["executedQty"]) > 0:
+                from database import tracked_entries
+                owned = {op["client_id"] for op in tracked_entries() if op["symbol"] == symbol}
                 for oid in p["entry_order_ids"]:
-                    await async_cancel_tracked_order(symbol, oid)
+                    entry = await async_get_order(symbol, oid)
+                    if entry.get("clientOrderId") in owned and entry["status"] not in FINAL_ORDER_STATUSES:
+                        await async_cancel_tracked_order(symbol, oid)
                 long, short = await async_get_positions(symbol)
                 if long or short:
                     return [], False
@@ -663,18 +689,8 @@ async def _sync_protection(p, reported):
         }], True
 
     if p["rearm_pending"]:
-        if not p.get("clean_tp_enabled"):
-            await _stop_clean_tp(symbol, "REBUY")
-        res = await _rearm_protection(p)
-        if res:
-            reported.clear()
-            return [{
-                "severity": "info",
-                "title": f"Protección recalculada en {symbol}",
-                "message": res["message"],
-                "payload": res,
-            }], False
-        return [], False
+        # No existe sustitución atómica para la cobertura contraria.
+        return events, False
 
     filled = 0.0
     fills = []
@@ -723,6 +739,8 @@ async def _sync_protection(p, reported):
                 "message": "Se ejecutó una recompra. Se retiró el TP 1:1.5.",
                 "payload": {"event": "CLEAN_TP_REMOVED"},
             })
+    if risk.paused("automation") and (p.get("exit_strategy") or filled):
+        return events, False
     if p.get("exit_strategy") and await sync_exit(p, pos, fills, events, _stop_clean_tp):
         return events, False
     if not p.get("clean_tp_enabled"):
@@ -770,15 +788,11 @@ async def _sync_protection(p, reported):
         and await _tp_filled_quantity(symbol) == tp_filled
     ):
         update_protection_orders(symbol, rearm_pending=True)
-        res = await _rearm_protection(p)
-        if res:
-            reported.clear()
-            events.append({
-                "severity": "info",
-                "title": f"Protección recalculada en {symbol}",
-                "message": res["message"],
-                "payload": res,
-            })
+        events.append({
+            "severity": "warning", "title": f"Reducción externa en {symbol}",
+            "message": f"Posición restante {current['cantidad']}. Revisa recompras y cobertura en Binance.",
+            "payload": {"event": "RESIZE_REVIEW"},
+        })
     return events, False
 
 
@@ -789,8 +803,11 @@ async def monitor_protection(symbol: str):
         await asyncio.sleep(3)
         try:
             async with position_order_locks[symbol]:
+                if risk.held(symbol):
+                    continue
                 p = get_protection(symbol)
                 if not p or p["status"] != "ACTIVE":
+                    PROTECTION_TASKS.pop(symbol, None)
                     return
                 events, stopped = await _sync_protection(p, reported)
                 if stopped:
@@ -835,18 +852,26 @@ def _start_protection_monitor(symbol: str):
 # ─── Vigilante automático ────────────────────────────────────────────────────
 
 async def _auto_protect(sym: str, direction: str, entry_price: float, entry_qty: float, entry_order_ids: list):
-    if is_dry_run_mode(DRY_RUN):
-        return
-    defaults = load_defaults()
-    await place_protection(
-        sym, direction, entry_price, entry_qty,
-        defaults["risk_pct"], defaults["dist_pct"], defaults["num_recompras"],
-        defaults["working_type"], entry_order_ids=entry_order_ids,
-    )
+    async with risk.gate:
+        if (is_dry_run_mode(DRY_RUN) or risk.paused("automation") or risk.paused("manual:" + sym)
+                or not is_vigilante_enabled() or risk.held(sym)):
+            return
+        if entry_order_ids:
+            orders = await async_get_all_open_orders(sym)
+            pending = [o for o in orders if o["orderId"] in entry_order_ids]
+            if (len(pending) != len(entry_order_ids) or any(o["status"] != "NEW" for o in pending)
+                    or any(await async_get_positions(sym))):
+                raise ValueError("Hay cambios o ejecuciones parciales. Verifica la base antes de proteger.")
+        defaults = load_defaults()
+        await place_protection(
+            sym, direction, entry_price, entry_qty,
+            defaults["risk_pct"], defaults["dist_pct"], 0 if risk.paused("entries") else defaults["num_recompras"],
+            defaults["working_type"], entry_order_ids=entry_order_ids,
+        )
 
 
 async def vigilante_once():
-    if is_dry_run_mode(DRY_RUN):
+    if is_dry_run_mode(DRY_RUN) or risk.paused("automation"):
         return
     managed = _managed_symbols()
     managed.update(op["symbol"] for op in get_pending_entries())
@@ -856,7 +881,7 @@ async def vigilante_once():
 
     for o in open_orders:
         sym = o["symbol"]
-        if sym in managed or o.get("orderId") in known_ids:
+        if sym in managed or o.get("orderId") in known_ids or risk.held(sym) or risk.paused("manual:" + sym):
             continue
         if o.get("type") not in ("LIMIT", "MARKET"):
             continue
@@ -867,12 +892,12 @@ async def vigilante_once():
 
         pos_side = o.get("positionSide", "BOTH")
         side = o.get("side")
-        if pos_side == "LONG":
+        if pos_side == "LONG" and side == "BUY":
             direction = "LONG"
-        elif pos_side == "SHORT":
+        elif pos_side == "SHORT" and side == "SELL":
             direction = "SHORT"
         else:
-            direction = "LONG" if side == "BUY" else "SHORT"
+            continue
 
         price = float(o.get("price") or 0)
         qty = float(o.get("origQty") or 0)
@@ -897,6 +922,8 @@ async def vigilante_once():
             await event_bus.emit("PROTECTION", "error", f"Fallo al auto-proteger {sym}", str(e), symbol=sym)
 
     for sym, direction, pos in await get_unprotected_positions():
+        if risk.held(sym) or risk.paused("manual:" + sym) or pos.get("positionSide") != direction:
+            continue
         if sym in managed or sym in PROTECTION_TASKS:
             continue
         if sym in _FAILED_UNTIL and time.time() < _FAILED_UNTIL[sym]:

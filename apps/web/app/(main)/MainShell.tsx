@@ -102,6 +102,8 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.repeat || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+          (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable="true"]'))) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((prev) => !prev);

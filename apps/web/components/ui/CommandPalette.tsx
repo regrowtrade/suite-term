@@ -163,7 +163,7 @@ function CommandPaletteInner({ onClose }: { onClose: () => void }) {
         badge: snapshot.vigilante_enabled ? 'Activo' : 'Pausado',
         badgeTone: snapshot.vigilante_enabled ? 'cool' : 'accent',
         onSelect: async () => {
-          await engineApi.toggleVigilante(!snapshot.vigilante_enabled);
+          await engineApi.toggleVigilante(!snapshot.vigilante_enabled, snapshot.safety.context);
           await refreshSnapshot();
         },
       });

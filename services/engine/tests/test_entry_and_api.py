@@ -180,6 +180,7 @@ class EntrySizingAndSyncTests(unittest.IsolatedAsyncioTestCase):
             create.assert_not_called()
 
     async def test_telemetry_shares_binance_reads_and_scopes_orders_to_active_symbol(self):
+        database.set_dry_run_mode(False)
         positions = [{"symbol": "SOLUSDT", "markPrice": 100, "leverage": 10,
                       "side": "LONG", "unrealizedProfit": 1}]
         with patch.object(api_server, "BINANCE_CONFIGURED", True), \
@@ -187,9 +188,10 @@ class EntrySizingAndSyncTests(unittest.IsolatedAsyncioTestCase):
              patch.object(api_server, "snapshot_valid_until", 0), \
              patch.object(api_server, "snapshot_lock", asyncio.Lock()), \
              patch.object(api_server, "async_get_account_summary", AsyncMock(return_value={})) as account, \
-             patch.object(api_server, "async_get_all_active_positions", AsyncMock(return_value=positions)), \
-             patch.object(api_server, "async_get_all_open_orders", AsyncMock(
-                 return_value=[{"symbol": "SOLUSDT"}],
+              patch.object(api_server, "async_get_all_active_positions", AsyncMock(return_value=positions)), \
+              patch.object(binance_service, "async_open_algos", AsyncMock(return_value=[])), \
+              patch.object(api_server, "async_get_all_open_orders", AsyncMock(
+                  return_value=[{"symbol": "SOLUSDT", "orderId": 123}],
              )) as orders:
             snapshots = await asyncio.gather(api_server.build_live_snapshot(), api_server.build_live_snapshot())
         account.assert_awaited_once()
@@ -208,12 +210,16 @@ class EntrySizingAndSyncTests(unittest.IsolatedAsyncioTestCase):
             request_id="60ea44ec-0a47-4cab-8b6c-53b1ae990675",
             symbol="SOLUSDT", direction="LONG", order_type="MARKET", risk_pct=5,
         )
-        plan = {"symbol": "SOLUSDT", "entry_qty": 2, "entry_price": 150, "valid": True}
+        plan = {"symbol": "SOLUSDT", "entry_qty": 2, "entry_price": 150, "trigger_price": 140, "valid": True}
         order = {"orderId": 7, "status": "FILLED", "executedQty": "2"}
         database.set_dry_run_mode(False)
+        req.plan_id = api_server.risk.ticket("entry", req.model_dump(exclude={"plan_id", "request_id"}), plan)["plan_id"]
         with patch.object(api_server, "_compute_entry_plan", AsyncMock(return_value=plan)), \
+             patch.object(api_server.risk, "authorize", AsyncMock()), \
+             patch.object(api_server, "async_get_ticker_price", AsyncMock(return_value=150)), \
+             patch.object(binance_service, "mark_price", AsyncMock(return_value=150)), \
              patch.object(api_server, "async_get_positions", AsyncMock(return_value=(None, None))), \
-             patch.object(api_server, "async_set_leverage", AsyncMock()), \
+             patch.object(api_server, "async_set_leverage", AsyncMock(return_value={"symbol": "SOLUSDT", "leverage": 10})), \
              patch.object(api_server, "async_create_market_order", AsyncMock(side_effect=TimeoutError)) as send, \
              patch.object(api_server, "place_protection", AsyncMock(return_value={"protection_order_id": 8})) as protect, \
              patch.object(api_server, "async_find_order", AsyncMock(return_value=order)):

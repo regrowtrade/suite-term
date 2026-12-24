@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections import defaultdict
 from decimal import Decimal
 from binance.exceptions import BinanceAPIException
@@ -23,31 +24,21 @@ class BinanceCache:
             if s.get("status") != "TRADING" or not s["symbol"].endswith("USDT"):
                 continue
             sym = s["symbol"]
-            tick_size = Decimal("0.01")
-            step_size = Decimal("0.001")
-            min_qty = Decimal("0.001")
-            min_notional = Decimal("5.0")
-
-            for f in s.get("filters", []):
-                if f["filterType"] == "PRICE_FILTER":
-                    tick_size = Decimal(str(f["tickSize"]))
-                elif f["filterType"] == "LOT_SIZE":
-                    step_size = Decimal(str(f["stepSize"]))
-                    min_qty = Decimal(str(f["minQty"]))
-                elif f["filterType"] == "MIN_NOTIONAL":
-                    min_notional = Decimal(str(f.get("notional", 5.0)))
-
+            rules = {r["filterType"]: r for r in s["filters"]}
+            if not {"LOT_SIZE", "MARKET_LOT_SIZE", "PRICE_FILTER", "MIN_NOTIONAL"} <= rules.keys():
+                continue
             parsed[sym] = {
-                "tickSize": tick_size,
-                "stepSize": step_size,
-                "minQty": min_qty,
-                "minNotional": min_notional,
+                **{k: Decimal(rules["PRICE_FILTER"][k]) for k in ("tickSize", "minPrice", "maxPrice")},
+                **{k: Decimal(rules["LOT_SIZE"][k]) for k in ("stepSize", "minQty", "maxQty")},
+                "market": {k: Decimal(rules["MARKET_LOT_SIZE"][k]) for k in ("stepSize", "minQty", "maxQty")},
+                "minNotional": Decimal(rules["MIN_NOTIONAL"]["notional"]),
             }
         self._symbols_info = parsed
+        self._last_update = time.monotonic()
         logger.info(f"Caché de filtros cargada con {len(parsed)} símbolos USDT.")
 
     def get_filters(self, symbol: str) -> dict | None:
-        if not self._symbols_info:
+        if not self._symbols_info or time.monotonic() - self._last_update > 900:
             self.refresh()
         return self._symbols_info.get(symbol)
 
@@ -72,6 +63,24 @@ class BinanceCache:
 binance_cache = BinanceCache()
 
 
+def order_quantity(filters, qty, *, market=False, exact=True):
+    rule = filters["market"] if market else filters
+    value = Decimal(str(qty))
+    if not value.is_finite() or value <= 0:
+        raise ValueError("Cantidad inválida.")
+    rounded = Decimal(round_quantity(value, rule["stepSize"]))
+    if (exact and value != rounded) or not rule["minQty"] <= rounded <= rule["maxQty"] or not rounded:
+        raise ValueError("Cantidad fuera de los límites de Binance. Revisa mínimo, máximo y paso.")
+    return format(rounded, "f")
+
+
+async def position_mode():
+    result = await asyncio.to_thread(binance_client.futures_get_position_mode)
+    if type(result.get("dualSidePosition")) is not bool:
+        raise RuntimeError("Modo de posición sin confirmar.")
+    return "HEDGE" if result["dualSidePosition"] else "ONE_WAY"
+
+
 def normalize_symbol(raw: str) -> str:
     s = raw.strip().upper()
     if not s.endswith("USDT"):
@@ -89,42 +98,25 @@ def _sync_get_wallet_balance() -> float:
                 return float(asset["walletBalance"])
     except Exception as e:
         logger.error(f"Error consultando balance USDT: {e}")
-    return 0.0
+    raise RuntimeError("Saldo USDT sin confirmar.")
 
 
 def _sync_get_account_summary() -> dict:
     try:
         acc = binance_client.futures_account()
-        wallet = 0.0
-        available = 0.0
-        unrealized = 0.0
-        margin_balance = 0.0
-        maint_margin = 0.0
-        for asset in acc.get("assets", []):
-            if asset["asset"] == "USDT":
-                wallet = float(asset.get("walletBalance", 0.0))
-                available = float(asset.get("availableBalance", 0.0))
-                unrealized = float(asset.get("unrealizedProfit", 0.0))
-                margin_balance = float(asset.get("marginBalance", wallet + unrealized))
-                maint_margin = float(asset.get("maintMargin", 0.0))
-                break
-        margin_ratio = (maint_margin / margin_balance * 100) if margin_balance > 0 else 0.0
+        asset = next(a for a in acc["assets"] if a["asset"] == "USDT")
+        margin_balance = float(asset["marginBalance"])
+        maint_margin = float(asset["maintMargin"])
+        margin_ratio = round(maint_margin / margin_balance * 100, 2) if margin_balance > 0 else None
         return {
-            "walletBalance": round(wallet, 4),
-            "availableBalance": round(available, 4),
-            "unrealizedProfit": round(unrealized, 4),
-            "marginBalance": round(margin_balance, 4),
-            "marginRatio": round(margin_ratio, 2),
+            **{k: float(asset[k]) for k in ("walletBalance", "availableBalance", "unrealizedProfit",
+                                           "marginBalance", "initialMargin")},
+            "availableExact": asset["availableBalance"],
+            "marginRatio": margin_ratio,
         }
     except Exception as e:
         logger.error(f"Error consultando resumen de cuenta Binance: {e}")
-        return {
-            "walletBalance": 0.0,
-            "availableBalance": 0.0,
-            "unrealizedProfit": 0.0,
-            "marginBalance": 0.0,
-            "marginRatio": 0.0,
-        }
+        raise
 
 
 def _sync_get_positions(symbol: str):
@@ -135,7 +127,8 @@ def _sync_get_positions(symbol: str):
         leg = {
             "cantidad": abs(amt), "precio_entrada": entry,
             "mark_price": pos.get("markPrice"), "break_even": pos.get("breakEvenPrice"),
-            "position_side": pos.get("positionSide"),
+            "position_side": pos["positionSide"], "exact_qty": str(abs(Decimal(pos["positionAmt"]))),
+            "update_time": pos.get("updateTime"),
         }
         if amt > 0:
             pos_long = leg
@@ -153,17 +146,21 @@ def _sync_get_all_active_positions() -> list[dict]:
                 active.append({
                     "symbol": pos["symbol"],
                     "side": "LONG" if amt > 0 else "SHORT",
-                    "positionSide": pos.get("positionSide", "BOTH"),
+                    "positionSide": pos["positionSide"],
+                    "exact_qty": str(abs(Decimal(pos["positionAmt"]))),
+                    "updateTime": pos.get("updateTime"),
                     "amount": abs(amt),
                     "entryPrice": float(pos["entryPrice"]),
-                    "markPrice": float(pos.get("markPrice", 0.0)),
-                    "liquidationPrice": float(pos.get("liquidationPrice", 0.0)),
-                    "unrealizedProfit": float(pos.get("unRealizedProfit", 0.0)),
-                    "leverage": int(pos.get("leverage", 1)),
-                    "notional": abs(float(pos.get("notional", 0.0))),
+                    "markPrice": float(pos["markPrice"]),
+                    "liquidationPrice": float(pos["liquidationPrice"]) or None,
+                    "unrealizedProfit": float(pos["unRealizedProfit"]),
+                    "leverage": int(pos["leverage"]) if pos.get("leverage") else None,
+                    "notional": abs(float(pos["notional"])),
+                    "notionalExact": str(abs(Decimal(pos["notional"]))),
                 })
     except Exception as e:
         logger.error(f"Error obteniendo posiciones activas: {e}")
+        raise
     return active
 
 
@@ -173,7 +170,7 @@ def _sync_create_limit_order(symbol: str, side: str, qty: float, price: float, p
     if not filters:
         raise ValueError(f"Filtros no encontrados para el símbolo {symbol}")
 
-    formatted_qty = round_quantity(qty, filters["stepSize"])
+    formatted_qty = order_quantity(filters, qty)
     formatted_price = round_price(price, filters["tickSize"])
 
     params = {
@@ -195,7 +192,7 @@ def _sync_create_market_order(symbol: str, side: str, qty: float, pos_side: str,
     if not filters:
         raise ValueError(f"Filtros no encontrados para el símbolo {symbol}")
 
-    formatted_qty = round_quantity(qty, filters["stepSize"])
+    formatted_qty = order_quantity(filters, qty, market=True)
     params = {
         "symbol": symbol,
         "side": side,
@@ -209,7 +206,7 @@ def _sync_create_market_order(symbol: str, side: str, qty: float, pos_side: str,
     return binance_client.futures_create_order(**params)
 
 
-def _sync_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_price: float):
+def _sync_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_price: float, client_id=None):
     """Coloca una orden condicional STOP_MARKET en Binance con closePosition=True (Algo Order)."""
     filters = binance_cache.get_filters(symbol)
     if not filters:
@@ -225,6 +222,8 @@ def _sync_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_pri
         "triggerPrice": formatted_stop,
         "closePosition": "true",
     }
+    if client_id:
+        params["clientAlgoId"] = client_id
     return binance_client.futures_create_algo_order(**params)
 
 
@@ -236,7 +235,7 @@ def _sync_create_stop_market_qty_order(symbol: str, side: str, pos_side: str, st
         raise ValueError(f"Filtros no encontrados para el símbolo {symbol}")
 
     formatted_stop = round_price(stop_price, filters["tickSize"])
-    formatted_qty = round_quantity(qty, filters["stepSize"])
+    formatted_qty = order_quantity(filters, qty, market=True)
     params = {
         "symbol": symbol,
         "side": side,
@@ -260,27 +259,11 @@ def _sync_cancel_algo_order(symbol: str, algo_id: int):
         return None
 
 
-def _sync_cancel_all_algo_open_orders(symbol: str):
-    try:
-        return binance_client.futures_cancel_all_algo_open_orders(symbol=symbol)
-    except Exception as e:
-        logger.warning(f"Aviso cancelando órdenes algo abiertas en {symbol}: {e}")
-        return None
-
-
 def _sync_cancel_order(symbol: str, order_id: int):
     try:
         return binance_client.futures_cancel_order(symbol=symbol, orderId=order_id)
     except Exception as e:
         logger.warning(f"Aviso cancelando orden {order_id} en {symbol}: {e}")
-        return None
-
-
-def _sync_cancel_all_open_orders(symbol: str):
-    try:
-        return binance_client.futures_cancel_all_open_orders(symbol=symbol)
-    except Exception as e:
-        logger.warning(f"Aviso cancelando todas las órdenes abiertas en {symbol}: {e}")
         return None
 
 
@@ -290,20 +273,19 @@ def _sync_get_all_open_orders(symbol: str | None = None) -> list:
         return binance_client.futures_get_open_orders(**params)
     except Exception as e:
         logger.warning(f"Error consultando órdenes abiertas: {e}")
-        return []
+        raise
 
 
-def _sync_close_all_positions(symbol: str):
-    try:
-        binance_client.futures_cancel_all_open_orders(symbol=symbol)
-    except Exception as e:
-        logger.error(f"Error cancelando órdenes previas en {symbol}: {e}")
-
-    pos_long, pos_short = _sync_get_positions(symbol)
-    if pos_long and pos_long["cantidad"] > 0:
-        _sync_create_market_order(symbol, "SELL", pos_long["cantidad"], "LONG")
-    if pos_short and pos_short["cantidad"] > 0:
-        _sync_create_market_order(symbol, "BUY", pos_short["cantidad"], "SHORT")
+async def reduce_market(symbol, leg, qty, mode, client_id):
+    filters = await asyncio.to_thread(binance_cache.get_filters, symbol)
+    if not filters or mode not in ("HEDGE", "ONE_WAY") or leg not in ("LONG", "SHORT"):
+        raise ValueError("Símbolo, pata o modo no válido para el cierre.")
+    params = dict(symbol=symbol, side="SELL" if leg == "LONG" else "BUY", type="MARKET",
+                  quantity=order_quantity(filters, qty, market=True), newClientOrderId=client_id,
+                  newOrderRespType="RESULT", positionSide=leg if mode == "HEDGE" else "BOTH")
+    if mode == "ONE_WAY":
+        params["reduceOnly"] = "true"
+    return await _trade(binance_client.futures_create_order, **params)
 
 
 def _sync_set_leverage(symbol: str, leverage: int):
@@ -378,15 +360,33 @@ async def async_get_all_active_positions() -> list[dict]:
     return await asyncio.to_thread(_sync_get_all_active_positions)
 
 
+def checked_price(symbol, result):
+    age = time.time() * 1000 - int(result["time"])
+    price = Decimal(result["price"])
+    if result["symbol"] != symbol or not -1500 <= age <= 10000 or not price.is_finite() or price <= 0:
+        raise ValueError("Cotización caducada o inválida. Verifica el mercado y el reloj.")
+    return float(price)
+
+
+async def ticker(symbol):
+    row = await asyncio.to_thread(binance_client.futures_symbol_ticker, symbol=symbol)
+    return {"symbol": symbol, "price": checked_price(symbol, row), "time": int(row["time"])}
+
+
 async def async_get_ticker_price(symbol: str) -> float:
-    def _get():
-        return float(binance_client.futures_symbol_ticker(symbol=symbol)["price"])
-    return await asyncio.to_thread(_get)
+    return (await ticker(symbol))["price"]
+
+
+async def mark_price(symbol):
+    row = await asyncio.to_thread(binance_client.futures_mark_price, symbol=symbol)
+    return checked_price(symbol, {**row, "price": row["markPrice"]})
 
 
 async def async_get_exit_quote(symbol: str, direction: str):
     book = await asyncio.to_thread(binance_client.futures_orderbook_ticker, symbol=symbol)
-    return book["bidPrice" if direction == "LONG" else "askPrice"]
+    price = book["bidPrice" if direction == "LONG" else "askPrice"]
+    checked_price(symbol, {**book, "price": price})
+    return price
 
 
 async def async_get_taker_rate(symbol: str):
@@ -394,8 +394,8 @@ async def async_get_taker_rate(symbol: str):
     return rates["takerCommissionRate"]
 
 
-async def async_open_algos(symbol: str):
-    return await asyncio.to_thread(binance_client.futures_get_open_algo_orders, symbol=symbol)
+async def async_open_algos(symbol: str | None = None):
+    return await asyncio.to_thread(binance_client.futures_get_open_algo_orders, **({"symbol": symbol} if symbol else {}))
 
 
 async def async_checked_open_orders(symbol: str):
@@ -471,6 +471,8 @@ async def _trade(action, *args, **kwargs):
 
 async def async_create_limit_order(symbol: str, side: str, qty: float, price: float, pos_side: str,
                                    *, client_id: str | None = None, time_in_force: str = "GTC"):
+    if not client_id:
+        return await _managed_send(symbol, "limit", _sync_create_limit_order, side, qty, price, pos_side)
     return await _trade(_sync_create_limit_order, symbol, side, qty, price, pos_side, client_id, time_in_force)
 
 
@@ -478,8 +480,40 @@ async def async_create_market_order(symbol: str, side: str, qty: float, pos_side
     return await _trade(_sync_create_market_order, symbol, side, qty, pos_side, client_id)
 
 
-async def async_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_price: float):
-    return await _trade(_sync_create_sl_market_order, symbol, side, pos_side, stop_price)
+async def async_create_sl_market_order(symbol: str, side: str, pos_side: str, stop_price: float, *, client_id=None):
+    if not client_id:
+        return await _managed_send(symbol, "sl", _sync_create_sl_market_order, side, pos_side, stop_price)
+    return await _trade(_sync_create_sl_market_order, symbol, side, pos_side, stop_price, client_id)
+
+
+async def _managed_send(symbol, kind, action, *args):
+    """SL y límites del desmonte: ante un acuse perdido sólo consultar por ID."""
+    from uuid import uuid4
+    import json
+    import database as db
+    import risk_manager as risk
+    key = risk.hedge_key(symbol, kind)
+    hedge = db.get_hedge(symbol)
+    if not hedge or hedge["status"] != "ACTIVE":
+        raise RuntimeError("Desmonte sin registro activo.")
+    pending = json.loads(db.get_setting(key, "null"))
+    if pending:
+        client = pending["id"]
+        if pending.get("generation") != hedge["created_at"] or pending["args"] != list(args):
+            raise RuntimeError(f"Orden {client} pendiente de revisión en Binance. No se reenviará.")
+        lookup = async_find_algo_order if kind == "sl" else async_find_order
+        result = await lookup(symbol, client_id=client)
+    else:
+        client = uuid4().hex
+        db.set_setting(key, json.dumps({"id": client, "args": args, "generation": hedge["created_at"]}))
+        result = await _trade(action, symbol, *args, client_id=client)
+    id_field, client_field = ("algoId", "clientAlgoId") if kind == "sl" else ("orderId", "clientOrderId")
+    if (not result or not result.get(id_field) or result.get(client_field) != client
+            or result.get("symbol") != symbol or result.get("side") != args[0]
+            or result.get("positionSide") != (args[1] if kind == "sl" else args[3])):
+        raise RuntimeError(f"Orden {client} sin confirmar. No se reenviará.")
+    # El gestor retira la intención al persistir el ID del exchange en la misma transacción.
+    return result
 
 
 async def async_create_stop_market_qty_order(symbol: str, side: str, pos_side: str, stop_price: float, qty: float,
@@ -493,17 +527,12 @@ async def async_cancel_algo_order(symbol: str, algo_id: int):
     return await _trade(_sync_cancel_algo_order, symbol, algo_id)
 
 
-async def async_cancel_all_algo_open_orders(symbol: str):
-    return await _trade(_sync_cancel_all_algo_open_orders, symbol)
-
-
 async def async_cancel_order(symbol: str, order_id: int):
     return await _trade(_sync_cancel_order, symbol, order_id)
 
 
-async def async_cancel_all_open_orders(symbol: str):
-    return await _trade(_sync_cancel_all_open_orders, symbol)
-
-
-async def async_close_all_positions(symbol: str):
-    return await _trade(_sync_close_all_positions, symbol)
+async def cancel_checked_algo(symbol, algo_id):
+    await async_cancel_algo_order(symbol, algo_id)
+    state = await async_get_sl_order(symbol, algo_id)
+    if state.get("algoStatus") not in ("CANCELED", "EXPIRED", "REJECTED") or str(state.get("actualOrderId") or "0") != "0":
+        raise RuntimeError("Cancelación condicional sin verificar. Consulta la orden y sus ejecuciones.")

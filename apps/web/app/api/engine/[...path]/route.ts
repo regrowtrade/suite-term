@@ -6,8 +6,8 @@ import { and, eq } from 'drizzle-orm';
 
 const routes: Record<string, RegExp> = {
   GET: /^api\/(?:state|symbols|ticker\/[\p{L}\p{N}_-]+|klines\/[\p{L}\p{N}_-]+|radar|logs)$/u,
-  POST: /^api\/(?:entry\/(?:preview|execute|[a-f0-9]{32}\/resolve)|protection\/(?:preview|place)|hedge\/(?:preview|start)|positions\/[\p{L}\p{N}_-]+\/close-all|tp\/start|vigilante|mode\/dry-run|notifications\/read|system\/shutdown)$/u,
-  PUT: /^api\/(?:config|radar\/config|journal-link)$/,
+  POST: /^api\/(?:entry\/(?:preview|execute|[a-f0-9]{32}\/resolve)|protection\/(?:preview|place)|hedge\/(?:preview|start)|safety\/(?:preview|execute|pause|recheck\/[a-f0-9]{32})|tp\/start|vigilante|mode\/dry-run|notifications\/read|system\/shutdown)$/u,
+  PUT: /^api\/(?:config|radar\/config|journal-link|safety\/limits)$/,
   DELETE: /^api\/(?:protection|hedge|tp)\/[\p{L}\p{N}_-]+$/u,
 };
 
@@ -22,6 +22,7 @@ async function proxyRequest(request: NextRequest, context: { params: Promise<{ p
   const subPath = path.join('/');
   if (!routes[request.method]?.test(subPath)) return engineError(404, 'Ruta del motor desconocida');
   const contentType = request.headers.get('content-type');
+  const contextId = request.headers.get('x-execution-context');
   let body = request.method === 'GET' ? undefined : await request.text();
   if (subPath === 'api/journal-link') {
     let accountId: number;
@@ -42,7 +43,10 @@ async function proxyRequest(request: NextRequest, context: { params: Promise<{ p
   try {
     const res = await fetchEngine(`/${path.map(encodeURIComponent).join('/')}${request.nextUrl.search}`, {
       method: request.method,
-      headers: contentType ? { 'Content-Type': contentType } : undefined,
+      headers: {
+        ...(contentType ? { 'Content-Type': contentType } : {}),
+        ...(contextId ? { 'X-Execution-Context': contextId } : {}),
+      },
       body: body || undefined,
     });
 

@@ -6,6 +6,7 @@ soporta TP limpio 1:1.5 (mode='clean') y TP manual por porcentaje (mode='manual'
 
 import asyncio
 import math
+import risk_manager as risk
 from uuid import uuid4
 
 from binance.exceptions import BinanceAPIException
@@ -18,7 +19,6 @@ from binance_service import (
     async_create_limit_order,
     async_find_order,
     async_cancel_tracked_order,
-    async_cancel_all_open_orders,
     OPEN_ORDER_STATUSES,
     FINAL_ORDER_STATUSES,
     position_order_locks,
@@ -128,8 +128,11 @@ async def monitor_tp(symbol: str):
         await asyncio.sleep(2)
         try:
             async with position_order_locks[symbol]:
+                if risk.held(symbol):
+                    continue
                 tp = get_tp_monitor(symbol)
                 if not tp or tp["status"] != "ACTIVE":
+                    TP_TASKS.pop(symbol, None)
                     return
                 message = await _sync_tp(symbol, tp)
                 stopped = symbol not in TP_TASKS
@@ -182,6 +185,8 @@ async def start_manual_tp(symbol: str, take_profit_pct: float) -> dict:
         raise ValueError(f"No hay posiciones abiertas en {symbol}.")
 
     side = "LONG" if pos_long else "SHORT"
+    if (pos_long or pos_short).get("position_side", side) != side:
+        raise ValueError("Auto-TP requiere Hedge Mode. Puedes reducir la posición desde Emergencia.")
     entry = pos_long["precio_entrada"] if pos_long else pos_short["precio_entrada"]
     tp_price = entry * (1 + take_profit_pct / 100) if side == "LONG" else entry * (1 - take_profit_pct / 100)
 
@@ -196,6 +201,8 @@ async def start_manual_tp(symbol: str, take_profit_pct: float) -> dict:
         }
 
     async with position_order_locks[symbol]:
+        if risk.held(symbol):
+            raise ValueError("Cierre pendiente de revisión.")
         protection = get_protection(symbol)
         if protection and protection["status"] == "ACTIVE":
             state = protection.get("exit_strategy") or {}
@@ -246,15 +253,6 @@ async def cancel_tp_monitor(symbol: str) -> dict:
             task.cancel()
         mark_tp_status(symbol, "STOPPED")
         is_clean = bool(tp and tp.get("mode") == "clean")
-        protection = get_protection(symbol)
-        preserve_grid = is_clean or (protection and protection["status"] == "ACTIVE" and protection.get("exit_strategy"))
-        if not preserve_grid:
-            await async_cancel_all_open_orders(symbol)
-
-    msg = (
-        f"Monitoreo TP detenido en {symbol}. La protección y recompras se mantienen."
-        if preserve_grid
-        else f"Monitoreo TP detenido y órdenes pendientes canceladas en {symbol}."
-    )
+    msg = f"Monitoreo TP detenido en {symbol}. Se conservan las demás órdenes."
     await event_bus.emit("TP", "info", f"Auto-TP cancelado en {symbol}", msg, symbol=symbol)
     return {"symbol": symbol, "was_clean": is_clean, "message": msg}

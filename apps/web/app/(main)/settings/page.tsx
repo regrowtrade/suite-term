@@ -83,7 +83,7 @@ export default function SettingsPage() {
         num_recompras: numRecompras,
         working_type: workingType,
       };
-      await engineApi.updateConfig(payload);
+      await engineApi.updateConfig(payload, snapshot?.safety.context);
       await refreshSnapshot();
       setCfgMsg('Parámetros por defecto guardados.');
     } catch (e) {
@@ -113,7 +113,7 @@ export default function SettingsPage() {
   async function executeSafeShutdown(force = false) {
     setShutdownBusy(true);
     try {
-      const res = await engineApi.safeShutdown(force);
+      const res = await engineApi.safeShutdown(force, snapshot?.safety.context);
       setShutdownResult(res);
       await refreshSnapshot();
     } catch (e) {

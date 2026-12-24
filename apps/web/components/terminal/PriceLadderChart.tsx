@@ -27,7 +27,7 @@ export interface ChartPriceLineSpec {
 interface PriceLadderChartProps {
   symbol: string;
   priceLines: ChartPriceLineSpec[];
-  onLastPrice?: (price: number) => void;
+  onLastPrice?: (symbol: string, price: number, time: number) => void;
   onSelectPrice?: (price: number) => void;
 }
 
@@ -97,6 +97,7 @@ export function PriceLadderChart({
   const [expanded, setExpanded] = useState(false);
   const [pickedFlash, setPickedFlash] = useState<number | null>(null);
   const [themeTick, setThemeTick] = useState(0);
+  const [stream, setStream] = useState('Conectando');
 
   const chartHeight = expanded ? 540 : 400;
 
@@ -231,13 +232,37 @@ export function PriceLadderChart({
   useEffect(() => {
     let active = true;
     let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1000;
+    let lastEvent = 0;
+    let lastBar = 0;
+    const barSeconds = Number(interval.slice(0, -1)) * (interval.endsWith('m') ? 60 : 3600);
+    const reconnect = () => {
+      if (!active || retry) return;
+      setStream('Reconectando');
+      ws?.close();
+      retry = setTimeout(() => {
+        retry = undefined;
+        ws = null;
+        void loadCandles();
+      }, delay);
+      delay = Math.min(delay * 2, 15000);
+    };
+    const watchdog = window.setInterval(() => {
+      if (ws && Date.now() - lastEvent > 10000) reconnect();
+    }, 1000);
 
     async function loadCandles() {
-      setLoading(true);
+      if (!lastBar) {
+        setLoading(true);
+        setLivePrice(null);
+        setStream('Conectando');
+      }
       setError(null);
       try {
         const res = await engineApi.getKlines(symbol, interval, 220);
         if (!active || !seriesRef.current) return;
+        if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) throw new Error('Histórico sin verificar');
 
         const formatted = res.candles.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -246,24 +271,31 @@ export function PriceLadderChart({
           low: c.low,
           close: c.close,
         }));
+        const range = lastBar ? chartRef.current?.timeScale().getVisibleRange() : null;
         seriesRef.current.setData(formatted);
-        chartRef.current?.timeScale().fitContent();
+        if (range) chartRef.current?.timeScale().setVisibleRange(range);
+        else chartRef.current?.timeScale().fitContent();
 
         if (formatted.length > 0) {
           const last = formatted[formatted.length - 1].close;
           setLivePrice(last);
-          onLastPriceRef.current?.(last);
+          lastBar = formatted[formatted.length - 1].time;
         }
         setLoading(false);
 
         const streamSym = symbol.toLowerCase();
-        ws = new WebSocket(`wss://fstream.binance.com/ws/${streamSym}@kline_${interval}`);
-        ws.onmessage = (evt) => {
-          if (!active || !seriesRef.current) return;
+        lastEvent = Date.now();
+        const socket = new WebSocket(`wss://fstream.binance.com/market/ws/${streamSym}@kline_${interval}`);
+        ws = socket;
+        socket.onclose = () => { if (socket === ws) reconnect(); };
+        socket.onerror = () => socket.close();
+        socket.onmessage = (evt) => {
+          if (!active || !seriesRef.current || socket !== ws || retry) return;
           try {
             const msg = JSON.parse(evt.data);
             const k = msg.k;
-            if (!k) return;
+            if (!k || k.s !== symbol || k.i !== interval || !Number.isFinite(msg.E) ||
+                Date.now() - msg.E > 10000 || msg.E > Date.now() + 1500) return;
             const bar = {
               time: Math.floor(k.t / 1000) as UTCTimestamp,
               open: parseFloat(k.o),
@@ -271,9 +303,15 @@ export function PriceLadderChart({
               low: parseFloat(k.l),
               close: parseFloat(k.c),
             };
+            if (bar.time < lastBar || !(bar.close > 0)) return;
+            if (bar.time > lastBar + barSeconds) return reconnect();
+            lastBar = bar.time;
+            lastEvent = Date.now();
+            delay = 1000;
+            setStream('En vivo');
             seriesRef.current.update(bar);
             setLivePrice(bar.close);
-            onLastPriceRef.current?.(bar.close);
+            onLastPriceRef.current?.(symbol, bar.close, msg.E);
           } catch {
             // Ignore
           }
@@ -282,12 +320,15 @@ export function PriceLadderChart({
         if (!active) return;
         setError(err instanceof Error ? err.message : 'No se pudieron cargar las velas');
         setLoading(false);
+        reconnect();
       }
     }
 
     loadCandles();
     return () => {
       active = false;
+      clearInterval(watchdog);
+      clearTimeout(retry);
       ws?.close();
     };
   }, [symbol, interval, reloadNonce]);
@@ -333,9 +374,10 @@ export function PriceLadderChart({
     <div className="console-panel overflow-hidden">
       {/* Toolbar */}
       <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <h2 className="measured text-base text-ink">{symbol}</h2>
-          {formattedLive && (
+          <span className={stream === 'En vivo' ? 'text-xs text-cool' : 'text-xs text-accent'}>Velas: {stream}</span>
+          {formattedLive && stream === 'En vivo' && (
             <span className="measured text-sm text-ok bg-ok-soft border border-ok px-2 py-0.5 rounded-chip">
               ${formattedLive}
             </span>

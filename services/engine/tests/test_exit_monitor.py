@@ -171,6 +171,7 @@ class ExitMonitorTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(protection, "is_dry_run_mode", return_value=False),
             patch.object(protection, "async_get_wallet_balance", AsyncMock(return_value=500)),
+            patch.object(protection, "async_open_algos", AsyncMock(return_value=[])),
             patch.object(protection, "async_create_limit_order", AsyncMock(return_value={"orderId": 35})),
             patch.object(protection, "async_create_stop_market_qty_order",
                          AsyncMock(return_value={"algoId": 55})) as hedge,
@@ -192,7 +193,10 @@ class ExitMonitorTests(unittest.IsolatedAsyncioTestCase):
         database.save_tp_monitor(SYMBOL, 3, "LONG", mode="manual")
         database.update_tp_monitor(SYMBOL, 99, 100)
         self.other = {"cantidad": 1, "precio_entrada": 110}
+        self.orders[110] = {"symbol": SYMBOL, "positionSide": "SHORT", "side": "SELL",
+                            "status": "FILLED", "executedQty": "1"}
         with patch.object(protection, "read_tp_fill", AsyncMock(return_value={"orderId": 99, "status": "NEW"})), \
+             patch.object(protection, "async_get_sl_order", AsyncMock(return_value={"actualOrderId": 110})), \
              patch.object(protection, "_cancel_tp_order", AsyncMock()) as cancel:
             events, done = await self.tick()
         self.assertTrue(done)

@@ -20,7 +20,6 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEngine } from '@/app/hooks/useEngineStream';
-import { useAccount } from '@/app/context/AccountContext';
 import { engineApi } from '@/app/lib/engineClient';
 import { Logo } from '@/components/Logo';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
@@ -33,7 +32,6 @@ interface TelemetryHeaderProps {
 
 export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: TelemetryHeaderProps) {
   const pathname = usePathname();
-  const { selectedAccount, currentBalance } = useAccount();
   const {
     snapshot,
     engineOnline,
@@ -64,16 +62,18 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   const watchdog = snapshot?.watchdog;
   const binanceOk = engineOnline && watchdog?.status === 'ok';
   const binanceDown = engineOnline && (watchdog?.status === 'down' || watchdog?.status === 'degraded');
-  const unrealized = snapshot?.account.unrealizedProfit ?? 0;
+  const unrealized = snapshot?.account?.unrealizedProfit ?? 0;
+  const [controlError, setControlError] = useState('');
 
   async function handleToggleVigilante() {
     if (!snapshot || togglingVigilante) return;
     setTogglingVigilante(true);
     try {
-      await engineApi.toggleVigilante(!snapshot.vigilante_enabled);
+      setControlError('');
+      await engineApi.toggleVigilante(!snapshot.vigilante_enabled, snapshot.safety.context);
       await refreshSnapshot();
     } catch (e) {
-      console.error(e);
+      setControlError(e instanceof Error ? e.message : 'No se confirmó el cambio.');
     } finally {
       setTogglingVigilante(false);
     }
@@ -82,10 +82,11 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   async function executeToggleDryRun(nextDryRun: boolean) {
     setTogglingMode(true);
     try {
-      await engineApi.setDryRun(nextDryRun);
+      setControlError('');
+      await engineApi.setDryRun(nextDryRun, snapshot?.safety.context);
       await refreshSnapshot();
     } catch (e) {
-      console.error(e);
+      setControlError(e instanceof Error ? e.message : 'No se confirmó el modo.');
     } finally {
       setTogglingMode(false);
       setConfirmLiveOpen(false);
@@ -110,6 +111,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   return (
     <>
       {/* ALERTA DE WATCHDOG (VPN / IP / RED) */}
+      {controlError && <p role="alert" className="p-2 text-xs text-bad">{controlError}</p>}
       {binanceDown && watchdog?.reason && (
         <div
           role="alert"
@@ -222,7 +224,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               )}
             </div>
 
-            {engineOnline && snapshot ? (
+            {snapshot?.account && engineOnline && snapshot.fresh ? (
               <div className="flex items-center gap-2 px-3 py-1.5">
                 <Wallet size={12} className="text-cool shrink-0" aria-hidden="true" />
                 <span className="measured text-ink text-xs" title="Balance Binance Futures">
@@ -241,27 +243,19 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
                   {unrealized >= 0 ? '+' : ''}${unrealized.toFixed(2)}
                 </span>
               </div>
-            ) : selectedAccount ? (
-              <div className="flex items-center gap-2 px-3 py-1.5">
-                <Wallet size={12} className="text-cool shrink-0" aria-hidden="true" />
-                <span className="text-muted text-xs max-w-[120px] truncate">{selectedAccount.name}</span>
-                <span className="measured text-ok text-xs">
-                  ${Number(currentBalance || selectedAccount.initialBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-            ) : null}
+            ) : <span className="px-2 text-muted">Saldo sin confirmar</span>}
           </div>
 
           {/* Modo Simulación / Real (Ámbar = operador) */}
-          {engineOnline && snapshot && (
+          {snapshot && (
             <button
               type="button"
               onClick={handleClickDryRun}
-              disabled={togglingMode}
+              disabled={togglingMode || !engineOnline}
               className={`px-3 py-1.5 rounded-pill text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                 snapshot.dry_run
                   ? 'bg-accent-soft text-accent border-accent'
-                  : 'bg-ok-soft text-ok border-ok'
+                  : 'bg-bad-soft text-bad border-bad'
               }`}
               title={
                 snapshot.dry_run
@@ -269,7 +263,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
                   : 'Ejecución real en Binance activa. Clic para regresar a simulación'
               }
             >
-              {snapshot.dry_run ? 'Simulación' : 'Real Binance'}
+              {snapshot.dry_run ? 'SIMULACIÓN' : 'REAL'}{!engineOnline && ' (último modo)'}
             </button>
           )}
 
@@ -341,10 +335,8 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
           { label: 'Modo actual', value: 'Simulación', tone: 'amber' },
           { label: 'Nuevo modo', value: 'Real Binance', tone: 'emerald' },
           {
-            label: 'Balance Futures',
-            value: snapshot
-              ? `$${snapshot.account.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-              : '—',
+            label: 'Saldo real',
+            value: 'Pendiente de verificación',
           },
         ]}
         confirmLabel="Activar modo real"

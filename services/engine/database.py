@@ -173,6 +173,13 @@ def init_db():
                 updated_at TEXT NOT NULL
             )
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS safety_actions (
+                id TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL,
+                status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS safety_status ON safety_actions(account,status)")
         conn.commit()
     logger.info("Base de datos SQLite del motor inicializada correctamente.")
 
@@ -200,12 +207,26 @@ def save_hedge(symbol: str, lado: str, direction: str, new_dist: float,
                 tp_order_id=NULL,
                 sl_order_id=NULL,
                 status='ACTIVE',
+                created_at=excluded.created_at,
                 updated_at=excluded.updated_at
         """, (symbol, lado, direction, new_dist, sl_price, tp_side, tp_pos_side, order_ids_json, now, now))
         conn.commit()
 
 
-def update_hedge_orders(symbol: str, tp_order_id=_UNSET, sl_order_id=_UNSET):
+def _confirm_hedge_intent(conn, symbol, key):
+    if not key:
+        return
+    if conn.execute("SELECT changes()").fetchone()[0] != 1:
+        raise RuntimeError("No se pudo registrar la orden de desmonte.")
+    if conn.execute("""
+        DELETE FROM settings WHERE key=? AND json_extract(value, '$.generation') = (
+            SELECT created_at FROM active_hedges WHERE symbol=? AND status='ACTIVE'
+        )
+    """, (key, symbol)).rowcount != 1:
+        raise RuntimeError("Intención de desmonte no encontrada.")
+
+
+def update_hedge_orders(symbol: str, tp_order_id=_UNSET, sl_order_id=_UNSET, *, intent_key=None):
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
         if tp_order_id is not _UNSET and sl_order_id is not _UNSET:
@@ -223,6 +244,7 @@ def update_hedge_orders(symbol: str, tp_order_id=_UNSET, sl_order_id=_UNSET):
                 "UPDATE active_hedges SET sl_order_id=?, updated_at=? WHERE symbol=?",
                 (sl_order_id, now, symbol),
             )
+        _confirm_hedge_intent(conn, symbol, intent_key)
         conn.commit()
 
 
@@ -236,12 +258,13 @@ def mark_hedge_status(symbol: str, status: str):
         conn.commit()
 
 
-def update_grid_orders(symbol: str, order_ids: list):
+def update_grid_orders(symbol: str, order_ids: list, *, intent_key=None):
     with get_connection() as conn:
         conn.execute(
             "UPDATE active_hedges SET order_ids=?, updated_at=? WHERE symbol=?",
             (json.dumps(order_ids), datetime.now(timezone.utc).isoformat(), symbol),
         )
+        _confirm_hedge_intent(conn, symbol, intent_key)
         conn.commit()
 
 
@@ -283,6 +306,7 @@ def save_tp_monitor(symbol: str, take_profit: float, side: str, mode: str = "man
                 order_filled_qty=0,
                 pending_client_id=NULL,
                 status='ACTIVE',
+                created_at=excluded.created_at,
                 updated_at=excluded.updated_at
         """, (symbol, side, take_profit, mode, now, now))
         conn.commit()
@@ -528,6 +552,41 @@ def get_entry_operation(client_id: str) -> dict | None:
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM entry_operations WHERE client_id=?", (client_id,)).fetchone()
     return dict(row) if row else None
+
+
+def save_action(action):
+    action["updated_at"] = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO safety_actions VALUES (?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status, payload=excluded.payload,
+                updated_at=excluded.updated_at WHERE account=excluded.account
+        """, (action["id"], action["account"], action["kind"], action["status"],
+              json.dumps(action, allow_nan=False), action["updated_at"]))
+
+
+def safety_actions(account, *, pending=False, action_id=None):
+    query = "SELECT payload FROM safety_actions WHERE account=?"
+    args = [account]
+    if pending:
+        query += " AND status IN ('EXECUTING','REVIEW','PARTIAL')"
+    if action_id:
+        query += " AND id=?"
+        args.append(action_id)
+    query += " ORDER BY updated_at DESC"
+    if not pending:
+        query += " LIMIT 10"
+    with get_connection() as conn:
+        return [json.loads(row[0]) for row in conn.execute(query, args)]
+
+
+def tracked_entries():
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT symbol,client_id,plan,result FROM entry_operations
+            WHERE status='DONE' AND json_extract(result,'$.order.status') IN ('NEW','PARTIALLY_FILLED')
+        """)
+        return [dict(row) for row in rows]
 
 
 def get_pending_entries() -> list[dict]:
