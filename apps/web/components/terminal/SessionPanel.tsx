@@ -82,6 +82,7 @@ export function SessionPanel() {
       </section>
       {open && (
         <SessionDialog
+          key={snapshot.safety.context}
           snapshot={snapshot}
           session={session}
           online={engineOnline}

@@ -38,6 +38,15 @@ interface EngineContextValue {
 
 const EngineContext = createContext<EngineContextValue | undefined>(undefined);
 
+function snapshotCurrent(snap: EngineSnapshot, now: number) {
+  if (!snap.as_of || !Number.isFinite(snap.as_of) || !snap.account ||
+      !Number.isFinite(snap.account.walletBalance) || !Number.isFinite(snap.account.availableBalance)) return false;
+  const age = now - snap.as_of;
+  const oldest = snap.simulation?.oldest_price_at;
+  return age >= -1500 && age < 12000 &&
+    (oldest == null || (now - oldest >= -1500 && now - oldest < 10000));
+}
+
 function playAlertTone(severity: string) {
   if (typeof window === 'undefined') return;
   try {
@@ -75,10 +84,12 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   const lastFrame = useRef(0);
   const newest = useRef(0);
   const receive = useCallback((snap: EngineSnapshot) => {
-    if (!snap.safety || !Number.isFinite(snap.sent_at) || snap.sent_at <= newest.current) return;
+    const now = Date.now();
+    if (!snap?.safety?.context || !Number.isFinite(snap.sent_at) || snap.sent_at > now + 1500
+        || snap.sent_at <= newest.current) return;
     newest.current = snap.sent_at;
-    lastFrame.current = Date.now();
-    setSnapshot({...snap, fresh: snap.fresh && !!snap.as_of && Math.abs(Date.now() - snap.as_of) < 12000});
+    lastFrame.current = now;
+    setSnapshot({...snap, fresh: snap.fresh && snapshotCurrent(snap, now)});
     setEngineOnline(true);
     setNotifications(snap.notifications || []);
   }, []);
@@ -103,11 +114,12 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshSnapshot = useCallback(async () => {
+    const before = newest.current;
     try {
       const snap = await engineApi.getState();
       receive(snap);
     } catch {
-      setEngineOnline(false);
+      if (newest.current === before) setEngineOnline(false);
     }
   }, [receive]);
 
@@ -226,7 +238,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
 
     bootstrap();
     const timeout = setInterval(() => {
-      setSnapshot(prev => prev?.fresh && (!prev.as_of || Math.abs(Date.now() - prev.as_of) >= 12000)
+      setSnapshot(prev => prev?.fresh && !snapshotCurrent(prev, Date.now())
         ? {...prev, fresh:false} : prev);
       if (lastFrame.current && Date.now() - lastFrame.current > 12000) {
         setEngineOnline(false);

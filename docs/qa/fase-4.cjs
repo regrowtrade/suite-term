@@ -185,7 +185,7 @@ async function run(browser, js, css, width) {
     const pnl = round(wallet - baseline, 4);
     const loss = round(Math.max(0, baseline - wallet), 4);
     const blocked = [];
-    if (loss > Number(fixture.limits.daily_loss || Infinity)) blocked.push('Pérdida máxima de sesión alcanzada.');
+    if (loss >= Number(fixture.limits.daily_loss || Infinity)) blocked.push('Pérdida máxima de sesión alcanzada.');
     if (fixture.limits.daily_trades && fixture.entries >= Number(fixture.limits.daily_trades)) {
       blocked.push(`Límite de ${fixture.limits.daily_trades} entrada(s) de sesión alcanzado.`);
     }
@@ -375,14 +375,15 @@ async function run(browser, js, css, width) {
       const avg = Number(data.entryPrice);
       const gross = (leg === 'LONG' ? mark - avg : avg - mark) * closeQty;
       const fee = mark * closeQty * 0.0005;
+      const paid = avg * closeQty * 0.0005;
       simPlan = {
         plan_id: `qa-sim-${Date.now()}`, expires_at: Date.now() + 30000, mode: 'SIM',
         rows: [{
           symbol: pos.symbol, leg, before: String(before), close: String(closeQty), after: String(after),
           mark_price: String(mark), average_price: String(avg),
-          estimated_pnl: String(round(gross - fee, 4)), estimated_fee: String(round(fee, 4)),
+          entry_fee: String(paid), estimated_pnl: String(round(gross - fee - paid, 8)), estimated_fee: String(fee),
         }],
-        total_estimated_pnl: String(round(gross - fee, 4)),
+        total_estimated_pnl: String(round(gross - fee - paid, 8)),
       };
       json = simPlan;
     } else if (p.endsWith('/simulation/close/execute') && req.method() === 'POST') {
@@ -408,7 +409,7 @@ async function run(browser, js, css, width) {
         const trade = {
           id: `sim-trade-${fixture.nextOrderId++}`, symbol: row.symbol, direction: row.leg, qty: row.close,
           entry_price: row.average_price, exit_price: row.mark_price, gross_pnl: '0',
-          fees: row.estimated_fee, net_pnl: row.estimated_pnl, reason: 'MANUAL',
+          fees: String(Number(row.estimated_fee) + Number(row.entry_fee)), net_pnl: row.estimated_pnl, reason: 'MANUAL',
           opened_at: new Date().toISOString(), closed_at: new Date().toISOString(),
         };
         fixture.simulation.trades.unshift(trade);
@@ -513,7 +514,7 @@ async function run(browser, js, css, width) {
     await page.getByRole('heading', { name: 'Simulador' }).waitFor();
     await page.getByRole('heading', { name: 'Diario de operaciones' }).waitFor();
     await page.getByText('Posiciones simuladas').waitFor();
-    await page.getByText('Cartera virtual · sin Binance').waitFor();
+    await page.getByText('Cartera virtual · sin órdenes reales').waitFor();
     await page.getByText('Sin confirmar').count().then((count) => assert.equal(count, 0));
     await page.locator('[data-sim-order-id="4"]').waitFor();
     await page.getByText('Recompra simulada ejecutada').waitFor();
@@ -589,7 +590,7 @@ async function run(browser, js, css, width) {
       await button('Revisar cierre 50% LONG ETHUSDT').click();
       await page.getByRole('dialog', { name: 'Cerrar ETHUSDT / LONG 50%' }).waitFor();
       await button('Preparar cierre simulado').click();
-      await page.getByText(/Cierre simulado al último precio marcado/).waitFor();
+      await page.getByText(/Si cambia el precio o la posición/).waitFor();
       await report('cierre-simulado', false);
       await button('Confirmar cierre simulado LONG').click();
       await page.getByText(/Cierre simulado verificado para 1 posición/).waitFor();

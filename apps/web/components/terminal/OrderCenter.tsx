@@ -173,7 +173,7 @@ export function OrderCenter({
   const verified = orderBookIsVerified(orders, ordersError, engineOnline, clock, symbol);
   const age = orderBookAge(orders, clock);
   const stale = !!orders && orders.symbol === symbol && !dryRun && !verified;
-  const actionable = verified && !dryRun && engineOnline && !!ctx;
+  const actionable = verified && !dryRun && engineOnline && !!ctx && !!snapshot?.fresh && orders?.context === ctx;
 
   const [pending, setPending] = useState<{ kind: OrderActionKind; order: SymbolOrder } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -210,6 +210,15 @@ export function OrderCenter({
 
   const executePending = async () => {
     if (!pending || running.current || !ctx || !engineOnline) return;
+    if (!actionable || !orderBookIsVerified(orders, ordersError, engineOnline, Date.now(), symbol)
+        || !ownOpen.some(order => order.id === pending.order.id && order.kind === pending.order.kind
+          && order.role === pending.order.role && order.client_id === pending.order.client_id
+          && order.executed_qty === pending.order.executed_qty && order.status === pending.order.status)) {
+      setPending(null);
+      setError('La orden cambió o dejó de estar verificada. Actualiza y vuelve a revisar.');
+      onRefreshOrders();
+      return;
+    }
     running.current = true;
     setBusy(true);
     setError(null);
@@ -228,11 +237,10 @@ export function OrderCenter({
           throw new Error(`Revisa estas órdenes: ${failures.join(', ')}`);
         }
       }
-      const message = typeof result.message === 'string'
-        ? result.message
-        : kind === 'cancel_tp' ? `Auto-TP cancelado en ${symbol}.`
-        : kind === 'cancel_protection' ? `Protección cancelada en ${symbol}.`
-        : `Desmonte abortado en ${symbol}.`;
+      if (result.symbol !== symbol || typeof result.message !== 'string' || !result.message.trim()) {
+        throw new Error('Respuesta de cancelación sin verificar. Revisa las órdenes antes de repetir.');
+      }
+      const message = result.message;
       setPending(null);
       setFeedback(message);
       onRefreshOrders();

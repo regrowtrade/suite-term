@@ -1,5 +1,6 @@
 import asyncio
 import time
+import display_reads
 from collections import defaultdict
 from decimal import Decimal
 from binance.exceptions import BinanceAPIException
@@ -112,6 +113,7 @@ def _sync_get_account_summary() -> dict:
             **{k: float(asset[k]) for k in ("walletBalance", "availableBalance", "unrealizedProfit",
                                            "marginBalance", "initialMargin")},
             "availableExact": asset["availableBalance"],
+            "walletExact": asset["walletBalance"],
             "marginRatio": margin_ratio,
         }
     except Exception as e:
@@ -379,7 +381,7 @@ async def async_get_all_active_positions() -> list[dict]:
 def checked_price(symbol, result):
     age = time.time() * 1000 - int(result["time"])
     price = Decimal(result["price"])
-    if result["symbol"] != symbol or not -1500 <= age <= 10000 or not price.is_finite() or price <= 0:
+    if result["symbol"] != symbol or not -1500 <= age < 10000 or not price.is_finite() or price <= 0:
         raise ValueError("Cotización caducada o inválida. Verifica el mercado y el reloj.")
     return float(price)
 
@@ -389,15 +391,19 @@ async def ticker(symbol):
     return {"symbol": symbol, "price": checked_price(symbol, row), "time": int(row["time"])}
 
 
-def _sync_get_quotes(symbols: list[str]) -> dict:
+def _read_tickers():
     rows = binance_client.futures_symbol_ticker()
     if not isinstance(rows, list):
         raise RuntimeError("Cotizaciones sin confirmar.")
-    wanted = list(dict.fromkeys(symbols))
-    by_symbol = {
+    return int(time.time() * 1000), {
         row["symbol"]: row for row in rows
-        if isinstance(row, dict) and row.get("symbol") in wanted
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str)
     }
+
+
+def _select_quotes(symbols, tickers):
+    as_of, by_symbol = tickers
+    wanted = list(dict.fromkeys(symbols))
     quotes, missing = [], []
     for symbol in wanted:
         row = by_symbol.get(symbol)
@@ -409,11 +415,17 @@ def _sync_get_quotes(symbols: list[str]) -> dict:
             quotes.append({"symbol": symbol, "price": price, "time": int(row["time"])})
         except (KeyError, TypeError, ValueError, ArithmeticError):
             missing.append(symbol)
-    return {"quotes": quotes, "missing": missing, "as_of": int(time.time() * 1000)}
+    return {"quotes": quotes, "missing": missing, "as_of": as_of}
+
+
+def _sync_get_quotes(symbols: list[str]) -> dict:
+    return _select_quotes(symbols, _read_tickers())
 
 
 async def async_get_quotes(symbols: list[str]) -> dict:
-    return await asyncio.to_thread(_sync_get_quotes, symbols)
+    tickers = await display_reads.quotes.read("USDT", lambda: asyncio.to_thread(_read_tickers))
+    # Revalidar la hora de cada transacción incluso en un acierto de caché.
+    return _select_quotes(symbols, tickers)
 
 
 async def async_get_ticker_price(symbol: str) -> float:

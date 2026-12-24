@@ -20,6 +20,9 @@ export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
     if (Number(exposure.open) + Number(risk) > Number(limits.aggregate)) return 'Se supera el riesgo agregado.';
   }
   if (snapshot.session?.blocked?.length) return snapshot.session.blocked[0];
+  if ((limits.daily_trades || limits.daily_loss) && snapshot.session?.status !== 'active') {
+    return 'La sesión no está confirmada.';
+  }
   if (limits.daily_trades && snapshot.session?.entries != null
       && snapshot.session.entries >= Number(limits.daily_trades)) {
     return `Se alcanzó el límite de ${limits.daily_trades} entrada(s) de sesión.`;
@@ -27,19 +30,21 @@ export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
   if (!snapshot.account || !Number.isFinite(snapshot.account.availableBalance)) return 'Saldo sin verificar.';
   if (limits.positions && snapshot.positions.filter(pos => pos.long || pos.short).length >= Number(limits.positions))
     return 'Se alcanzó el límite de símbolos con posición.';
-  if (Number(margin) > snapshot.account.availableBalance) return 'Margen disponible insuficiente para el plan.';
+  const fee = snapshot.dry_run ? Number(snapshot.simulation?.fee_rate ?? 0) * p.entry_qty * p.entry_price : 0;
+  const needed = Number(margin) + fee;
+  if (needed > snapshot.account.availableBalance) return 'Margen disponible insuficiente para el plan.';
   if (limits.balance_reserve
-      && snapshot.account.availableBalance - Number(margin) < Number(limits.balance_reserve)) {
+      && snapshot.account.availableBalance - needed < Number(limits.balance_reserve)) {
     return 'La reserva mínima de saldo se incumple tras el plan.';
   }
   if (limits.daily_loss && snapshot.session?.loss != null
-      && Number(snapshot.session.loss) > Number(limits.daily_loss)) {
+      && Number(snapshot.session.loss) >= Number(limits.daily_loss)) {
     return 'Pérdida máxima de sesión alcanzada.';
   }
   return '';
 }
 
-export function PlanRows({ plan: p }: { plan: EntryEstimate }) {
+export function PlanRows({ plan: p, simulated }: { plan: EntryEstimate; simulated?: boolean }) {
   const asset = p.symbol.replace(/USDT$/, '');
   return <>
     <table className="order-levels">
@@ -63,7 +68,7 @@ export function PlanRows({ plan: p }: { plan: EntryEstimate }) {
     {p.auto_protect && <div className="grid grid-cols-2 gap-3 border-t border-rule pt-3">
       <div>Gatillo / {p.working_type === 'MARK_PRICE' ? 'Mark' : 'Last'}
         <div className="measured mt-1 text-sm text-accent">{amount(p.trigger_price,12)}</div>
-        <span className="text-muted">{p.direction === 'LONG' ? 'SHORT' : 'LONG'} {amount(p.total_qty,12)} {asset}</span>
+        <span className="text-muted">{simulated ? 'Cierre hasta' : p.direction === 'LONG' ? 'SHORT' : 'LONG'} {amount(p.total_qty,12)} {asset}</span>
       </div>
       <div>TP inicial / 1:1,5
         <div className="measured mt-1 text-sm">{p.clean_tp ? amount(p.clean_tp.price,12) : '—'}</div>
@@ -115,7 +120,7 @@ export function EntrySummary({ plan, snapshot }: { plan: EntryEstimate | null; s
           </div>}
         </div>
       </div>
-      <PlanRows plan={plan}/>
+      <PlanRows plan={plan} simulated={snapshot?.dry_run}/>
       <p className="border-t border-rule pt-3 text-muted">Estimación previa al envío. El margen incluye {plan.auto_protect ? 'ambas patas' : 'solo la entrada'}. Los costes y el deslizamiento pueden cambiar el resultado.</p>
     </div> : <div className="space-y-3 p-4">
       <p className="text-ink-2">Completa la boleta para ver precios, cantidades y nocional por nivel.</p>

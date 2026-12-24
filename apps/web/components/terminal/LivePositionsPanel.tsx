@@ -253,7 +253,7 @@ export function LivePositionsPanel({
                         pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-muted'
                       }`}
                     >
-                      {pos.long || pos.short ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '—'}
+                      {fresh && (pos.long || pos.short) && Number.isFinite(pnl) ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '—'}
                     </span>
                   </div>
 

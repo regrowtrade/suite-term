@@ -44,7 +44,7 @@ export function SafetyCenter(props: Props) {
           <ShieldAlert size={15} /> Emergencia y límites
         </button>
       </div>
-      {!fresh && <p role="alert" className="pt-2 text-accent">Datos sin verificar. Entradas bloqueadas. Comprueba posiciones y órdenes en Binance.</p>}
+      {!fresh && <p role="alert" className="pt-2 text-accent">Datos sin verificar. Entradas bloqueadas. {snapshot?.dry_run ? 'Revisa la cartera simulada.' : 'Comprueba posiciones y órdenes en Binance.'}</p>}
       {safety?.entries && <p className="pt-1 text-accent">Nuevas entradas pausadas.</p>}
       {safety?.automation && <p className="pt-1 text-accent">Vigilante, trailing, descarga y rearme en pausa.</p>}
       {!!reviews && <button className="pt-1 text-accent underline" onClick={() => setOpen(true)}>{reviews} acciones pendientes de revisión</button>}
@@ -118,7 +118,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
       className="m-auto max-h-[90dvh] w-[min(94vw,600px)] rounded-card border border-rule-2 bg-paper-2 text-sm text-ink backdrop:bg-black/60">
       <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-rule bg-paper-2 p-4">
         <div><h2 id="safety-title" className="text-base font-medium">{title}</h2>
-          <p className="mt-1 text-xs text-accent">{snapshot ? `${snapshot.dry_run ? 'SIMULACIÓN' : 'REAL'} / ${safety?.account}` : 'Sin cuenta verificada'}</p>
+          <p className="mt-1 text-xs text-accent">{snapshot ? snapshot.dry_run ? 'SIMULACIÓN / Cartera virtual' : `REAL / ${safety?.account}` : 'Sin cuenta verificada'}</p>
         </div>
         <button className="btn-quiet" aria-label="Cerrar diálogo" disabled={!!busy} onClick={dismiss}><X size={16} /></button>
       </div>
@@ -190,13 +190,20 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
               {simPlan.rows.map(row => <div key={`${row.symbol}-${row.leg}`} className="space-y-1 border-y border-rule py-3 text-xs">
                 <p><strong className="measured text-ink">{row.symbol}</strong> {row.leg}</p>
                 <p>{row.leg}: {row.before} / Cerrar {row.close} @ {row.mark_price} / Restante {row.after}</p>
-                <p className="text-muted">Promedio {row.average_price} · PnL estimado {amount(row.estimated_pnl, 4)} USDT · comisión salida {amount(row.estimated_fee, 4)} USDT.</p>
+                <p className="text-muted">Promedio {row.average_price} · PnL neto estimado {amount(row.estimated_pnl, 4)} USDT · comisión de entrada proporcional {amount(row.entry_fee, 6)} · salida {amount(row.estimated_fee, 6)} USDT.</p>
               </div>)}
               <p className="text-xs text-muted">PnL total estimado: {amount(simPlan.total_estimated_pnl, 4)} USDT.</p>
-              <p className="text-accent">Cierre simulado al último precio marcado, con comisión simulada. No envía órdenes reales a Binance.</p>
+              <p className="text-accent">Si cambia el precio o la posición, prepara otro cierre. No envía órdenes reales a Binance.</p>
               <button type="button" className="btn-danger" disabled={!clock || clock >= simPlan.expires_at}
                 onClick={() => run('Ejecutando cierre simulado', async c => {
-                  setSimResult(await engineApi.executeSimClose(simPlan.plan_id, c));
+                  const response = await engineApi.executeSimClose(simPlan.plan_id, c);
+                  if (response.status !== 'VERIFIED' || !Array.isArray(response.rows)
+                      || response.rows.length !== simPlan.rows.length || simPlan.rows.some((expected, index) => {
+                        const row = response.rows[index];
+                        return row?.symbol !== expected.symbol || row.leg !== expected.leg ||
+                          row.close !== expected.close || row.after !== expected.after || row.realized_pnl !== expected.estimated_pnl;
+                      })) throw new Error('Cierre sin verificar. Revisa la cartera antes de repetir.');
+                  setSimResult(response);
                   setSimPlan(null);
                 })}>Confirmar cierre simulado {target.leg ?? target.symbol ?? 'cartera'}</button>
               {clock >= simPlan.expires_at && <button type="button" className="btn-quiet" onClick={() => setSimPlan(null)}>Renovar propuesta</button>}

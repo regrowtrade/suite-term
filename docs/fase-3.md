@@ -1,5 +1,7 @@
 # Fase 3 · Mercado, gráfico, órdenes y atajos
 
+> Informe histórico. La [fase 5](fase-5.md) agrupa las consultas de precios y órdenes, añade el contexto a las lecturas reales de órdenes y pausa las consultas de pantalla en pestañas ocultas.
+
 ## Qué se añadió
 
 La terminal mantiene las protecciones de las fases anteriores y añade cuatro frentes de trabajo:

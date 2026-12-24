@@ -272,7 +272,7 @@ async function run(browser, js, css, width) {
       const sym = p.split('/').at(-1);
       ordersSequence++;
       if (failOrders) return route.fulfill({ status: 503, json: { detail: 'Lectura de órdenes no disponible.' } });
-      json = sym === 'ETHUSDT' ? ethOrders() : solOrders();
+      json = { ...(sym === 'ETHUSDT' ? ethOrders() : solOrders()), context: state.safety.context };
     } else if (p.endsWith('/entry/estimate') && req.method() === 'POST') {
       json = makeEstimate(req.postDataJSON());
     } else if (p.endsWith('/safety/preview') && req.method() === 'POST') {
@@ -424,6 +424,14 @@ async function run(browser, js, css, width) {
     await page.getByText(/Verificado hace/).first().waitFor();
     await page.locator('[data-order-id="order-107"]').waitFor();
 
+    // Una confirmación abierta no debe sobrevivir a un cambio de cuenta/sesión.
+    await page.locator('[data-order-id="order-107"]').getByRole('button', { name: 'Cancelar Auto-TP', exact: true }).click();
+    await button('Sí, cancelar Auto-TP').waitFor();
+    state.safety.context = 'qa3-new';
+    push();
+    await button('Sí, cancelar Auto-TP').waitFor({ state: 'detached' });
+    assert.equal(cancels.tp, 0);
+
     // 5. Cancelar Auto-TP: un solo envío por doble clic y refresco verificado.
     const beforeOrders = ordersSequence;
     await page.locator('[data-order-id="order-107"]').getByRole('button', { name: 'Cancelar Auto-TP', exact: true }).click();
@@ -504,4 +512,5 @@ async function main() {
   }
 }
 
-main().catch((err) => { console.error(err); process.exitCode = 1; });
+module.exports = { bundle };
+if (require.main === module) main().catch((err) => { console.error(err); process.exitCode = 1; });

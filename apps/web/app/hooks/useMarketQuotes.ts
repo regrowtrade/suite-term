@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { engineApi, MarketQuote } from '@/app/lib/engineClient';
+import { usePanelRead } from './usePanelRead';
 
 export const QUOTES_MAX_AGE_MS = 10000;
 export const QUOTES_FUTURE_TOLERANCE_MS = 1500;
+const QUICK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT'];
 
 export function quoteAgeSeconds(quote: MarketQuote | undefined, clock: number): number | null {
   if (!quote || !clock || !Number.isFinite(quote.time)) return null;
@@ -15,91 +17,31 @@ export function quoteAgeSeconds(quote: MarketQuote | undefined, clock: number): 
 export function quoteIsFresh(quote: MarketQuote | undefined, clock: number): boolean {
   if (!quote || !clock || !Number.isFinite(quote.price) || quote.price <= 0) return false;
   const diff = clock - quote.time;
-  return diff >= -QUOTES_FUTURE_TOLERANCE_MS && diff <= QUOTES_MAX_AGE_MS;
+  return diff >= -QUOTES_FUTURE_TOLERANCE_MS && diff < QUOTES_MAX_AGE_MS;
 }
 
-interface QuoteState {
-  key: string;
-  quotes: Record<string, MarketQuote>;
-  missing: string[];
-  asOf: number | null;
-  error: string | null;
-  loading: boolean;
-}
-
-const EMPTY_QUOTES: QuoteState = {
-  key: '', quotes: {}, missing: [], asOf: null, error: null, loading: false,
-};
-
-export function useMarketQuotes(symbols: string[], enabled: boolean) {
-  const [state, setState] = useState<QuoteState>(EMPTY_QUOTES);
-  const key = symbols.join(',');
-
-  useEffect(() => {
-    if (!enabled || !key) return;
+export function useMarketQuotes(symbol: string, positions: string[], enabled: boolean) {
+  const watchSymbols = Array.from(new Set([symbol, ...positions, ...QUICK_SYMBOLS])).slice(0, 16);
+  const key = watchSymbols.join(',');
+  const read = useCallback(async (signal: AbortSignal) => {
     const list = key.split(',');
-    let active = true;
-    let controller: AbortController | null = null;
-    let requestId = 0;
-
-    const load = async () => {
-      const id = ++requestId;
-      controller?.abort();
-      const current = new AbortController();
-      controller = current;
-      setState((previous) => (previous.key === key
-        ? { ...previous, loading: true, error: null }
-        : { ...EMPTY_QUOTES, key, loading: true }));
-      try {
-        const res = await engineApi.getQuotes(list, current.signal);
-        if (!active || id !== requestId) return;
-        if (!res || !Array.isArray(res.quotes) || !Array.isArray(res.missing) || !Number.isFinite(res.as_of)) {
-          throw new Error('Cotizaciones sin confirmar.');
-        }
-        const next: Record<string, MarketQuote> = {};
-        for (const quote of res.quotes) {
-          if (
-            quote && list.includes(quote.symbol) && Number.isFinite(quote.price)
-            && quote.price > 0 && Number.isFinite(quote.time)
-          ) {
-            next[quote.symbol] = quote;
-          }
-        }
-        setState({
-          key,
-          quotes: next,
-          missing: res.missing.filter((item) => list.includes(item)),
-          asOf: res.as_of,
-          error: null,
-          loading: false,
-        });
-      } catch (err) {
-        if (!active || id !== requestId || current.signal.aborted) return;
-        setState((previous) => ({
-          ...(previous.key === key ? previous : { ...EMPTY_QUOTES, key }),
-          error: err instanceof Error ? err.message : 'Cotizaciones sin verificar.',
-          loading: false,
-        }));
+    const res = await engineApi.getQuotes(list, signal);
+    if (!res || !Array.isArray(res.quotes) || !Array.isArray(res.missing) || !Number.isFinite(res.as_of)) {
+      throw new Error('Cotizaciones sin confirmar.');
+    }
+    const quotes: Record<string, MarketQuote> = {};
+    for (const quote of res.quotes) {
+      if (!quote || !list.includes(quote.symbol) || quotes[quote.symbol] || res.missing.includes(quote.symbol)
+          || !Number.isFinite(quote.price) || quote.price <= 0 || !Number.isFinite(quote.time)) {
+        throw new Error('Cotizaciones incoherentes.');
       }
-    };
-
-    void load();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') void load();
-    }, 4000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      controller?.abort();
-    };
-  }, [key, enabled]);
-
-  const current = enabled && key && state.key === key ? state : null;
+      quotes[quote.symbol] = quote;
+    }
+    return { quotes, missing: list.filter(item => !quotes[item]), asOf: res.as_of };
+  }, [key]);
+  const { data, error, loading, refresh } = usePanelRead(enabled ? key : '', 4000, read);
   return {
-    quotes: current?.quotes ?? {},
-    missing: current?.missing ?? [],
-    asOf: current?.asOf ?? null,
-    error: current?.error ?? null,
-    loading: enabled && !!key ? (current ? current.loading : true) : false,
+    quotes: data?.quotes ?? {}, missing: data?.missing ?? [], asOf: data?.asOf ?? null,
+    watchSymbols, error, loading, refresh,
   };
 }

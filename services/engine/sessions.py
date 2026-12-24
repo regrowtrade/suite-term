@@ -5,6 +5,7 @@ confirmadas y el reinicio explícito de sesión. No envía órdenes ni modifica
 configuraciones de Binance.
 """
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -15,7 +16,10 @@ RESET_PHRASE = "NUEVA SESION"
 
 
 def _d(value):
-    number = Decimal(str(value))
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError("Saldo de sesión inválido.") from exc
     if not number.is_finite():
         raise ValueError("Saldo de sesión inválido.")
     return number
@@ -26,7 +30,7 @@ def _fmt(value):
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def _today():
+def utc_day():
     return datetime.now(timezone.utc).date().isoformat()
 
 
@@ -55,7 +59,9 @@ def _read(account):
         baseline = _d(data.get("baseline_wallet"))
         if baseline <= 0:
             raise ValueError
-        datetime.fromisoformat(data["started_at"])
+        started = datetime.fromisoformat(data["started_at"])
+        if started.tzinfo is None or started.astimezone(timezone.utc).date().isoformat() != data["date"]:
+            raise ValueError
     except (ValueError, TypeError, KeyError, InvalidOperation):
         return "CORRUPT"
     return {
@@ -66,8 +72,8 @@ def _read(account):
     }
 
 
-def _save(account, session):
-    db.set_setting(_key(account), json.dumps(session, allow_nan=False))
+def _save(account, session, connection=None):
+    db.set_setting(_key(account), json.dumps(session, allow_nan=False), connection=connection)
 
 
 def view(account, wallet=None):
@@ -86,14 +92,14 @@ def view(account, wallet=None):
             "entries": None, "id": None, "date": None, "started_at": None,
         }
     if wallet is not None and wallet > 0:
-        if session is None or session["date"] != _today():
+        if session is None or session["date"] != utc_day():
             session = _new_session(wallet)
             _save(account, session)
     if session is None:
         return {
             "status": "uninitialized", "error": None,
             "baseline_wallet": None, "current_wallet": None, "pnl": None, "loss": None,
-            "entries": 0, "id": None, "date": _today(), "started_at": None,
+            "entries": None, "id": None, "date": utc_day(), "started_at": None,
         }
     entries = entry_count(session["id"])
     baseline = _d(session["baseline_wallet"])
@@ -129,23 +135,27 @@ def entry_count(session_id):
     return int(row[0])
 
 
-def record_entry(account, client_id, symbol):
-    """Cuenta una entrada confirmada una sola vez por sesión."""
+def already_recorded(client_id):
+    with db.get_connection() as conn:
+        return conn.execute("SELECT 1 FROM session_entries WHERE client_id=? LIMIT 1", (client_id,)).fetchone() is not None
+
+
+def record_entry(account, client_id, symbol, *, connection=None):
+    """Una recuperación o un UUID repetido no cuentan como otra entrada."""
     session = _read(account)
     if not isinstance(session, dict):
         return False
     now = datetime.now(timezone.utc).isoformat()
-    with db.get_connection() as conn:
-        conn.execute(
-            """INSERT OR IGNORE INTO session_entries (session_id, client_id, symbol, created_at)
-               VALUES (?, ?, ?, ?)""",
-            (session["id"], str(client_id), symbol, now),
+    with (nullcontext(connection) if connection is not None else db.get_connection()) as conn:
+        inserted = conn.execute(
+            """INSERT INTO session_entries (session_id, client_id, symbol, created_at)
+               SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM session_entries WHERE client_id=?)""",
+            (session["id"], str(client_id), symbol, now, str(client_id)),
         )
-        conn.commit()
-    return True
+        return inserted.rowcount == 1
 
 
-def reset(account, wallet, confirmation):
+def reset(account, wallet, confirmation, *, connection=None):
     """Inicia una sesión nueva en el mismo día. Exige confirmación explícita."""
     if confirmation != RESET_PHRASE:
         raise PermissionError("Confirmación de sesión incorrecta.")
@@ -155,5 +165,7 @@ def reset(account, wallet, confirmation):
     if wallet_value <= 0:
         raise ValueError("El saldo de la billetera debe ser positivo.")
     session = _new_session(wallet_value)
-    _save(account, session)
+    _save(account, session, connection)
+    if connection is not None:
+        return session
     return view(account, wallet_value)

@@ -1,4 +1,5 @@
 'use client';
+import { usePageVisible } from '@/app/hooks/usePanelRead';
 
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -234,12 +235,15 @@ export function PriceLadderChart({
   }, [pickedFlash]);
 
   // 2. Cargar velas históricas + conectar WebSocket público de Binance Futures
+  const visible = usePageVisible();
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let delay = 1000;
     let lastEvent = 0;
+    let lastExchangeTime = 0;
     let lastBar = 0;
     const barSeconds = Number(interval.slice(0, -1)) * (interval.endsWith('m') ? 60 : 3600);
     const reconnect = () => {
@@ -300,7 +304,7 @@ export function PriceLadderChart({
             const msg = JSON.parse(evt.data);
             const k = msg.k;
             if (!k || k.s !== symbol || k.i !== interval || !Number.isFinite(msg.E) ||
-                Date.now() - msg.E > 10000 || msg.E > Date.now() + 1500) return;
+                msg.E <= lastExchangeTime || Date.now() - msg.E >= 10000 || msg.E > Date.now() + 1500) return;
             const bar = {
               time: Math.floor(k.t / 1000) as UTCTimestamp,
               open: parseFloat(k.o),
@@ -308,9 +312,11 @@ export function PriceLadderChart({
               low: parseFloat(k.l),
               close: parseFloat(k.c),
             };
-            if (bar.time < lastBar || !(bar.close > 0)) return;
+            if (bar.time < lastBar || !Object.values(bar).every(v => Number.isFinite(v) && v > 0)
+                || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close)) return;
             if (bar.time > lastBar + barSeconds) return reconnect();
             lastBar = bar.time;
+            lastExchangeTime = msg.E;
             lastEvent = Date.now();
             delay = 1000;
             setStream('En vivo');
@@ -336,7 +342,7 @@ export function PriceLadderChart({
       clearTimeout(retry);
       ws?.close();
     };
-  }, [symbol, interval, reloadNonce]);
+  }, [symbol, interval, reloadNonce, visible]);
 
   // 3. Sincronizar líneas horizontales de escalera de precios
   useEffect(() => {

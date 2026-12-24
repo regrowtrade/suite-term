@@ -29,7 +29,7 @@ def hedge_key(symbol, kind):
 
 
 def context():
-    return f"{'dry' if db.is_dry_run_mode(DRY_RUN) else LIVE_ACCOUNT}:{_epoch}"
+    return f"{'dry' if db.is_dry_run_mode(DRY_RUN) else LIVE_ACCOUNT}:{_epoch}:{sessions.utc_day()}"
 
 
 def invalidate():
@@ -52,7 +52,7 @@ def ticket(kind, request, plan):
 
 def consume(key, kind, request):
     item = _plans.pop(key, None)
-    if not item or item[0] < time.monotonic() or item[1:4] != (context(), kind, request):
+    if not item or item[0] <= time.monotonic() or item[1:4] != (context(), kind, request):
         raise HTTPException(409, "Propuesta caducada o modificada. Vuelve a revisar.")
     return item[4]
 
@@ -87,13 +87,13 @@ def session_block_reason(wallet, *, include_trades=True):
     if view.get("status") == "corrupt":
         return "El estado de sesión no se puede leer."
     caps = limits()
-    if wallet is None and (caps.daily_loss is not None or (include_trades and caps.daily_trades is not None)):
+    if view["status"] != "active" and (caps.daily_loss is not None or (include_trades and caps.daily_trades is not None)):
         return "El saldo de la sesión no está confirmado."
     if caps.daily_loss is not None:
         loss = view.get("loss")
         if loss is None:
             return "La pérdida de la sesión no está confirmada."
-        if d(loss) > caps.daily_loss:
+        if d(loss) >= caps.daily_loss:
             return (f"Pérdida máxima de sesión alcanzada: {_money_text(d(loss))} USDT "
                     f"frente al límite {_money_text(caps.daily_loss)} USDT.")
     if include_trades and caps.daily_trades is not None:
@@ -119,12 +119,14 @@ def session_status(wallet=None, available=None):
     caps = limits()
     if view.get("status") == "corrupt":
         blocked.append("El estado de sesión no se puede leer.")
+    elif view["status"] != "active" and (caps.daily_loss or caps.daily_trades):
+        blocked.append("El saldo de la sesión no está confirmado.")
     else:
         if caps.daily_loss is not None:
             if view.get("loss") is None:
                 if wallet is None:
                     blocked.append("Pérdida de sesión sin verificar.")
-            elif d(view["loss"]) > caps.daily_loss:
+            elif d(view["loss"]) >= caps.daily_loss:
                 blocked.append(f"Pérdida máxima de sesión alcanzada ({_money_text(d(view['loss']))} USDT).")
         if caps.daily_trades is not None and view.get("entries") is not None:
             if view["entries"] >= caps.daily_trades:
@@ -202,12 +204,14 @@ async def check_grid(symbol, levels, trigger):
     if paused("entries") or held(symbol):
         raise ValueError("Recompras en pausa. Comprueba la exposición del símbolo.")
     caps = limits()
-    if caps.daily_loss is not None:
-        if db.is_dry_run_mode(DRY_RUN):
+    dry = db.is_dry_run_mode(DRY_RUN)
+    if caps.daily_loss is not None or caps.balance_reserve is not None:
+        if dry:
             from simulator import account_summary as simulated_account
-            wallet = simulated_account().get("walletBalance")
+            summary = simulated_account()
         else:
-            wallet = (await exchange.async_get_account_summary()).get("walletBalance")
+            summary = await exchange.async_get_account_summary()
+        wallet = summary.get("walletExact", summary.get("walletBalance"))
         reason = session_block_reason(wallet, include_trades=False)
         if reason:
             raise ValueError(reason)
@@ -218,10 +222,17 @@ async def check_grid(symbol, levels, trigger):
         raise ValueError("El riesgo de las recompras supera el límite de la operación.")
     if caps.exposure and cost + opposite > caps.exposure:
         raise ValueError("El nocional bruto con recompras y cobertura supera el límite por símbolo.")
-    if caps.leverage:
+    if dry and (caps.leverage or caps.balance_reserve or caps.aggregate or caps.positions):
+        raise ValueError("El rearme de grillas no está disponible en simulación.")
+    if caps.leverage or caps.balance_reserve:
         rows = await asyncio.to_thread(exchange.binance_client.futures_symbol_config, symbol=symbol)
-        if len(rows) != 1 or rows[0]["symbol"] != symbol or not 0 < int(rows[0]["leverage"]) <= caps.leverage:
+        if len(rows) != 1 or rows[0]["symbol"] != symbol or not 0 < int(rows[0]["leverage"]) <= (caps.leverage or 125):
             raise ValueError("Apalancamiento sin confirmar o superior al límite.")
+        if caps.balance_reserve:
+            # La primera fila ya está en posición. Conservar margen para el resto y la cobertura.
+            additional = (sum(d(q) * d(price) for price, q in levels[1:]) + opposite) / d(rows[0]["leverage"])
+            if summary.get("availableExact") is None or d(summary["availableExact"]) - additional < caps.balance_reserve:
+                raise ValueError("La reserva mínima de saldo se incumple con las recompras.")
     if caps.aggregate or caps.positions:
         positions, orders, algos = await asyncio.gather(exchange.async_get_all_active_positions(),
                                                         exchange.async_get_all_open_orders(), exchange.async_open_algos())
@@ -273,7 +284,8 @@ async def authorize(plan):
     if caps.trade and budget > caps.trade:
         await reject("Riesgo por operación excedido.", symbol)
     total = Decimal(0)
-    if db.is_dry_run_mode(DRY_RUN):
+    dry = db.is_dry_run_mode(DRY_RUN)
+    if dry:
         try:
             from simulator import snapshot_view as simulated_snapshot
             view = simulated_snapshot()
@@ -286,6 +298,8 @@ async def authorize(plan):
         if caps.positions and len(occupied) >= caps.positions:
             await reject("Límite de símbolos con exposición o reservas alcanzado.", symbol)
         summary = view["account"]
+        if view["simulation"]["stale_symbols"]:
+            await reject("Cartera simulada con precios sin verificar.", symbol)
         available = d(summary.get("availableExact", summary["availableBalance"]))
         wallet = summary.get("walletBalance")
         if caps.aggregate:
@@ -310,8 +324,11 @@ async def authorize(plan):
             await reject("El símbolo ya tiene posición u órdenes abiertas.", symbol)
         if caps.positions and len(occupied) >= caps.positions:
             await reject("Límite de símbolos con exposición o reservas alcanzado.", symbol)
-        available = d(summary["availableExact"])
-        wallet = summary.get("walletBalance")
+        try:
+            available = d(summary["availableExact"])
+            wallet = d(summary.get("walletExact", summary.get("walletBalance")))
+        except (KeyError, ArithmeticError, ValueError, TypeError):
+            await reject("El saldo de Binance no está confirmado.", symbol)
         protections = db.get_active_protections()
         if caps.aggregate:
             current = exposure(positions, protections, algos, orders)["open"]
@@ -321,9 +338,13 @@ async def authorize(plan):
     reason = session_block_reason(wallet)
     if reason:
         await reject(reason, symbol)
+    if d(wallet) <= 0 or ("balance" in plan and d(wallet) != d(plan["balance"])):
+        await reject("El saldo cambió o no está disponible. Revisa el plan.", symbol)
     if caps.aggregate and total + budget > caps.aggregate:
         await reject("Se supera el riesgo agregado.", symbol)
     margin_needed = cost / d(plan["leverage"])
+    if dry:
+        margin_needed += d(plan["entry_price"]) * d(plan["entry_qty"]) * d(view["simulation"]["fee_rate"])
     if margin_needed > available:
         await reject("Margen disponible insuficiente para el plan completo.", symbol)
     if caps.balance_reserve is not None and available - margin_needed < caps.balance_reserve:

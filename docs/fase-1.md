@@ -1,5 +1,7 @@
 # Fase 1 · Control de exposición en `/terminal`
 
+> Informe histórico. La [fase 4](fase-4.md) incorporó una cartera virtual persistente y la [fase 5](fase-5.md) actualizó sus controles de precios, margen y cierre.
+
 ## Alcance y operación
 
 - Las posiciones y órdenes se comprueban en Binance Futures. El motor conserva en SQLite las intenciones, la configuración y el historial de cierres. La simulación de la terminal calcula planes con saldo ficticio. El simulador de ejecuciones es exclusivo de las pruebas.

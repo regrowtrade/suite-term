@@ -1,5 +1,7 @@
 # Fase 2 · Boleta, revisión de riesgo y perfiles
 
+> Actualización de la [fase 5](fase-5.md): desde la fase 4, confirmar una simulación abre una posición virtual persistente. En este modo la referencia es el último precio y las opciones de trailing y descarga del perfil permanecen inactivas.
+
 ## Cómo preparar una entrada
 
 1. Comprueba **modo, cuenta, antigüedad de los datos y riesgo abierto** en la franja de seguridad. Desde **Emergencia y límites** puedes revisar las acciones pendientes y los límites vigentes. El cambio de modo queda en la cabecera.
@@ -7,7 +9,7 @@
 3. Elige **Por gatillo** para calcular la cantidad o **Por margen** para calcular el gatillo. El riesgo inicial y los parámetros de recompra proceden de la configuración del motor. El margen y el apalancamiento empiezan vacíos. Un perfil puede completar el apalancamiento.
 4. Revisa la entrada, las recompras, el precio promedio, la pata de cobertura y el TP inicial. Cuando se muestra el gráfico, los niveles previstos aparecen con trazo discontinuo. La estimación se solicita al motor tras 550 ms sin editar la boleta. Puedes actualizarla con **Recalcular plan**.
 5. **Revisar** solicita un nuevo cálculo y una propuesta de un único uso, válida 30 segundos. El diálogo distingue simulación de ejecución real y muestra el riesgo al gatillo. Se exige una aceptación adicional si cambia el saldo o los niveles, si el redondeo supera el objetivo o si se desactiva la cobertura.
-6. En simulación, **Confirmar simulación** comprueba el plan sin abrir una posición. En modo real, la acción de envío identifica dirección y destino. El motor revalida parámetros, cantidades, precios, cuenta y límites al ejecutar. Si no hay una respuesta verificable, comprueba el identificador en Binance y el estado del motor antes de decidir cómo proceder. Sigue vigente el [procedimiento de la fase 1](fase-1.md).
+6. En simulación, **Confirmar simulación** abre una posición virtual al precio del plan, incluso con entrada límite. En modo real, la acción de envío identifica dirección y destino. El motor revalida parámetros, cantidades, precios, cuenta y límites al ejecutar. Si no hay una respuesta verificable, comprueba el identificador en Binance y el estado del motor antes de decidir cómo proceder. Sigue vigente el [procedimiento de la fase 1](fase-1.md).
 
 ## Interpretación de los importes
 

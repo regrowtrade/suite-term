@@ -47,14 +47,15 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
-  const openPositionsCount = snapshot?.active_counts.positions ?? 0;
+  const counts = engineOnline && snapshot?.fresh ? snapshot.active_counts : null;
+  const openPositionsCount = counts?.positions;
 
   const menuItems = [
     {
       name: 'Terminal en vivo',
       path: '/terminal',
       icon: Terminal,
-      badge: openPositionsCount > 0 ? String(openPositionsCount) : null,
+      badge: openPositionsCount && openPositionsCount > 0 ? String(openPositionsCount) : null,
       badgeClass: 'chip-ok',
     },
     {
@@ -321,19 +322,19 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
                 <div className="grid grid-cols-3 divide-x divide-rule text-center">
                   <div className="py-2 px-1">
                     <span className="block measured text-sm text-ink">
-                      {snapshot?.active_counts.protections ?? 0}
+                      {counts?.protections ?? '—'}
                     </span>
                     <span className="text-[11px] text-muted">Prot.</span>
                   </div>
                   <div className="py-2 px-1">
                     <span className="block measured text-sm text-ink">
-                      {snapshot?.active_counts.hedges ?? 0}
+                      {counts?.hedges ?? '—'}
                     </span>
                     <span className="text-[11px] text-muted">Desm.</span>
                   </div>
                   <div className="py-2 px-1">
                     <span className="block measured text-sm text-ink">
-                      {snapshot?.active_counts.tp_monitors ?? 0}
+                      {counts?.tp_monitors ?? '—'}
                     </span>
                     <span className="text-[11px] text-muted">Auto-TP</span>
                   </div>
@@ -366,7 +367,7 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
                       Motor Python: <span className={engineOnline ? 'text-ok' : 'text-bad'}>{engineOnline ? 'En línea' : 'Sin conexión'}</span>
                     </p>
                     <p className="measured text-muted">
-                      Prot {snapshot?.active_counts.protections ?? 0} / Desm {snapshot?.active_counts.hedges ?? 0} / TP {snapshot?.active_counts.tp_monitors ?? 0}
+                      Prot {counts?.protections ?? '—'} / Desm {counts?.hedges ?? '—'} / TP {counts?.tp_monitors ?? '—'}
                     </p>
                   </Tooltip.Content>
                 </Tooltip.Portal>

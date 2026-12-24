@@ -91,10 +91,10 @@ async function run(browser, js, css, width) {
     else if (p.endsWith('/symbols')) json = {symbols:['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'].map(symbol => ({symbol,tickSize:'0.01',stepSize:'0.1',minQty:'0.1',minNotional:'5'}))};
     else if (p.endsWith('/market/quotes')) {
       const symbols = (url.searchParams.get('symbols') || '').split(',').filter(Boolean);
-      json = {quotes:symbols.map(symbol => ({symbol,price:100,time:Date.now()})),missing:[],as_of:Date.now()};
+      json = {quotes:symbols.map(symbol => ({symbol,price,time:Date.now()})),missing:[],as_of:Date.now()};
     } else if (p.includes('/orders/')) {
       const symbol = p.split('/').at(-1);
-      json = {symbol,dry_run:false,as_of:Date.now(),open_orders:[],open_algos:[],history:[],entries:[]};
+      json = {symbol,context:state.safety.context,dry_run:false,as_of:Date.now(),open_orders:[],open_algos:[],history:[],entries:[]};
     } else if (p.includes('/entry/')) {
       const body = req.postDataJSON();
       assert.equal(req.headers()['x-execution-context'], state.safety.context);
@@ -120,7 +120,7 @@ async function run(browser, js, css, width) {
         assert.equal(plan_id,`qa-${previews.length}`);
         assert.deepEqual(params,previews.at(-1));
         executions.push(body);
-        json = {...estimate(params), dry_run:true};
+        json = {...estimate(params), dry_run:true, simulation:{opened:true}};
       } else throw Error(p);
     } else if (req.method() !== 'GET') throw Error(p);
     return route.fulfill({json});
@@ -298,8 +298,8 @@ async function run(browser, js, css, width) {
 }
 
 async function waitForTicker(page, price) {
-  // El diálogo es modal: se espera la siguiente consulta automática del ticker.
-  await page.waitForResponse(r => r.url().includes('/ticker/'));
+  // El diálogo es modal: se espera la siguiente consulta agrupada.
+  await page.waitForResponse(r => r.url().includes('/market/quotes'));
   await page.waitForFunction(value => document.querySelector('[aria-label="Mercado seleccionado"] .text-base')?.textContent === String(value),price);
 }
 

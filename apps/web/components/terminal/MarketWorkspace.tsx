@@ -3,11 +3,10 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, CandlestickChart, RefreshCw, Keyboard } from 'lucide-react';
 import { engineApi, EngineSnapshot, SymbolInfo } from '@/app/lib/engineClient';
-import { quoteAgeSeconds, quoteIsFresh, useMarketQuotes } from '@/app/hooks/useMarketQuotes';
+import { quoteAgeSeconds, quoteIsFresh, type useMarketQuotes } from '@/app/hooks/useMarketQuotes';
 import { shortcutBlocked } from './shortcuts';
 import { amount } from './EntrySummary';
 
-const QUICK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT'];
 const SYMBOL_RE = /^[A-Z0-9]{2,20}USDT$/;
 
 interface MarketWorkspaceProps {
@@ -17,8 +16,7 @@ interface MarketWorkspaceProps {
   clock: number;
   ticker: { symbol: string; price: number; time: number } | null;
   livePrice: number | null;
-  refreshingTicker: boolean;
-  onRefreshTicker: () => void;
+  quotesState: ReturnType<typeof useMarketQuotes>;
   onApplySymbol: (symbol: string) => void;
   showChart: boolean;
   onToggleChart: () => void;
@@ -32,8 +30,8 @@ function formatQuotePrice(price: number): string {
 }
 
 export function MarketWorkspace({
-  symbol, engineOnline, snapshot, clock, ticker, livePrice, refreshingTicker,
-  onRefreshTicker, onApplySymbol, showChart, onToggleChart, onOpenShortcuts,
+  symbol, engineOnline, snapshot, clock, ticker, livePrice, quotesState,
+  onApplySymbol, showChart, onToggleChart, onOpenShortcuts,
 }: MarketWorkspaceProps) {
   const [input, setInput] = useState(symbol);
   const [lastSymbol, setLastSymbol] = useState(symbol);
@@ -90,15 +88,7 @@ export function MarketWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const openSymbols = useMemo(
-    () => (snapshot?.positions || []).filter((p) => p.long || p.short).map((p) => p.symbol),
-    [snapshot]
-  );
-  const watchSymbols = useMemo(
-    () => Array.from(new Set([symbol, ...openSymbols, ...QUICK_SYMBOLS])).slice(0, 16),
-    [symbol, openSymbols]
-  );
-  const quotesState = useMarketQuotes(watchSymbols, engineOnline);
+  const { watchSymbols, loading: refreshingTicker, refresh: onRefreshTicker } = quotesState;
   const verifiedTelemetry = engineOnline && snapshot?.fresh && snapshot.as_of
     && clock > 0 && Math.abs(clock - snapshot.as_of) < 12000;
   const openPositionsMap = useMemo(() => {
@@ -182,8 +172,8 @@ export function MarketWorkspace({
             Último: <span className="measured text-base">{ticker?.symbol === symbol ? ticker.price : '—'}</span>
             {' '}({age === null ? 'sin datos' : `${age} s`}){!livePrice && ' / Entrada bloqueada'}
           </span>
-          {snapshot?.positions.find((p) => p.symbol === symbol)?.markPrice != null && (
-            <span className="text-muted">Mark: <span className="measured text-ink">
+          {verifiedTelemetry && snapshot?.positions.find((p) => p.symbol === symbol)?.markPrice != null && (
+            <span className="text-muted">{snapshot.dry_run ? 'Referencia simulada' : 'Mark'}: <span className="measured text-ink">
               {snapshot.positions.find((p) => p.symbol === symbol)?.markPrice}</span>{' '}
               {engineOnline && snapshot.fresh && snapshot.as_of && clock
                 ? `(${Math.max(0, Math.floor((clock - snapshot.as_of) / 1000))} s)` : 'sin verificar'}
@@ -286,11 +276,26 @@ export function MarketWorkspace({
         })}
       </div>
 
-      <p className="border-t border-rule px-3 py-1.5 text-[11px] text-muted">
+      <div className="flex flex-wrap justify-between gap-1 border-t border-rule px-3 py-1.5 text-[11px] text-muted">
+        <p>
         {quotesState.error
           ? 'Cotizaciones del mercado sin verificar. La entrada permanece bloqueada hasta confirmar precio.'
           : `${anyFreshQuote ? 'Cotizaciones verificadas' : quotesState.loading ? 'Consultando cotizaciones…' : 'Cotizaciones sin confirmar'}${quoteAsOfAge !== null ? ` · última lectura hace ${quoteAsOfAge} s` : ''}`}
-      </p>
+        </p>
+        {snapshot?.display_reads && <details className="open:w-full">
+          <summary className="cursor-pointer text-ink-2">Diagnóstico de lecturas</summary>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {(['quotes', 'orders'] as const).map(key => {
+              const item = snapshot.display_reads![key];
+              return <div key={key} className="console-well px-3 py-2">
+                <p className="text-xs text-ink">{key === 'quotes' ? 'Cotizaciones' : 'Órdenes'} · {item.loads} {item.loads === 1 ? 'consulta' : 'consultas'}</p>
+                <p className="measured mt-1">{item.hits} en caché · {item.joined} agrupadas · {item.pending} en curso · {item.failures} fallidas</p>
+              </div>;
+            })}
+          </div>
+          <p className="mt-2">Totales del motor desde el arranque. Cada consulta de órdenes agrupa cuatro lecturas. Las verificaciones de ejecución son independientes.</p>
+        </details>}
+      </div>
     </section>
   );
 }

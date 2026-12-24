@@ -167,6 +167,7 @@ export interface EntryOperationSummary {
 }
 
 export interface SymbolOrdersResponse {
+  context?: string;
   symbol: string;
   dry_run: boolean;
   as_of: number;
@@ -315,6 +316,9 @@ export interface SimulationTrade {
 }
 
 export interface SimulationSnapshot {
+  stale_symbols?: string[];
+  awaiting_quotes?: string[];
+  oldest_price_at?: number | null;
   error?: string | null;
   initial_balance?: string;
   balance?: string;
@@ -336,6 +340,7 @@ export interface SimulationCloseRow {
   average_price: string;
   estimated_pnl: string;
   estimated_fee: string;
+  entry_fee?: string;
 }
 
 export interface SimulationClosePlan {
@@ -400,6 +405,9 @@ export type SafetyAction = Pick<SafetyPlan, 'rows'> & {
   updated_at: string;
 };
 export interface EngineSnapshot {
+  display_reads?: Record<'quotes' | 'orders', {
+    loads: number; hits: number; joined: number; failures: number; pending: number;
+  }>;
   profiles?: EntryProfiles | null;
   as_of: number | null;
   sent_at: number;
@@ -422,10 +430,10 @@ export interface EngineSnapshot {
   journal_link: { user_id: string | null; account_id: number | null };
   positions: PositionGroup[];
   active_counts: {
-    positions: number;
-    protections: number;
-    hedges: number;
-    tp_monitors: number;
+    positions: number | null;
+    protections: number | null;
+    hedges: number | null;
+    tp_monitors: number | null;
   };
   notifications: EngineNotification[];
   pending_entries: { client_id: string; symbol: string; status: string }[];

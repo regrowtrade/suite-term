@@ -17,6 +17,7 @@ import { SafetyCenter } from '@/components/terminal/SafetyCenter';
 import type { EntryEstimate, SafetyTarget } from '@/app/lib/engineClient';
 import { amount, EntrySummary } from '@/components/terminal/EntrySummary';
 import { MarketWorkspace } from '@/components/terminal/MarketWorkspace';
+import { useMarketQuotes, quoteIsFresh } from '@/app/hooks/useMarketQuotes';
 import { OrderCenter } from '@/components/terminal/OrderCenter';
 import { ShortcutHelp } from '@/components/terminal/ShortcutHelp';
 import { SessionPanel } from '@/components/terminal/SessionPanel';
@@ -108,16 +109,18 @@ function TerminalContent() {
   const [symbol, setSymbol] = useState(normalizedParam || 'BTCUSDT');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('entry');
   if (snapshot?.dry_run && activeTab !== 'entry') setActiveTab('entry');
-  const [ticker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
+  const [chartTicker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
   const [clock, setClock] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const age = ticker?.symbol === symbol && clock && ticker.time <= clock + 1500
-    ? Math.max(0, Math.floor((clock - ticker.time) / 1000)) : null;
-  const tickerPrice = ticker && age !== null && age < 10 ? ticker.price : null;
-  const [refreshingTicker, setRefreshingTicker] = useState(false);
+  const quotesState = useMarketQuotes(symbol, (snapshot?.positions ?? [])
+    .filter(p => p.long || p.short).map(p => p.symbol), engineOnline);
+  const quote = quotesState.quotes[symbol];
+  const ticker = showChart && chartTicker?.symbol === symbol && (!quote || chartTicker.time > quote.time)
+    ? chartTicker : quote ?? null;
+  const tickerPrice = ticker && !quotesState.error && quoteIsFresh(ticker, clock) ? ticker.price : null;
   const [pickedChartPrice, setPickedChartPrice] = useState<number | null>(null);
   const [preview, setPreview] = useState<{ symbol: string; lines: ChartPriceLineSpec[] } | null>(null);
   const [estimate, setEstimate] = useState<EntryEstimate | null>(null);
@@ -146,53 +149,13 @@ function TerminalContent() {
   );
 
   const ordersEnabled = engineOnline && !!snapshot && !snapshot.dry_run;
-  const symbolOrders = useSymbolOrders(symbol, ordersEnabled);
+  const symbolOrders = useSymbolOrders(symbol, ordersEnabled ? snapshot.safety.context : undefined);
   const symbolOrderBook = symbolOrders.data?.symbol === symbol ? symbolOrders.data : null;
   const ordersVerified = orderBookIsVerified(
     symbolOrderBook, symbolOrders.error, engineOnline, clock, symbol,
   );
 
-  // Precio ligero bajo demanda cuando el gráfico está oculto (1 petición ticker, 0 WebSocket de velas)
-  const fetchLightweightPrice = useCallback(
-    async (targetSym: string) => {
-      if (!engineOnline) return;
-      setRefreshingTicker(true);
-      try {
-        const res = await engineApi.getTicker(targetSym);
-        if (Number.isFinite(res.price) && res.price > 0) {
-          if (res.symbol === targetSym) setTicker(old => old?.symbol === targetSym && old.time > res.time ? old : res);
-        }
-      } catch {
-        // Silent fallback if engine offline or symbol invalid
-      } finally {
-        setRefreshingTicker(false);
-      }
-    },
-    [engineOnline]
-  );
-
-  useEffect(() => {
-    if (showChart || !engineOnline) return;
-    let cancelled = false;
-    const update = () => engineApi
-      .getTicker(symbol)
-      .then((res) => {
-        if (!cancelled && res.symbol === symbol && Number.isFinite(res.price) && res.price > 0) {
-          setTicker(old => old?.symbol === symbol && old.time > res.time ? old : res);
-        }
-      })
-      .catch(() => {
-        // Ignore
-      });
-    void update();
-    const timer = setInterval(update, 4000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [symbol, showChart, engineOnline]);
-
-  const livePrice = engineOnline && snapshot?.fresh ? tickerPrice : null;
+  const livePrice = verified ? tickerPrice : null;
   const plan = estimate?.symbol === symbol && activeTab === 'entry' && livePrice ? estimate : null;
 
   const chartLines = useMemo(() => {
@@ -449,8 +412,7 @@ function TerminalContent() {
         clock={clock}
         ticker={ticker}
         livePrice={livePrice}
-        refreshingTicker={refreshingTicker}
-        onRefreshTicker={() => void fetchLightweightPrice(symbol)}
+        quotesState={quotesState}
         onApplySymbol={applySymbol}
         showChart={showChart}
         onToggleChart={toggleChart}
@@ -472,13 +434,15 @@ function TerminalContent() {
               symbol={symbol}
               priceLines={chartLines}
               confirmedLabel={snapshot?.dry_run ? 'la cartera simulada' : 'Binance'}
-              onLastPrice={(sym, price, time) => { if (sym === symbol) setTicker({ symbol: sym, price, time }); }}
+              onLastPrice={(sym, price, time) => {
+                if (sym === symbol) setTicker(old => old?.symbol === sym && old.time > time ? old : { symbol: sym, price, time });
+              }}
               onSelectPrice={setPickedChartPrice}
             />
           )}
           {activeTab === 'entry' && <EntrySummary plan={verified ? plan : null} snapshot={verified ? snapshot : null} />}
           {snapshot?.dry_run && snapshot.simulation && (
-            <div id="simulation"><SimulationPanel /></div>
+            <div id="simulation"><SimulationPanel key={snapshot.safety.context} /></div>
           )}
           {!showChart && chartLines.length > 0 && (!plan || currentPosition) && (
             <div className="console-panel p-3 flex flex-wrap items-center gap-1.5 text-xs">
@@ -499,6 +463,7 @@ function TerminalContent() {
           )}
           <div id="orders">
             <OrderCenter
+              key={`${symbol}:${snapshot?.safety.context}`}
               symbol={symbol}
               clock={clock}
               engineOnline={engineOnline}
@@ -518,7 +483,7 @@ function TerminalContent() {
               onAction={handlePositionAction}
             />
             {snapshot && <p className="px-1 pt-2 text-xs text-muted">
-              Protecciones {snapshot.active_counts.protections} / Desmontes {snapshot.active_counts.hedges} / Auto-TP {snapshot.active_counts.tp_monitors}
+              Protecciones {verified ? snapshot.active_counts.protections : '—'} / Desmontes {verified ? snapshot.active_counts.hedges : '—'} / Auto-TP {verified ? snapshot.active_counts.tp_monitors : '—'}
             </p>}
           </div>
           {snapshot?.journal !== undefined && (

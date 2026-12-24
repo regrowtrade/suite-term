@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import os
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from uuid import uuid4
 from config import BASE_DIR, logger
@@ -189,6 +190,7 @@ def init_db():
                 PRIMARY KEY (session_id, client_id)
             )
         """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS session_client ON session_entries(client_id)")
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS journal_entries (
                 id TEXT PRIMARY KEY,
@@ -553,13 +555,12 @@ def get_setting(key: str, default=None):
         return row["value"] if row else default
 
 
-def set_setting(key: str, value):
-    with get_connection() as conn:
+def set_setting(key: str, value, *, connection=None):
+    with (nullcontext(connection) if connection is not None else get_connection()) as conn:
         conn.execute("""
             INSERT INTO settings (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value=excluded.value
         """, (key, str(value)))
-        conn.commit()
 
 
 def is_dry_run_mode(default_env: bool) -> bool:

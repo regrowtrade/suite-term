@@ -46,7 +46,7 @@ export function SimulationPanel() {
             <h2 className="flex items-center gap-2 text-sm font-medium text-ink">
               <FlaskConical size={15} className="text-accent" aria-hidden="true" /> Simulador
             </h2>
-            <span className="chip chip-accent">Cartera virtual · sin Binance</span>
+            <span className="chip chip-accent">Cartera virtual · sin órdenes reales</span>
             {feePct !== null && <span className="chip measured">Comisión {amount(feePct, 3)} % / lado</span>}
           </div>
           <button
@@ -60,6 +60,11 @@ export function SimulationPanel() {
         </div>
 
         <div className="space-y-3 p-4 text-xs">
+          {!!sim.stale_symbols?.length ? (
+            <p role="alert" className="text-accent">Precios sin verificar: {sim.stale_symbols.join(', ')}. Esperando cotizaciones públicas para valorar la cartera.</p>
+          ) : !!sim.awaiting_quotes?.length && (
+            <p role="status" className="text-accent">Valoración inicial al precio del plan en {sim.awaiting_quotes.join(', ')}. El cierre requiere una cotización pública.</p>
+          )}
           {sim.error && (
             <p role="alert" className="rounded-pill border border-bad bg-bad-soft px-3 py-2 text-bad">
               {sim.error}
@@ -88,8 +93,8 @@ export function SimulationPanel() {
           <p className="leading-relaxed text-muted">
             Saldo inicial {amount(sim.initial_balance, 2)} USDT · no realizado{' '}
             <span className="measured text-ink-2">{fresh ? amount(account?.unrealizedProfit, 2) : '—'} USDT</span>.
-            Precios públicos de mercado; ejecución simulada al tocar límites y al gatillo. Comisión fija por lado,
-            sin financiación ni deslizamiento. No envía órdenes reales.
+            La entrada se simula de inmediato al precio del plan. El disponible descuenta margen para recompras y cobertura.
+            El último precio público activa las salidas; la cobertura cierra la posición. Sin financiación ni deslizamiento.
           </p>
 
           <div className="overflow-hidden rounded-pill border border-rule">
@@ -106,11 +111,13 @@ export function SimulationPanel() {
                   <div key={order.id} data-sim-order-id={order.id} className="space-y-1 px-4 py-2">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="measured text-ink">#{order.id}</span>
+                      <span className="measured text-ink">{order.symbol}</span>
                       <span className="chip">{order.role_label}</span>
                       <span className={`chip ${order.side === 'BUY' ? 'chip-ok' : order.side === 'SELL' ? 'chip-bad' : ''}`}>
                         {order.side ?? '—'}
                       </span>
-                      {order.position_side && <span className="chip measured">{order.position_side}</span>}
+                      {order.role === 'coverage' ? <span className="chip">Cierre al gatillo</span>
+                        : order.position_side && <span className="chip measured">{order.position_side}</span>}
                       <span className="text-muted">{order.type ?? 'Tipo —'}</span>
                       <span className="chip chip-cool ml-auto">{order.status === 'NEW' ? 'Simulada abierta' : order.status}</span>
                     </div>
@@ -130,7 +137,7 @@ export function SimulationPanel() {
               Operaciones cerradas en la cartera simulada
             </p>
             {trades.length === 0 ? (
-              <p className="px-4 py-2.5 text-muted">Sin operaciones cerradas en la cartera simulada.</p>
+              <p className="px-4 py-2.5 text-muted">{fresh ? 'Sin operaciones cerradas en la cartera simulada.' : 'Historial sin confirmar.'}</p>
             ) : (
               <div className="divide-y divide-rule">
                 {trades.slice(0, 10).map((trade: SimulationTrade) => {
@@ -216,7 +223,11 @@ function ResetSimulationDialog({
     setBusy(true);
     setError('');
     try {
-      await engineApi.resetSimulation(RESET_PHRASE, context);
+      const response = await engineApi.resetSimulation(RESET_PHRASE, context);
+      if (!response.ok || response.simulation?.balance !== response.simulation?.initial_balance
+          || !response.simulation?.balance || response.session?.entries !== 0) {
+        throw new Error('Reinicio sin verificar. Comprueba el estado antes de repetir.');
+      }
       await onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo reiniciar la cartera simulada.');

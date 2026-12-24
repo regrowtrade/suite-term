@@ -65,7 +65,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
   const watchdog = snapshot?.watchdog;
   const binanceOk = engineOnline && watchdog?.status === 'ok';
   const binanceDown = engineOnline && (watchdog?.status === 'down' || watchdog?.status === 'degraded');
-  const unrealized = snapshot?.account?.unrealizedProfit ?? 0;
+  const unrealized = snapshot?.account?.unrealizedProfit;
   const [controlError, setControlError] = useState('');
 
   async function handleToggleVigilante() {
@@ -235,10 +235,10 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               )}
             </div>
 
-            {snapshot?.account && engineOnline && snapshot.fresh ? (
+            {snapshot?.account && engineOnline && snapshot.fresh && unrealized != null && Number.isFinite(unrealized) ? (
               <div className="hidden xl:flex items-center gap-2 px-3 py-1.5">
                 <Wallet size={12} className="text-cool shrink-0" aria-hidden="true" />
-                <span className="measured text-ink text-xs" title="Balance Binance Futures">
+                <span className="measured text-ink text-xs" title={snapshot.dry_run ? 'Saldo simulado' : 'Balance Binance Futures'}>
                   ${snapshot.account.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
                 <span

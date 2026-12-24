@@ -30,6 +30,7 @@ import order_center
 import sessions
 import journal as journal_log
 import simulator
+import display_reads
 
 from config import (
     ENGINE_API_SECRET,
@@ -38,7 +39,6 @@ from config import (
     ALLOW_LIVE_TRADING,
     BINANCE_CONFIGURED,
     DRY_RUN,
-    DRY_RUN_BALANCE,
     LOG_BUFFER,
     logger,
     register_log_listener,
@@ -149,9 +149,10 @@ async def build_simulated_snapshot() -> dict:
         sim_error = "El estado de la cartera simulada no se puede leer."
     account = view["account"] if view else None
     positions = view["positions"] if view else []
-    fresh = view is not None
-    now_ms = int(time.time() * 1000) if fresh else None
-    ctx = risk.context()
+    fresh = view is not None and not view["simulation"]["stale_symbols"]
+    now_ms = int(time.time() * 1000) if view else None
+    if view and view["simulation"]["oldest_price_at"] is not None:
+        now_ms = min(now_ms, view["simulation"]["oldest_price_at"])
     pending = db.safety_actions(risk.account(), pending=True)
     history = db.safety_actions(risk.account())
     profiles = entry_profiles.read()
@@ -161,11 +162,12 @@ async def build_simulated_snapshot() -> dict:
     )
     return {
         "dry_run": True,
+        "display_reads": display_reads.stats(),
         "fresh": fresh, "as_of": now_ms, "sent_at": int(time.time() * 1000),
         "safety": {
             **risk.settings(),
             "actions": pending + [a for a in history if a not in pending][:3],
-            "exposure": view["exposure"] if view else None,
+            "exposure": view["exposure"] if fresh else None,
         },
         "watchdog": get_watchdog_state(),
         "account": account,
@@ -175,9 +177,8 @@ async def build_simulated_snapshot() -> dict:
         "radar_config": load_radar_config(),
         "journal_link": get_linked_journal_target(),
         "positions": positions,
-        "active_counts": view["active_counts"] if view else {
-            "positions": 0, "protections": 0, "hedges": 0, "tp_monitors": 0,
-        },
+        "active_counts": view["active_counts"] if view else dict.fromkeys(
+            ("positions", "protections", "hedges", "tp_monitors")),
         "notifications": get_notifications(40),
         "working_entries": [],
         "pending_entries": [],
@@ -197,21 +198,19 @@ async def build_live_snapshot() -> dict:
     if dry:
         return await build_simulated_snapshot()
     session = risk.context()
-    tracked = db.tracked_entries()
-    tracked_ids = {(op["symbol"], op["client_id"]) for op in tracked}
     async with snapshot_lock:
+        if session != risk.context():
+            raise HTTPException(409, "Actualizando modo.")
+        tracked = db.tracked_entries()
+        tracked_ids = {(op["symbol"], op["client_id"]) for op in tracked}
         if session != snapshot_context:
             snapshot_account_data = snapshot_time = None
             snapshot_context = session
         if snapshot_account_data is None or time.monotonic() >= snapshot_valid_until:
             try:
                 started = int(time.time() * 1000)
-                if dry:
-                    account = {"walletBalance": DRY_RUN_BALANCE, "availableBalance": DRY_RUN_BALANCE,
-                               "marginBalance": DRY_RUN_BALANCE, "initialMargin": 0,
-                               "unrealizedProfit": 0, "marginRatio": 0}
-                    positions, open_orders, algos = [], [], []
-                elif BINANCE_CONFIGURED:
+                generation = display_reads.orders.generation
+                if BINANCE_CONFIGURED:
                     account, positions = await asyncio.gather(
                         async_get_account_summary(), async_get_all_active_positions())
                     symbols = {position["symbol"] for position in positions}
@@ -227,10 +226,12 @@ async def build_live_snapshot() -> dict:
                         algos = [a for group in algos_by_symbol for a in group]
                 else:
                     raise RuntimeError("Sin acceso a Binance.")
-                if session != risk.context():
-                    raise RuntimeError("Cambio de sesión.")
+                if session != risk.context() or generation != display_reads.orders.generation:
+                    raise HTTPException(409, "La cuenta cambió durante la lectura.")
                 snapshot_account_data = account, positions, open_orders, algos, True
                 snapshot_time = started
+            except HTTPException:
+                raise
             except Exception:
                 data = snapshot_account_data or (None, [], [], [], False)
                 snapshot_account_data = (*data[:4], False)
@@ -325,6 +326,7 @@ async def build_live_snapshot() -> dict:
             item["phase"] = "REVIEW"
     return {
         "dry_run": dry,
+        "display_reads": display_reads.stats(),
         "fresh": fresh, "as_of": snapshot_time, "sent_at": int(time.time() * 1000),
         "safety": {**risk.settings(), "actions": pending + [a for a in history if a not in pending][:3],
                    "exposure": risk.exposure(positions, protections.values(), algos, open_orders) if fresh else None},
@@ -337,7 +339,7 @@ async def build_live_snapshot() -> dict:
         "journal_link": get_linked_journal_target(),
         "positions": list(by_symbol.values()),
         "active_counts": {
-            "positions": len(positions),
+            "positions": len(positions) if snapshot_time is not None else None,
             "protections": len(protections),
             "hedges": len(hedges),
             "tp_monitors": len(tps),
@@ -345,7 +347,7 @@ async def build_live_snapshot() -> dict:
         "notifications": get_notifications(40),
         "simulation": None,
         "session": risk.session_status(
-            account.get("walletBalance") if fresh and account else None,
+            account.get("walletExact", account.get("walletBalance")) if fresh and account else None,
             account.get("availableBalance") if fresh and account else None,
         ),
         "journal": journal_log.recent(risk.account(), 30),
@@ -384,6 +386,7 @@ async def simulation_task():
     while True:
         try:
             if is_dry_run_mode(DRY_RUN):
+                context = risk.context()
                 symbols = simulator.active_symbols()
                 if symbols:
                     try:
@@ -391,7 +394,7 @@ async def simulation_task():
                     except Exception as exc:
                         logger.debug("[Simulador] Cotizaciones sin confirmar: %s", type(exc).__name__)
                         quotes = None
-                    if quotes and quotes.get("quotes"):
+                    if quotes and quotes.get("quotes") and context == risk.context():
                         events = await simulator.process_quotes(quotes["quotes"], risk.account())
                         for item in events:
                             await event_bus.emit(
@@ -413,6 +416,8 @@ async def lifespan(_app: FastAPI):
     entry_lock = asyncio.Lock()
     snapshot_lock = asyncio.Lock()
     simulator.gate = asyncio.Lock()
+    display_reads.orders.invalidate()
+    display_reads.quotes.invalidate()
     snapshot_account_data = None
     ws_tickets.clear()
     init_db()
@@ -501,6 +506,7 @@ async def guarded_write(x_execution_context: str = Header()):
             yield
         finally:
             snapshot_valid_until = 0
+            display_reads.orders.invalidate()
 
 
 write = [Depends(verify_auth), Depends(guarded_write)]
@@ -675,7 +681,14 @@ async def get_market_quotes(symbols: str = ""):
 @app.get("/api/orders/{symbol}", dependencies=[Depends(verify_auth)])
 async def get_symbol_orders(symbol: str):
     try:
-        return await order_center.fetch_symbol_orders(symbol)
+        ctx = risk.context()
+        if is_dry_run_mode(DRY_RUN):
+            return await order_center.fetch_symbol_orders(symbol)
+        sym = normalize_symbol(symbol)
+        data = await display_reads.orders.read((ctx, sym), lambda: order_center.fetch_symbol_orders(sym))
+        if ctx != risk.context() or data["dry_run"]:
+            raise HTTPException(409, "Cambió la cuenta durante la lectura.")
+        return {**data, "context": ctx}
     except HTTPException:
         raise
     except ValueError as exc:
@@ -805,6 +818,8 @@ async def entry_execute(req: EntryExecuteRequest):
 
         if not client_id:
             raise HTTPException(422, "Falta identificador de solicitud.")
+        if sessions.already_recorded(client_id):
+            raise HTTPException(409, "Solicitud repetida. Comprueba el diario antes de continuar.")
         approved = risk.consume(req.plan_id, "entry", req.model_dump(exclude={"plan_id", "request_id"}))
         plan = await _compute_entry_plan(req)
         if approved != plan:
@@ -815,6 +830,8 @@ async def entry_execute(req: EntryExecuteRequest):
         if not is_dry_run_mode(DRY_RUN):
             return await submit_live_entry(req, request, client_id, plan)
 
+        if req.trailing or req.unload:
+            raise HTTPException(409, "El simulador no ejecuta trailing ni descarga. Revisa la boleta.")
         try:
             simulated = await simulator.open_entry(plan, req, client_id, risk.account())
         except ValueError as exc:
@@ -1194,7 +1211,7 @@ async def _confirmed_session_wallet():
         raise HTTPException(503, "El saldo de Binance no está configurado.")
     try:
         summary = await async_get_account_summary()
-        wallet = summary.get("walletBalance")
+        wallet = summary.get("walletExact", summary.get("walletBalance"))
         if wallet is None or not risk.d(wallet).is_finite():
             raise ValueError
         return wallet
@@ -1206,16 +1223,17 @@ async def _confirmed_session_wallet():
 async def api_session_reset(req: SessionResetRequest):
     wallet = await _confirmed_session_wallet()
     try:
-        view = sessions.reset(risk.account(), wallet, req.confirmation)
+        with db.get_connection() as conn:
+            view = sessions.reset(risk.account(), wallet, req.confirmation, connection=conn)
+            journal_log.record(
+                risk.account(), "SESSION", "warning", "Nueva sesión iniciada",
+                f"Línea base {risk._money_text(risk.d(wallet))} USDT · jornada UTC {view['date']}.",
+                payload={"event": "SESSION_RESET", "session_id": view["id"]}, connection=conn,
+            )
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    journal_log.record(
-        risk.account(), "SESSION", "warning", "Nueva sesión iniciada",
-        f"Línea base {risk._money_text(risk.d(wallet))} USDT · jornada UTC {view['date']}.",
-        payload={"event": "SESSION_RESET", "session_id": view["id"]},
-    )
     risk.invalidate()
     return {"ok": True, "session": risk.session_status(wallet)}
 
@@ -1237,7 +1255,7 @@ async def api_simulation_close_execute(req: SimCloseExecuteRequest):
         raise HTTPException(409, "El cierre simulado solo está disponible en modo simulación.")
     plan = risk.consume(req.plan_id, "sim_close", None)
     try:
-        return await simulator.execute_close(plan["rows"], risk.account())
+        return await simulator.execute_close(plan["rows"], risk.account(), scope=plan["scope"])
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

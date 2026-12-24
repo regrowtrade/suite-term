@@ -5,6 +5,7 @@ sustituye a la sincronización con Neon y no envía nada a Binance.
 """
 import json
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -16,11 +17,11 @@ RECORDED_CATEGORIES = {"ENTRY", "PROTECTION", "HEDGE", "TP", "SAFETY", "RISK", "
 MAX_ENTRIES = 500
 
 
-def record(account, category, severity, title, detail, *, symbol=None, payload=None, created_at=None):
+def record(account, category, severity, title, detail, *, symbol=None, payload=None, created_at=None, connection=None):
     now = created_at or datetime.now(timezone.utc).isoformat()
     payload_json = json.dumps(payload or {}, allow_nan=False, default=str)
     entry_id = uuid4().hex
-    with db.get_connection() as conn:
+    with (nullcontext(connection) if connection is not None else db.get_connection()) as conn:
         conn.execute(
             """INSERT INTO journal_entries
                (id, account, category, severity, symbol, title, detail, payload, created_at)
@@ -34,7 +35,6 @@ def record(account, category, severity, title, detail, *, symbol=None, payload=N
                )""",
             (account, account, MAX_ENTRIES),
         )
-        conn.commit()
     return entry_id
 
 

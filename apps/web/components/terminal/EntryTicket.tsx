@@ -104,6 +104,7 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
   };
   const inputs: EntryInputs = {
     ...prefs, symbol, direction:side, auto_protect:protect, entry_price:type === 'LIMIT' ? Number(entry) : null,
+    ...(snapshot.dry_run ? { trailing: false, unload: false, working_type: 'CONTRACT_PRICE' as const } : {}),
     ...(byTrigger ? {trigger_price:Number(trigger)} : {margin_usdt:Number(margin)}),
   };
   const unavailable = !engineOnline || !snapshot.fresh || !snapshot.as_of || Math.abs(clock - snapshot.as_of) >= 12000
@@ -158,10 +159,8 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
       const order = res.order as { status?: string; executedQty?: string; orderId?: number; symbol?: string; clientOrderId?: string } | undefined;
       const simulated = res.simulation as { opened?: boolean } | undefined;
       if (res.dry_run === true && snapshot.dry_run && res.symbol === symbol && res.direction === side &&
-          res.entry_qty === plan.entry_qty) {
-        setFeedback(simulated?.opened
-          ? `Plan simulado para ${symbol}. Posición ${side} abierta en la cartera virtual.`
-          : `Plan simulado para ${symbol}. No se abrió ninguna posición.`);
+          res.entry_qty === plan.entry_qty && simulated?.opened === true) {
+        setFeedback(`Plan simulado para ${symbol}. Posición ${side} abierta en la cartera virtual.`);
       }
       else if (res.dry_run === false && !snapshot.dry_run && order?.status && order.orderId &&
           order.symbol === symbol && order.clientOrderId === id.replaceAll('-', ''))
@@ -225,7 +224,8 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
           if (!enabled && !validDist) setDistance(String(cfg.dist_pct));
           setProtect(enabled);
         }}/>
-        {protect && <select aria-label="Referencia del gatillo" value={working} className="console-input px-2"
+        {protect && snapshot.dry_run && <span className="text-muted">Último precio</span>}
+        {protect && !snapshot.dry_run && <select aria-label="Referencia del gatillo" value={working} className="console-input px-2"
           onChange={e => setWorking(e.target.value as EntryPreferences['working_type'])}>
           <option value="MARK_PRICE">Mark Price</option><option value="CONTRACT_PRICE">Last Price</option>
         </select>}
@@ -242,7 +242,7 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
           </div>
           <Numeric label="Distancia" value={distance} set={setDistance} unit="%" disabled={!count}/>
         </div>
-        <details>
+        {snapshot.dry_run ? <p className="text-muted">En simulación, el gatillo cierra la posición. El trailing y la descarga del perfil quedan inactivos.</p> : <details>
           <summary className="cursor-pointer text-ink-2">Gestión de salida <span className="ml-1 text-cool">
             {trailing && 'Trailing'}{trailing && unload && ' / '}{unload && 'Descarga'}</span></summary>
           <div className="space-y-2 pt-3">
@@ -251,7 +251,7 @@ export function EntryTicket({symbol, livePrice, priceTime, pickedChartPrice, occ
             <div><Switch label="Descargar recompras en equilibrio" tone="cyan" checked={unload} onChange={setUnload} disabled={!count}/></div>
             {unload && <p className="text-muted">Descarga automática del exceso con costes estimados. Durante el rearme la cobertura puede superar la posición.</p>}
           </div>
-        </details>
+        </details>}
       </> : <p role="alert" className="text-accent">Entrada sin cobertura, recompras ni TP automático. La pérdida puede superar el objetivo.</p>}
     </div>
     {feedback && <p role="status" className="text-accent break-words">{feedback}</p>}
@@ -364,13 +364,14 @@ function Review({plan, snapshot, livePrice, changed, clock, submit, close}: {
     </header>
     <div className="space-y-3 px-4 pb-4 pt-1">
       {changed && <p className="mt-2 text-accent">Cambió el saldo o el plan desde la estimación inicial. Comprueba los importes.</p>}
-      <PlanRows plan={plan}/>
+      {snapshot.dry_run && <p className="text-accent">Entrada virtual inmediata al precio del plan{plan.order_type === 'LIMIT' ? ', sin esperar el cruce del límite' : ''}. {plan.auto_protect && 'Al alcanzar el gatillo se cierra la posición sin abrir otra pata.'}</p>}
+      <PlanRows plan={plan} simulated={snapshot.dry_run}/>
       <Totals plan={plan}/>
       {plan.auto_protect ? <div className="space-y-1 text-muted">
         <p className="flex gap-1.5 items-center text-cool"><ShieldCheck size={15}/> Cobertura prevista por {plan.working_type === 'MARK_PRICE' ? 'Mark Price' : 'Last Price'}</p>
         {plan.trailing && <p>Trailing asistido: alerta a {amount(plan.entry_price + 1.2 * (plan.entry_price - plan.trigger_price))}. Ajuste manual.</p>}
         {plan.unload && <p>Descarga automática en equilibrio. Base a conservar: {plan.entry_qty}.</p>}
-        <p>La cobertura puede superar la posición antes de completar las recompras. El riesgo al gatillo excluye comisiones, financiación y deslizamiento. La pérdida puede ser mayor.</p>
+        <p>{!snapshot.dry_run && 'La cobertura puede superar la posición antes de completar las recompras. '}El riesgo al gatillo excluye comisiones, financiación y deslizamiento. La pérdida puede ser mayor.</p>
       </div> : <p className="text-bad">Sin cobertura, recompras ni TP automático. La pérdida no está limitada al objetivo.</p>}
       {!snapshot.dry_run && <p>Al confirmar, el motor solicitará {plan.leverage}× para {plan.symbol} y enviará la orden si supera los controles de riesgo.</p>}
       {plan.summary?.over_target && <p className="text-bad">El riesgo al gatillo supera el objetivo por el redondeo del contrato.</p>}

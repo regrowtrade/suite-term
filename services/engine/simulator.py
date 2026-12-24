@@ -8,6 +8,7 @@ etiquetan como simulación en la terminal.
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
@@ -27,6 +28,14 @@ gate = asyncio.Lock()
 
 class SimulationCorrupt(ValueError):
     pass
+
+
+@asynccontextmanager
+async def _transaction():
+    """Cartera, contador y diario se confirman o revierten juntos, sin I/O de red."""
+    async with gate:
+        with db.get_connection() as conn:
+            yield conn
 
 
 def _d(value):
@@ -84,22 +93,49 @@ def _validate_state(state):
         raise SimulationCorrupt("Estado de simulación ilegible.")
     try:
         fee = _d(state.get("fee_rate"))
-        balance = _d(state.get("balance"))
+        _d(state.get("balance"))
         initial = _d(state.get("initial_balance"))
-        int(state.get("seq", 0))
-    except (ValueError, TypeError) as exc:
+        if type(state["seq"]) is not int or state["seq"] < 0:
+            raise ValueError
+    except (KeyError, ValueError, TypeError) as exc:
         raise SimulationCorrupt("Estado de simulación ilegible.") from exc
-    if fee < 0 or balance < 0 or initial <= 0:
+    if fee != DEFAULT_FEE_RATE or initial <= 0:
         raise SimulationCorrupt("Estado de simulación ilegible.")
+    seen = set()
     for pos in state["positions"]:
         try:
-            if not pos.get("symbol") or pos.get("direction") not in ("LONG", "SHORT"):
+            if (not isinstance(pos, dict) or not pos.get("symbol") or pos["symbol"] in seen
+                    or pos.get("direction") not in ("LONG", "SHORT") or not pos.get("entry_client_id")
+                    or min(_d(pos[k]) for k in ("qty", "avg_price", "leverage")) <= 0):
                 raise ValueError
-            _d(pos["qty"])
-            _d(pos["avg_price"])
-            _d(pos["leverage"])
+            seen.add(pos["symbol"])
+            _mark_price(state, pos)
         except (KeyError, ValueError, TypeError) as exc:
             raise SimulationCorrupt("Estado de simulación ilegible.") from exc
+    ids = set()
+    try:
+        for order in state["orders"]:
+            if (not isinstance(order, dict) or type(order["id"]) is not int
+                    or not 0 < order["id"] <= state["seq"] or order["id"] in ids
+                    or order["status"] not in ("NEW", "FILLED", "CANCELED")
+                    or order["role"] not in ROLE_LABELS or _d(order["quantity"]) <= 0):
+                raise ValueError
+            ids.add(order["id"])
+            if order["status"] == "NEW":
+                if order["symbol"] not in seen or order["role"] == "entry":
+                    raise ValueError
+                if _d(order["trigger_price"] if order["role"] == "coverage" else order["price"]) <= 0:
+                    raise ValueError
+        for pos in state["positions"]:
+            coverage = _orders_for(state, pos["symbol"], "coverage", open_only=True)
+            if pos.get("auto_protect"):
+                if (len(coverage) != 1 or coverage[0]["trigger_price"] != pos["trigger_price"]
+                        or _d(coverage[0]["quantity"]) != _d(pos["qty"])):
+                    raise ValueError
+            elif pos.get("trigger_price") or _orders_for(state, pos["symbol"], open_only=True):
+                raise ValueError
+    except (KeyError, ValueError, TypeError) as exc:
+        raise SimulationCorrupt("Órdenes simuladas sin verificar.") from exc
     return state
 
 
@@ -122,8 +158,13 @@ def _load_or_create():
     return state
 
 
-def _save_state(state):
-    db.set_setting(STATE_KEY, json.dumps(state, allow_nan=False))
+def _save_state(state, connection=None):
+    # Acotar histórico sin eliminar órdenes abiertas.
+    if len(state["orders"]) > 200:
+        past = sorted((o for o in state["orders"] if o["status"] != "NEW"),
+                      key=lambda o: (o["updated_at"], o["id"]))[-200:]
+        state["orders"] = past + [o for o in state["orders"] if o["status"] == "NEW"]
+    db.set_setting(STATE_KEY, json.dumps(state, allow_nan=False), connection=connection)
 
 
 def _position(state, symbol):
@@ -132,14 +173,26 @@ def _position(state, symbol):
 
 def _mark_price(state, pos):
     cached = state["last_prices"].get(pos["symbol"])
-    if isinstance(cached, dict):
-        try:
-            price = _d(cached.get("price"))
-            if price > 0:
-                return price
-        except ValueError:
-            pass
-    return _d(pos["avg_price"])
+    if isinstance(cached, dict) and isinstance(cached.get("time"), int) and _d(cached.get("price")) > 0:
+        return _d(cached["price"])
+    raise SimulationCorrupt("Precio de la cartera virtual ilegible.")
+
+
+def _fresh_mark(state, pos):
+    row = state["last_prices"][pos["symbol"]]
+    if row.get("source") != "market" or not -1500 <= _now_ms() - row["time"] < 10000:
+        raise ValueError(f"{pos['symbol']}: espera una cotización pública reciente para cerrar.")
+    return _mark_price(state, pos)
+
+
+def _reserved_plan(state, pos):
+    qty = _d(pos["qty"])
+    cost = qty * _d(pos["avg_price"])
+    for order in _orders_for(state, pos["symbol"], "rebuy", open_only=True):
+        qty += _d(order["quantity"])
+        cost += _d(order["quantity"]) * _d(order["price"])
+    opposite = qty * _d(pos["trigger_price"]) if pos.get("trigger_price") else Decimal(0)
+    return (cost + opposite) / _d(pos["leverage"]), abs(cost - opposite)
 
 
 def _sign(direction):
@@ -156,7 +209,7 @@ def _account_snapshot(state):
     unrealized = Decimal(0)
     for pos in state["positions"]:
         mark = _mark_price(state, pos)
-        initial_margin += _d(pos["qty"]) * _d(pos["avg_price"]) / _d(pos["leverage"])
+        initial_margin += _reserved_plan(state, pos)[0]
         unrealized += _unrealized(pos, mark)
     margin_balance = wallet + unrealized
     available = max(Decimal(0), margin_balance - initial_margin)
@@ -183,7 +236,7 @@ def _exposure(state):
         if not trigger or _d(trigger) <= 0:
             unknown = True
         else:
-            risk += max(Decimal(0), abs(_d(pos["avg_price"]) - _d(trigger)) * _d(pos["qty"]))
+            risk += _reserved_plan(state, pos)[1]
     return {
         "gross": _fmt(gross),
         "net": _fmt(net),
@@ -246,7 +299,7 @@ def _positions_snapshot(state):
                 "symbol": symbol,
                 "direction": direction,
                 "risk_pct": float(pos.get("risk_pct", 0) or 0),
-                "risk_usd": float(_q(max(Decimal(0), abs(avg - trigger) * qty))),
+                "risk_usd": float(_q(_reserved_plan(state, pos)[1])),
                 "dist_pct": float(pos.get("dist_pct", 0) or 0),
                 "num_recompras": int(pos.get("num_recompras", 0) or 0),
                 "entry_price": float(_d(pos.get("entry_price", avg))),
@@ -309,6 +362,9 @@ def _positions_snapshot(state):
 
 def snapshot_view():
     state = _load_or_create()
+    now = _now_ms()
+    prices = {p["symbol"]: state["last_prices"][p["symbol"]] for p in state["positions"]}
+    stale = [symbol for symbol, row in prices.items() if not -1500 <= now - row["time"] < 10000]
     account = _account_snapshot(state)
     positions = _positions_snapshot(state)
     orders = sorted(state["orders"], key=lambda o: (o.get("updated_at") or 0, o.get("id") or 0), reverse=True)
@@ -324,6 +380,9 @@ def snapshot_view():
             "tp_monitors": sum(1 for p in positions if p.get("tp")),
         },
         "simulation": {
+            "stale_symbols": stale,
+            "awaiting_quotes": [sym for sym, row in prices.items() if row.get("source") != "market"],
+            "oldest_price_at": min((row["time"] for row in prices.values()), default=None),
             "initial_balance": str(state["initial_balance"]),
             "balance": str(state["balance"]),
             "equity": _fmt(_d(account["marginBalance"])),
@@ -430,7 +489,7 @@ def _cancel_remaining(state, symbol, now_ms, reason="CANCELED"):
             order["updated_at"] = now_ms
 
 
-def _apply_full_close(state, pos, exit_price, reason, now_ms, account, *, order=None):
+def _apply_full_close(state, pos, exit_price, reason, now_ms, account, *, order=None, connection):
     qty = _d(pos["qty"])
     trade, _, _ = _record_trade(state, pos, qty, exit_price, reason, now_ms)
     if order is not None:
@@ -439,13 +498,14 @@ def _apply_full_close(state, pos, exit_price, reason, now_ms, account, *, order=
         order["average_price"] = _fmt(exit_price)
         order["updated_at"] = now_ms
     state["positions"].remove(pos)
+    state["last_prices"].pop(pos["symbol"], None)
     _cancel_remaining(state, pos["symbol"], now_ms)
     label = {"TP": "TP simulado ejecutado", "SL": "Cobertura simulada ejecutada",
              "MANUAL": "Cierre simulado ejecutado"}.get(reason, f"Cierre simulado {reason}")
     detail = f"{pos['direction']} {_fmt(qty)} {pos['symbol']} @ {_fmt(exit_price)} · neto {trade['net_pnl']} USDT (simulación)."
     journal.record(
         account, "SIMULATION", "warning" if reason == "SL" else "success", label, detail,
-        symbol=pos["symbol"], payload={"event": f"SIM_CLOSE_{reason}", "trade": trade},
+        symbol=pos["symbol"], payload={"event": f"SIM_CLOSE_{reason}", "trade": trade}, connection=connection,
     )
     return {
         "severity": "warning" if reason == "SL" else "success",
@@ -454,12 +514,12 @@ def _apply_full_close(state, pos, exit_price, reason, now_ms, account, *, order=
     }
 
 
-def _process_tick(state, pos, price, now_ms, account):
+def _process_tick(state, pos, price, now_ms, account, connection):
     """Procesa un precio para una posición existente. Devuelve eventos."""
     events = []
     symbol = pos["symbol"]
     price = _d(price)
-    state["last_prices"][symbol] = {"price": _fmt(price), "time": now_ms}
+    state["last_prices"][symbol] = {"price": _fmt(price), "time": now_ms, "source": "market"}
     pos["updated_at"] = now_ms
     fee_rate = _d(state["fee_rate"])
 
@@ -490,6 +550,7 @@ def _process_tick(state, pos, price, now_ms, account):
         journal.record(
             account, "SIMULATION", "info", "Recompra simulada ejecutada", detail,
             symbol=symbol, payload={"event": "SIM_REBUY_FILLED", "price": _fmt(limit_price), "qty": _fmt(fill_qty)},
+            connection=connection,
         )
         events.append({
             "severity": "info", "title": "Recompra simulada ejecutada", "message": detail,
@@ -504,7 +565,7 @@ def _process_tick(state, pos, price, now_ms, account):
             exit_price = min(price, trigger_price) if pos["direction"] == "LONG" else max(price, trigger_price)
             coverage = next(iter(_orders_for(state, symbol, "coverage", open_only=True)), None)
             events.append(_apply_full_close(
-                state, pos, exit_price, "SL", now_ms, account, order=coverage,
+                state, pos, exit_price, "SL", now_ms, account, order=coverage, connection=connection,
             ))
             return events
 
@@ -514,13 +575,13 @@ def _process_tick(state, pos, price, now_ms, account):
         tp_hit = price >= tp_price if pos["direction"] == "LONG" else price <= tp_price
         if tp_hit:
             events.append(_apply_full_close(
-                state, pos, tp_price, "TP", now_ms, account, order=tp_order,
+                state, pos, tp_price, "TP", now_ms, account, order=tp_order, connection=connection,
             ))
     return events
 
 
 async def open_entry(plan, req, client_id, account="Simulación"):
-    async with gate:
+    async with _transaction() as conn:
         state = _load_or_create()
         symbol = plan["symbol"]
         if _position(state, symbol):
@@ -557,7 +618,7 @@ async def open_entry(plan, req, client_id, account="Simulación"):
             "entry_client_id": client_id,
         }
         state["positions"].append(pos)
-        state["last_prices"][symbol] = {"price": _fmt(entry), "time": now}
+        state["last_prices"][symbol] = {"price": _fmt(entry), "time": now, "source": "fill"}
         side = "BUY" if direction == "LONG" else "SELL"
         opposite = "SELL" if direction == "LONG" else "BUY"
         _new_order(
@@ -586,14 +647,15 @@ async def open_entry(plan, req, client_id, account="Simulación"):
                     position_side=direction, type="LIMIT", status="NEW", price=_fmt(_q(clean_tp["price"])),
                     trigger_price=None, quantity=_fmt(entry_qty), reduce_only=True,
                 )
-        _save_state(state)
-    sessions.record_entry(account, client_id, symbol)
-    detail = f"{direction} {_fmt(entry_qty)} {symbol} @ {_fmt(entry)} · {leverage}x · cartera virtual."
-    journal.record(
-        account, "SIMULATION", "success", "Entrada simulada abierta", detail,
-        symbol=symbol, payload={"event": "SIM_ENTRY_OPENED", "client_id": client_id},
-    )
-    opened = next((item for item in _positions_snapshot(state) if item["symbol"] == symbol), None)
+        if not sessions.record_entry(account, client_id, symbol, connection=conn):
+            raise ValueError("Solicitud simulada repetida o sesión sin verificar.")
+        _save_state(state, conn)
+        detail = f"{direction} {_fmt(entry_qty)} {symbol} @ {_fmt(entry)} · {leverage}x · cartera virtual."
+        journal.record(
+            account, "SIMULATION", "success", "Entrada simulada abierta", detail,
+            symbol=symbol, payload={"event": "SIM_ENTRY_OPENED", "client_id": client_id}, connection=conn,
+        )
+        opened = next(item for item in _positions_snapshot(state) if item["symbol"] == symbol)
     return {"opened": True, "position": opened}
 
 
@@ -642,14 +704,16 @@ async def preview_close(target, account="Simulación"):
             else:
                 close = before
             after = before - close
-            mark = _mark_price(state, pos)
+            mark = _fresh_mark(state, pos)
             avg = _d(pos["avg_price"])
             gross = (mark - avg) * close if pos["direction"] == "LONG" else (avg - mark) * close
             fee = mark * close * fee_rate
-            net = gross - fee
+            entry_fee = _d(pos["fees_paid"]) * close / before
+            net = gross - fee - entry_fee
             rows.append({
                 "symbol": pos["symbol"],
                 "leg": pos["direction"],
+                "entry_client_id": pos["entry_client_id"],
                 "before": _fmt(before),
                 "close": _fmt(close),
                 "after": _fmt(after),
@@ -657,32 +721,37 @@ async def preview_close(target, account="Simulación"):
                 "average_price": _fmt(avg),
                 "estimated_pnl": _fmt(_q(net)),
                 "estimated_fee": _fmt(_q(fee)),
+                "entry_fee": _fmt(_q(entry_fee)),
             })
         return {
-            "mode": "SIM", "rows": rows,
+            "mode": "SIM", "scope": scope, "rows": rows,
             "total_estimated_pnl": _fmt(_q(sum(_d(row["estimated_pnl"]) for row in rows))),
         }
 
 
-async def execute_close(rows, account="Simulación"):
-    async with gate:
+async def execute_close(rows, account="Simulación", *, scope=None):
+    async with _transaction() as conn:
         state = _load_or_create()
+        if scope == "ACCOUNT" and len(state["positions"]) != len(rows):
+            raise ValueError("La cartera simulada cambió. Vuelve a preparar el cierre.")
         now = _now_ms()
         results = []
         for row in rows:
             pos = _position(state, row["symbol"])
-            if not pos or pos["direction"] != row["leg"] or _d(pos["qty"]) != _d(row["before"]):
+            if (not pos or pos["direction"] != row["leg"] or _d(pos["qty"]) != _d(row["before"])
+                    or pos["entry_client_id"] != row["entry_client_id"] or pos["avg_price"] != row["average_price"]):
                 raise ValueError("La posición simulada cambió. Vuelve a preparar el cierre.")
             close = _d(row["close"])
             before = _d(row["before"])
             if close <= 0 or close > before:
                 raise ValueError("Cantidad de cierre simulada inválida.")
             exit_price = _d(row["mark_price"])
-            if exit_price <= 0:
-                raise ValueError("Precio simulado de cierre inválido.")
+            if _fresh_mark(state, pos) != exit_price:
+                raise ValueError("El precio simulado cambió. Vuelve a preparar el cierre.")
             if close == before:
                 trade, _, _ = _record_trade(state, pos, close, exit_price, "MANUAL", now)
                 state["positions"].remove(pos)
+                state["last_prices"].pop(pos["symbol"], None)
                 _cancel_remaining(state, pos["symbol"], now)
             else:
                 trade, fee_share, _ = _record_trade(state, pos, close, exit_price, "MANUAL", now)
@@ -698,27 +767,30 @@ async def execute_close(rows, account="Simulación"):
                 account, "SIMULATION", "info",
                 "Cierre simulado parcial" if close < before else "Cierre simulado ejecutado",
                 detail, symbol=row["symbol"], payload={"event": "SIM_CLOSE_MANUAL", "trade": trade},
+                connection=conn,
             )
             results.append({
                 "symbol": row["symbol"], "leg": row["leg"], "close": row["close"],
                 "after": row["after"], "realized_pnl": trade["net_pnl"],
                 "message": detail,
             })
-        _save_state(state)
+        _save_state(state, conn)
         return {
             "status": "VERIFIED", "updated_at": _iso(now), "rows": results,
-            "message": f"Cierre simulado verificado para {len(results)} posición(es).",
+            "message": f"Cierre simulado verificado para {len(results)} {'posición' if len(results) == 1 else 'posiciones'}.",
         }
 
 
 async def process_quotes(quotes, account="Simulación"):
     """Actualiza precios y ejecuta recompras/cobertura/TP simulados."""
-    async with gate:
+    async with _transaction() as conn:
         state = _load_or_create()
         events = []
         changed = False
         now = _now_ms()
         for quote in quotes:
+            if not isinstance(quote, dict):
+                continue
             symbol = quote.get("symbol")
             pos = _position(state, symbol)
             if not pos:
@@ -727,25 +799,29 @@ async def process_quotes(quotes, account="Simulación"):
                 price = _d(quote.get("price"))
             except ValueError:
                 continue
-            if price <= 0:
+            timestamp = quote.get("time")
+            previous = state["last_prices"][symbol]
+            if (price <= 0 or type(timestamp) is not int or not -1500 <= now - timestamp < 10000
+                    or timestamp < previous["time"]
+                    or (timestamp == previous["time"] and previous.get("source") == "market")):
                 continue
             changed = True
-            events.extend(_process_tick(state, pos, price, now, account))
+            events.extend(_process_tick(state, pos, price, timestamp, account, conn))
         if changed:
-            _save_state(state)
+            _save_state(state, conn)
         return events
 
 
 async def reset(confirmation, account="Simulación"):
     if confirmation != RESET_PHRASE:
         raise PermissionError("Confirmación de reinicio incorrecta.")
-    async with gate:
+    async with _transaction() as conn:
         state = default_state()
-        _save_state(state)
-    sessions.reset(account, state["initial_balance"], sessions.RESET_PHRASE)
-    journal.record(
-        account, "SIMULATION", "warning", "Cartera simulada reiniciada",
-        f"Saldo inicial {state['initial_balance']} USDT · comisión simulada {state['fee_rate']}.",
-        payload={"event": "SIM_RESET"},
-    )
+        _save_state(state, conn)
+        sessions.reset(account, state["initial_balance"], sessions.RESET_PHRASE, connection=conn)
+        journal.record(
+            account, "SIMULATION", "warning", "Cartera simulada reiniciada",
+            f"Saldo inicial {state['initial_balance']} USDT · comisión simulada {state['fee_rate']}.",
+            payload={"event": "SIM_RESET"}, connection=conn,
+        )
     return snapshot_view()

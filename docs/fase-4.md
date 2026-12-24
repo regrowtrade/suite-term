@@ -1,5 +1,7 @@
 # Fase 4 · Sesión, límites avanzados, simulación completa y diario
 
+> Informe histórico. La [fase 5](fase-5.md) bloquea nueva exposición al alcanzar el límite de pérdida, reserva el margen del plan virtual y exige un precio público vigente para cerrar. Una propuesta de cierre cuyo precio cambió debe renovarse.
+
 ## Alcance
 
 La fase 4 añade una cartera simulada persistente en `suite-term`, controles de sesión y límites avanzados aplicados por el motor, y un diario operativo local. Conserva las garantías de las fases 1 a 3: autenticación, contexto de ejecución, bloqueos por símbolo, prevención de duplicados, Binance como referencia de la cuenta real y ninguna escritura a Binance en simulación.

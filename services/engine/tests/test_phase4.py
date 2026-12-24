@@ -26,7 +26,7 @@ RULES = dict(**LOT, tickSize=Decimal("0.01"), minNotional=Decimal("5"), minPrice
              maxPrice=Decimal("99999"), market={**LOT, "maxQty": Decimal("10")})
 
 
-class Phase4Tests(unittest.IsolatedAsyncioTestCase):
+class SimulationFixture(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(db, "DB_FILE", str(Path(folder) / "phase4.db")))
@@ -54,6 +54,8 @@ class Phase4Tests(unittest.IsolatedAsyncioTestCase):
         execute = api.EntryExecuteRequest(**req.model_dump(), plan_id=preview["plan_id"], request_id=uuid4())
         return await api.entry_execute(execute), preview
 
+
+class Phase4Tests(SimulationFixture):
     async def test_simulated_entry_persists_wallet_orders_position_and_session(self):
         result, preview = await self.open(num_recompras=1)
         self.assertTrue(result["dry_run"])
@@ -214,6 +216,9 @@ class Phase4Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_simulation_close_preview_execute_and_reuse_guard(self):
         await self.open(num_recompras=0)
+        with self.assertRaisesRegex(ValueError, "cotización pública"):
+            await simulator.preview_close({"scope": "ACCOUNT"})
+        await simulator.process_quotes([{"symbol": SYMBOL, "price": 100, "time": simulator._now_ms()}])
         before = await api.build_live_snapshot()
         qty_before = Decimal(str(before["positions"][0]["long"]["amount"]))
         plan = await api.api_simulation_close_preview(

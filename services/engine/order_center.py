@@ -276,6 +276,7 @@ async def fetch_symbol_orders(symbol: str) -> dict:
         }
     if not BINANCE_CONFIGURED:
         raise HTTPException(503, "Binance no está configurado para consultar órdenes.")
+    started = int(time.time() * 1000)
     filters = await asyncio.to_thread(exchange.binance_cache.get_filters, normalized)
     if not filters:
         raise ValueError(f"Símbolo {normalized} no disponible en Binance Futures.")
@@ -298,4 +299,6 @@ async def fetch_symbol_orders(symbol: str) -> dict:
         )
     except RuntimeError as exc:
         raise HTTPException(503, str(exc)) from exc
-    return {"dry_run": False, "as_of": int(time.time() * 1000), **result}
+    if not 0 <= time.time() * 1000 - started < 12000:
+        raise HTTPException(503, "Lectura de órdenes caducada.")
+    return {"dry_run": False, "as_of": started, **result}
