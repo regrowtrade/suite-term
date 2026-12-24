@@ -28,7 +28,7 @@ from database import (
     update_tp_monitor,
     mark_tp_status,
     get_tp_monitor,
-    get_active_tp_monitors,
+    get_protection,
     record_tp_fill,
     update_protection_orders,
     is_dry_run_mode,
@@ -49,10 +49,14 @@ async def read_tp_fill(symbol: str, tp: dict | None):
     order_id = tp["order_id"]
     if tp["pending_client_id"]:
         order = await async_find_order(symbol, client_id=tp["pending_client_id"])
-        order_id = order["orderId"] if order else None
+        if not order:
+            raise RuntimeError(f"TP de {symbol} pendiente de confirmación en Binance.")
+        order_id = order["orderId"]
         update_tp_monitor(symbol, order_id, tp["entry_price"])
     else:
         order = await async_find_order(symbol, order_id) if order_id is not None else None
+        if order_id is not None and not order:
+            raise RuntimeError(f"Estado del TP #{order_id} sin confirmar.")
     if order:
         record_tp_fill(symbol, order_id, float(order["executedQty"]))
     return order
@@ -192,6 +196,13 @@ async def start_manual_tp(symbol: str, take_profit_pct: float) -> dict:
         }
 
     async with position_order_locks[symbol]:
+        protection = get_protection(symbol)
+        if protection and protection["status"] == "ACTIVE":
+            state = protection.get("exit_strategy") or {}
+            if state.get("trailing_active") or state.get("pending") or state.get("phase") in (
+                "DRAIN", "GRID", "RESTORE", "TRAIL_CONFIRM",
+            ):
+                raise ValueError("Gestión de salida en curso. No se puede iniciar otro TP.")
         existing = get_tp_monitor(symbol)
         if symbol in TP_TASKS or (existing and existing["status"] == "ACTIVE"):
             raise ValueError(f"Ya existe un monitoreo TP activo para {symbol}.")
@@ -200,9 +211,9 @@ async def start_manual_tp(symbol: str, take_profit_pct: float) -> dict:
 
     await event_bus.emit(
         "TP",
-        "success",
-        f"Auto-TP activado en {symbol}",
-        f"Monitoreo {side} con objetivo {take_profit_pct}% (≈ {tp_price:.6f}).",
+        "info",
+        f"Monitoreo Auto-TP iniciado en {symbol}",
+        f"Objetivo {side} {take_profit_pct}% (≈ {tp_price:.6f}). La orden aún debe confirmarse en Binance.",
         symbol=symbol,
         payload={"side": side, "take_profit": take_profit_pct, "tp_price": tp_price},
     )
@@ -235,12 +246,14 @@ async def cancel_tp_monitor(symbol: str) -> dict:
             task.cancel()
         mark_tp_status(symbol, "STOPPED")
         is_clean = bool(tp and tp.get("mode") == "clean")
-        if not is_clean:
+        protection = get_protection(symbol)
+        preserve_grid = is_clean or (protection and protection["status"] == "ACTIVE" and protection.get("exit_strategy"))
+        if not preserve_grid:
             await async_cancel_all_open_orders(symbol)
 
     msg = (
         f"Monitoreo TP detenido en {symbol}. La protección y recompras se mantienen."
-        if is_clean
+        if preserve_grid
         else f"Monitoreo TP detenido y órdenes pendientes canceladas en {symbol}."
     )
     await event_bus.emit("TP", "info", f"Auto-TP cancelado en {symbol}", msg, symbol=symbol)

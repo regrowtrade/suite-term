@@ -337,6 +337,8 @@ class EntryPreviewRequest(BaseModel):
     dist_pct: float = Field(default=3.0, gt=0, le=50)
     num_recompras: int = Field(default=2, ge=0, le=2)
     auto_protect: bool = True
+    trailing: bool = False
+    unload: bool = False
     working_type: Literal["MARK_PRICE", "CONTRACT_PRICE"] = "MARK_PRICE"
 
 
@@ -346,6 +348,8 @@ class EntryExecuteRequest(EntryPreviewRequest):
 
 class ProtectionRequest(BaseModel):
     symbol: str
+    trailing: bool = False
+    unload: bool = False
     risk_pct: float | None = None
     dist_pct: float | None = None
     num_recompras: int | None = None
@@ -449,6 +453,10 @@ async def get_klines(symbol: str, interval: str = "15m", limit: int = 200):
 # ─── Boleta de Entrada Limit / Market con Calculadora de Riesgo ──────────────
 
 async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
+    if (req.trailing or req.unload) and not req.auto_protect:
+        raise HTTPException(400, "Activa Auto-proteger para gestionar las salidas.")
+    if req.unload and not req.num_recompras:
+        raise HTTPException(400, "La descarga requiere al menos una recompra.")
     sym = normalize_symbol(req.symbol)
     filters = await asyncio.to_thread(binance_cache.get_filters, sym)
     if not filters:
@@ -489,6 +497,8 @@ async def _compute_entry_plan(req: EntryPreviewRequest) -> dict:
         "dist_pct": req.dist_pct,
         "num_recompras": req.num_recompras,
         "auto_protect": req.auto_protect,
+        "trailing": req.trailing,
+        "unload": req.unload,
         "working_type": req.working_type,
         **plan,
     }
@@ -581,6 +591,7 @@ async def finish_entry(client_id, req, plan, order):
                 sym, req.direction, plan["entry_price"], plan["entry_qty"],
                 req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
                 entry_order_ids=[order["orderId"]], entry_request_id=client_id,
+                trailing=req.trailing, unload=req.unload,
                 use_live_position=req.order_type == "MARKET" or order.get("status") in FINAL_ORDER_STATUSES,
             )
         except Exception as exc:
@@ -683,7 +694,8 @@ async def resolve_entry(request_id: UUID):
 @app.post("/api/protection/preview", dependencies=[Depends(verify_auth)])
 async def api_protection_preview(req: ProtectionRequest):
     try:
-        return await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type)
+        return await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
+                                        trailing=req.trailing, unload=req.unload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -691,7 +703,8 @@ async def api_protection_preview(req: ProtectionRequest):
 @app.post("/api/protection/place", dependencies=[Depends(verify_auth)])
 async def api_protection_place(req: ProtectionRequest):
     try:
-        preview = await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type)
+        preview = await preview_protection(req.symbol, req.risk_pct, req.dist_pct, req.num_recompras, req.working_type,
+                                           trailing=req.trailing, unload=req.unload)
         if not preview["valid"]:
             raise ValueError(" | ".join(preview["errors"]))
         entry_lvl = preview["levels"][0]
@@ -704,6 +717,7 @@ async def api_protection_place(req: ProtectionRequest):
             preview["dist_pct"],
             preview["num_recompras"],
             preview["working_type"],
+            trailing=req.trailing, unload=req.unload,
         )
         return res
     except ValueError as e:

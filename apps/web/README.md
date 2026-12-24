@@ -27,6 +27,17 @@ Abre `http://localhost:3000/terminal`, usando el mismo origen configurado en `AP
 
 El Radar consulta velas de un minuto y evalúa cada símbolo como máximo una vez por minuto. Si Binance limita las consultas, el Radar espera antes de reanudar el escaneo.
 
+## Gestión de salida en `/terminal`
+
+Las opciones de **Entrada → Auto-proteger** y **Proteger** se activan por operación al crear la protección. Las protecciones anteriores conservan su configuración. En simulación se calcula el plan; la simulación de entrada no crea una posición ni reproduce ejecuciones.
+
+- **Trailing asistido.** Sin recompras ejecutadas, el motor sigue el mejor precio observado. A +1,2R propone una cobertura a +1R y después mantiene una distancia de 0,2R. R se fija con el precio de entrada y el gatillo inicial. El monitor consulta el precio cada tres segundos aproximadamente y puede perder movimientos entre lecturas.
+- **Pausa por reemplazo.** La línea de propuesta no es una orden enviada. Binance no permite modificar de forma atómica esta orden condicional. El motor espera el ajuste manual en Binance. Verifica en **Posiciones activas** la cantidad y el gatillo. Para reanudar, el motor debe confirmar que la orden anterior está cancelada sin ejecución y encontrar una única `STOP_MARKET` de apertura contraria con el precio, cantidad y tipo de referencia indicados. Para una base LONG, la cobertura es SELL/SHORT; para SHORT, BUY/LONG. El TP existente y las recompras siguen pudiendo ejecutarse durante la pausa. Una vez confirmado el trailing, se retiran las recompras y el TP gestionado por la terminal. Si aparece la pata contraria se retira igualmente ese TP.
+- **Descarga en break even.** El motor toma `breakEvenPrice` de la pata en Binance y estima la comisión de salida con la tarifa taker. Al alcanzar el umbral en el libro, comprueba la cobertura y las cantidades, cancela los saldos de recompra, relee las ejecuciones y envía una límite FOK por el exceso confirmado sobre la base. Una FOK exige ejecución completa inmediata. Si expira sin ejecución, intenta reponer los saldos cancelados y espera al menos 30 segundos antes de volver a intentarlo. El umbral económico es una estimación.
+- **Rearme.** Al confirmar la base restante, el motor reconstruye las recompras con su promedio, distancia y número de niveles. Conserva la cobertura existente si coincide en cantidad y respeta el riesgo sin dispararse antes del último nivel. Si requiere sustituirla, pausa y avisa. La cobertura se dimensiona para el grid completo y puede superar la posición mientras falten niveles por ejecutar. El trailing queda inactivo tras la primera recompra de la operación.
+
+Si aparece **Orden sin confirmar**, revisa el identificador en Binance. El motor conserva la intención en SQLite y vuelve a consultar su estado sin duplicar el envío. No operes simultáneamente el mismo símbolo desde otro cliente. Si aparece **Revisión necesaria**, comprueba ambas patas, el TP, la cobertura y las recompras directamente en Binance.
+
 ## Operación continua
 
 - Ejecuta un solo worker de FastAPI, con los dos procesos supervisados. Para la web usa `npm run build` y `npm run start -- --hostname 127.0.0.1`.

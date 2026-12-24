@@ -11,7 +11,7 @@ import {
   Clock,
   AlertTriangle,
 } from 'lucide-react';
-import { PositionGroup, engineApi } from '@/app/lib/engineClient';
+import { ExitStrategy, PositionGroup, engineApi } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
@@ -50,6 +50,46 @@ type PendingConfirm =
   | { type: 'cancel-protection'; symbol: string }
   | { type: 'abort-hedge'; symbol: string }
   | null;
+
+const exitLabels: Record<string, string> = {
+  WAIT: 'En seguimiento',
+  REBUY: 'Trailing inactivo por recompra',
+  REARMED: 'Grid rearmado',
+  RESTORE: 'Restaurando recompras pendientes',
+  TRAIL_PAUSED: 'Trailing en pausa',
+  TRAIL_CONFIRM: 'Verificando cobertura y retirando órdenes',
+  TRAILING: 'Cobertura de trailing confirmada',
+  BE: 'Esperando break even',
+  BE_PAUSED: 'Descarga en pausa',
+  DRAIN: 'Descarga en curso · grid suspendido',
+  GRID: 'Rearmando grid',
+  REVIEW: 'Revisión necesaria',
+  SIZE_CHECK: 'Verificando cantidad',
+  TP_WAIT: 'Descarga en pausa por TP',
+};
+
+function ExitStatus({ state }: { state: ExitStrategy }) {
+  const attention = state.reason || state.pending;
+  return (
+    <div className="mt-2 space-y-1 border-t border-rule pt-2 text-xs leading-relaxed" aria-live="polite">
+      <p className={attention ? 'text-accent' : 'text-cool'}>
+        {exitLabels[state.phase] ?? state.phase}
+        {state.trailing && !state.rebought && ' · Trailing asistido'}
+        {state.unload && ' · Descarga BE'}
+      </p>
+      {state.target != null && (
+        <p className="measured text-ink">Cobertura propuesta: {state.target_qty} @ {state.target}</p>
+      )}
+      {state.break_even != null && (
+        <p className="measured text-ink">BE estimado: {state.break_even} · Por descargar: {state.remaining}</p>
+      )}
+      {state.reason && <p className="text-accent">{state.reason}</p>}
+      {state.pending && (
+        <p className="break-all text-accent">Orden sin confirmar: {state.pending.client_id}. Evita duplicarla.</p>
+      )}
+    </div>
+  );
+}
 
 export function LivePositionsPanel({
   selectedSymbol,
@@ -254,6 +294,7 @@ export function LivePositionsPanel({
                     </div>
                   )}
 
+                  {pos.protection?.exit_strategy && <ExitStatus state={pos.protection.exit_strategy} />}
                   {pos.phase === 'HEDGED' && hedgeSpread !== null && (
                     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-accent">
                       <span>

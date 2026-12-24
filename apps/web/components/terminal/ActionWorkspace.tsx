@@ -15,6 +15,7 @@ import {
 import {
   engineApi,
   EntryPlanPreview,
+  ExitOptions,
   ProtectionPlanPreview,
   HedgePlanPreview,
   PositionGroup,
@@ -37,6 +38,63 @@ interface ActionWorkspaceProps {
 
 const RISK_PRESETS = ['1', '2', '3', '5'];
 const LEVERAGE_PRESETS = ['5', '10', '20', '50'];
+
+const exitsOff = { trailing: false, unload: false };
+
+function ExitControls({ value, onChange, count }: {
+  value: ExitOptions;
+  onChange: (value: ExitOptions) => void;
+  count: number;
+}) {
+  return (
+    <fieldset className="space-y-2.5 border-t border-rule pt-3 text-xs">
+      <legend className="pr-2 text-muted">Gestión de salida</legend>
+      <Switch checked={value.trailing} label="Trailing asistido · 1,2R"
+        onChange={(trailing) => onChange({ ...value, trailing })} tone="cyan" />
+      {value.trailing && (
+        <p className="leading-relaxed text-muted">
+          Sin recompras ejecutadas: propone +1R y sigue al mejor precio a 0,2R.
+          Ajustas la cobertura en Binance. Tras verificarla, el motor retira el TP de la terminal y las recompras.
+        </p>
+      )}
+      <div>
+        <Switch checked={count > 0 && value.unload} disabled={count === 0}
+          label="Descargar recompras en break even"
+          onChange={(unload) => onChange({ ...value, unload })} tone="cyan" />
+      </div>
+      {count > 0 && value.unload && (
+        <p className="leading-relaxed text-muted">
+          Orden límite automática por el exceso sobre la base, con costes estimados.
+          El grid se rearma al confirmar la descarga. Durante el rearme la cobertura puede superar la posición.
+        </p>
+      )}
+      {(value.trailing || (count > 0 && value.unload)) && (
+        <p className="text-accent">Si hay que reemplazar la cobertura, el motor pausa la acción y avisa.</p>
+      )}
+    </fieldset>
+  );
+}
+
+function ExitPreview({ plan }: { plan: EntryPlanPreview | ProtectionPlanPreview }) {
+  if (!plan.valid || (!plan.trailing && !plan.unload)) return null;
+  const entry = plan.levels[0].price;
+  const risk = entry - plan.trigger_price;
+  return (
+    <div className="space-y-1 text-xs text-ink-2">
+      {plan.trailing && (
+        <p>Alerta de trailing: <strong className="measured">{Number((entry + 1.2 * risk).toPrecision(8))}</strong>
+          {' · '}Primera cobertura propuesta: {Number((entry + risk).toPrecision(8))}</p>
+      )}
+      {plan.unload && <p>Descarga en BE estimado · Base a conservar: {plan.levels[0].qty}</p>}
+    </div>
+  );
+}
+
+function checkExitSupport(sent: ExitOptions, received: ExitOptions) {
+  if ((sent.trailing && !received.trailing) || (sent.unload && !received.unload)) {
+    throw new Error('El motor conectado no confirmó las opciones de salida. Actualiza el motor y vuelve a calcular.');
+  }
+}
 
 export function ActionWorkspace({
   symbol,
@@ -64,6 +122,8 @@ export function ActionWorkspace({
   const [entryDistPct, setEntryDistPct] = useState<string>(String(cfg?.dist_pct ?? 3));
   const [entryRecompras, setEntryRecompras] = useState<number>(cfg?.num_recompras ?? 2);
   const [autoProtect, setAutoProtect] = useState<boolean>(true);
+  const [entryExits, setEntryExits] = useState(exitsOff);
+  const [protExits, setProtExits] = useState(exitsOff);
   const [workingType, setWorkingType] = useState<'MARK_PRICE' | 'CONTRACT_PRICE'>(
     cfg?.working_type ?? 'MARK_PRICE'
   );
@@ -159,6 +219,8 @@ export function ActionWorkspace({
     dist_pct: parseFloat(entryDistPct) || 0,
     num_recompras: entryRecompras,
     auto_protect: autoProtect,
+    trailing: autoProtect && entryExits.trailing,
+    unload: autoProtect && entryRecompras > 0 && entryExits.unload,
     working_type: workingType,
   });
 
@@ -166,7 +228,9 @@ export function ActionWorkspace({
     setEntryError(null);
     setFeedback(null);
     try {
-      const res = await engineApi.previewEntry(buildEntryPayload());
+      const payload = buildEntryPayload();
+      const res = await engineApi.previewEntry(payload);
+      checkExitSupport(payload, res);
       setEntryPreview(res);
 
       const lines: ChartPriceLineSpec[] = res.levels.map((lvl) => ({
@@ -246,6 +310,7 @@ export function ActionWorkspace({
     try {
       const payload = { ...buildEntryPayload(), request_id: window.crypto.randomUUID() };
       const preview = await engineApi.previewEntry(payload);
+      checkExitSupport(payload, preview);
       setEntryPreview(preview);
       if (!preview.valid) {
         setEntryError(preview.errors.join('. ') || 'Revisa los parámetros antes de enviar.');
@@ -269,17 +334,25 @@ export function ActionWorkspace({
     }
   };
 
+  const protectionPayload = {
+    symbol,
+    risk_pct: parseFloat(protRiskPct) || 0,
+    dist_pct: parseFloat(protDistPct) || 0,
+    num_recompras: protRecompras,
+    working_type: workingType,
+    trailing: protExits.trailing,
+    unload: protRecompras > 0 && protExits.unload,
+  };
+  const protectionCurrent = protPreview && Object.entries(protectionPayload).every(
+    ([key, value]) => (protPreview[key as keyof typeof protectionPayload] ?? false) === value
+  );
+
   const handlePreviewProtection = async () => {
     setProtError(null);
     setFeedback(null);
     try {
-      const res = await engineApi.previewProtection({
-        symbol,
-        risk_pct: parseFloat(protRiskPct) || 0,
-        dist_pct: parseFloat(protDistPct) || 0,
-        num_recompras: protRecompras,
-        working_type: workingType,
-      });
+      const res = await engineApi.previewProtection(protectionPayload);
+      checkExitSupport(protectionPayload, res);
       setProtPreview(res);
 
       const lines: ChartPriceLineSpec[] = res.levels.map((lvl) => ({
@@ -314,17 +387,11 @@ export function ActionWorkspace({
   };
 
   const handlePlaceProtection = async () => {
-    if (!protPreview || !protPreview.valid) return;
+    if (!protectionCurrent || !protPreview?.valid) return;
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await engineApi.placeProtection({
-        symbol,
-        risk_pct: parseFloat(protRiskPct) || 0,
-        dist_pct: parseFloat(protDistPct) || 0,
-        num_recompras: protRecompras,
-        working_type: workingType,
-      });
+      const res = await engineApi.placeProtection(protectionPayload);
       setFeedback({
         type: 'ok',
         text: res.dry_run
@@ -422,7 +489,7 @@ export function ActionWorkspace({
         type: 'ok',
         text: res.dry_run
           ? `Auto-TP ${pctNum}% simulado en ${symbol}.`
-          : `Auto-TP ${pctNum}% activado en ${symbol}.`,
+          : `Monitoreo Auto-TP ${pctNum}% iniciado en ${symbol}. La orden está pendiente de confirmación en Binance.`,
       });
       await refreshSnapshot();
     } catch (err) {
@@ -780,6 +847,8 @@ export function ActionWorkspace({
                 />
               </div>
 
+              {autoProtect && <ExitControls count={entryRecompras} value={entryExits}
+                onChange={(next) => { setEntryExits(next); setEntryPreview(null); }} />}
               <div className="grid grid-cols-1 gap-2 pt-1">
                 <button
                   type="button"
@@ -843,6 +912,12 @@ export function ActionWorkspace({
                       </dd>
                     </div>
                   )}
+                  {entryPreview.valid && entryPreview.auto_protect && !entryPreview.clean_tp && (
+                    <div className="p-2.5 text-accent">
+                      TP automático 1:1.5 no viable para este plan. La cobertura no garantiza que exista un TP.
+                    </div>
+                  )}
+                  <ExitPreview plan={entryPreview} />
                   {entryPreview.errors.length > 0 && (
                     <div className="p-2.5 text-bad bg-bad-soft space-y-0.5">
                       {entryPreview.errors.map((e, i) => (
@@ -923,6 +998,7 @@ export function ActionWorkspace({
                 </select>
               </div>
 
+              <ExitControls count={protRecompras} value={protExits} onChange={setProtExits} />
               <button
                 type="button"
                 disabled={!engineOnline}
@@ -952,6 +1028,13 @@ export function ActionWorkspace({
                     <span className="text-muted">Gatillo (${protPreview.risk_usd})</span>
                     <span className="measured text-accent">{protPreview.trigger_price}</span>
                   </div>
+                  {protPreview.valid && !protPreview.clean_tp && (
+                    <p className="text-accent">
+                      TP automático 1:1.5 no viable para este plan. La cobertura no garantiza que exista un TP.
+                    </p>
+                  )}
+                  <ExitPreview plan={protPreview} />
+                  {!protectionCurrent && <p className="text-accent">Vuelve a calcular para aplicar los cambios.</p>}
                   {protPreview.errors.length > 0 && (
                     <div className="text-bad space-y-0.5">
                       {protPreview.errors.map((e, i) => (
@@ -961,7 +1044,7 @@ export function ActionWorkspace({
                   )}
                   <button
                     type="button"
-                    disabled={!protPreview.valid || submitting}
+                    disabled={!protectionCurrent || !protPreview.valid || submitting}
                     onClick={handlePlaceProtection}
                     className="btn-primary w-full mt-2"
                   >
@@ -1252,6 +1335,23 @@ export function ActionWorkspace({
                   value: autoProtect ? 'Activo' : 'Desactivado',
                   tone: autoProtect ? 'emerald' : 'default',
                 },
+                ...(pendingOrderConfirm.preview.trailing ? [{
+                  label: 'Trailing asistido',
+                  value: '1,2R · ajuste manual de cobertura',
+                  tone: 'amber' as const,
+                }] : []),
+                ...(pendingOrderConfirm.preview.unload ? [{
+                  label: 'Descarga automática',
+                  value: 'Break even estimado y rearme del grid',
+                  tone: 'amber' as const,
+                }] : []),
+                ...(pendingOrderConfirm.preview.auto_protect && !pendingOrderConfirm.preview.clean_tp
+                  ? [{
+                      label: 'Auto-TP 1:1.5',
+                      value: 'No viable; no se colocará automáticamente',
+                      tone: 'amber' as const,
+                    }]
+                  : []),
               ]
             : []
         }

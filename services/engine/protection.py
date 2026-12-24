@@ -47,7 +47,8 @@ from database import (
     mark_tp_status,
     is_dry_run_mode,
 )
-from auto_tp import read_tp_fill, _sync_tp, _cancel_tp_order, CleanTpRejected
+from auto_tp import read_tp_fill, _sync_tp, _cancel_tp_order, CleanTpRejected, TP_TASKS
+from exit_monitor import initial_state, reconcile, sync_exit
 from event_bus import event_bus
 from binance.exceptions import BinanceAPIException
 
@@ -171,7 +172,7 @@ def _managed_symbols() -> set:
 
 async def preview_protection(symbol: str, risk_pct: float | None = None,
                              dist_pct: float | None = None, num_recompras: int | None = None,
-                             working_type: str | None = None) -> dict:
+                             working_type: str | None = None, *, trailing=False, unload=False) -> dict:
     symbol = normalize_symbol(symbol)
     defaults = load_defaults()
     risk_pct = defaults["risk_pct"] if risk_pct is None else float(risk_pct)
@@ -204,6 +205,8 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
 
     prices = [p for p, _ in levels]
     errors = []
+    if unload and not num_recompras:
+        errors.append("La descarga en break even requiere al menos una recompra.")
     if trigger <= 0:
         errors.append(f"El riesgo de {risk_pct}% da un gatillo no positivo ({trigger:g}).")
     elif (direction == "LONG" and trigger >= min(prices)) or (direction == "SHORT" and trigger <= max(prices)):
@@ -225,6 +228,8 @@ async def preview_protection(symbol: str, risk_pct: float | None = None,
         "dist_pct": dist_pct,
         "num_recompras": num_recompras,
         "working_type": working_type,
+        "trailing": trailing,
+        "unload": unload,
         "levels": [
             {"tag": "Entrada" if i == 0 else f"Recompra {i}", "price": p, "qty": q, "notional": round(p * q, 4)}
             for i, (p, q) in enumerate(levels)
@@ -244,13 +249,14 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
                            entry_qty: float, risk_pct: float, dist_pct: float,
                            num_recompras: int, working_type: str = "MARK_PRICE",
                            entry_order_ids: list | None = None, *, use_live_position: bool = False,
-                           entry_request_id: str | None = None):
+                           entry_request_id: str | None = None, trailing=False, unload=False):
     symbol = normalize_symbol(symbol)
     entry_order_ids = entry_order_ids or []
     working_type = _map_working_type(working_type)
 
     if is_dry_run_mode(DRY_RUN):
-        preview = await preview_protection(symbol, risk_pct, dist_pct, num_recompras, working_type)
+        preview = await preview_protection(symbol, risk_pct, dist_pct, num_recompras, working_type,
+                                           trailing=trailing, unload=unload)
         return {**preview, "dry_run": True}
 
     async with position_order_locks[symbol]:
@@ -268,6 +274,7 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
         result = await _place_protection_orders(
             symbol, direction, entry_price, entry_qty, risk_pct, dist_pct,
             num_recompras, working_type, entry_order_ids, tp_filled, entry_request_id=entry_request_id,
+            trailing=trailing, unload=unload,
         )
         _start_protection_monitor(symbol)
 
@@ -297,7 +304,8 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
 
 async def _place_protection_orders(symbol, direction, entry_price, entry_qty, risk_pct,
                                    dist_pct, num_recompras, working_type,
-                                   entry_order_ids, tp_filled_at_start, rearm=False, *, entry_request_id=None):
+                                   entry_order_ids, tp_filled_at_start, rearm=False, *, entry_request_id=None,
+                                   trailing=False, unload=False):
     filters = binance_cache.get_filters(symbol)
     if not filters:
         raise ValueError(f"Filtros no encontrados para {symbol}")
@@ -391,12 +399,14 @@ async def _place_protection_orders(symbol, direction, entry_price, entry_qty, ri
         protection_order_id=protection_order_id, working_type=working_type,
         tp_filled_at_start=tp_filled_at_start,
         clean_tp_enabled=not rearm,
+        exit_state=initial_state(trailing, unload, entry_price, trigger),
     )
 
     return {
         "levels": placed_levels, "total_qty": total_qty, "avg": avg,
         "trigger": trigger, "risk_usd": risk_usd, "balance": balance,
         "errors": errors, "protection_order_id": protection_order_id,
+        "trailing": trailing, "unload": unload,
     }
 
 
@@ -437,9 +447,11 @@ async def _tp_filled_quantity(symbol):
 
 
 async def _stop_clean_tp(symbol, status):
-    """Retira únicamente el TP automático; nunca modifica un TP manual."""
+    """Una cobertura confirmada retira también el TP porcentual de la terminal."""
     tp = get_tp_monitor(symbol)
-    if not tp or tp.get("mode") != "clean" or tp["status"] != "ACTIVE":
+    if not tp or tp["status"] != "ACTIVE":
+        return False
+    if tp.get("mode") != "clean" and status not in {"HEDGE_ACTIVATED", "TRAILING"}:
         return False
     order = await read_tp_fill(symbol, tp)
     if order and order.get("status") not in FINAL_ORDER_STATUSES:
@@ -447,6 +459,9 @@ async def _stop_clean_tp(symbol, status):
     elif tp["order_id"] is not None and not order:
         raise RuntimeError(f"No se pudo confirmar el estado del TP automático de {symbol}.")
     mark_tp_status(symbol, status)
+    task = TP_TASKS.pop(symbol, None)
+    if task and task is not asyncio.current_task():
+        task.cancel()
     return True
 
 
@@ -457,13 +472,22 @@ async def _sync_clean_tp(p, pos):
         return None
     entry = pos["precio_entrada"]
     trigger = p["trigger_price"]
-    risk = entry - trigger if direction == "LONG" else trigger - entry
-    if entry <= 0 or risk <= 0:
-        raise ValueError(f"Cobertura no válida para calcular el TP automático de {symbol}.")
-    target = entry + 1.5 * risk if direction == "LONG" else entry - 1.5 * risk
-    if target <= 0:
-        raise ValueError(f"El TP automático calculado para {symbol} no es positivo.")
-    pct = 150 * risk / entry
+    plan = calculate_clean_tp(direction, entry, trigger, rr=1.5)
+    if plan is None:
+        # An existing clean TP may no longer match the current position. Only
+        # disable it after its cancellation has been confirmed; never touch a
+        # manual TP. On an uncertain cancellation the caller retries safely.
+        await _stop_clean_tp(symbol, "NOT_VIABLE")
+        update_protection_orders(symbol, clean_tp_enabled=0)
+        return {
+            "severity": "warning",
+            "message": (
+                f"TP automático 1:1.5 no viable para {symbol}: el objetivo calculado "
+                "no es positivo o la cobertura no es válida. No se colocó un nuevo TP. "
+                "Comprueba las órdenes y gestiona el TP manualmente."
+            ),
+        }
+    pct = plan["pct"]
     if not tp or tp["status"] != "ACTIVE":
         save_tp_monitor(symbol, pct, direction, mode="clean")
     else:
@@ -474,11 +498,17 @@ async def _sync_clean_tp(p, pos):
         update_protection_orders(symbol, clean_tp_enabled=0)
         mark_tp_status(symbol, "REJECTED")
         logger.warning("[TP] Binance rechazó el TP automático de %s: %s", symbol, exc)
-        return (
-            f"Binance rechazó el TP automático de {symbol} (error -2022). "
-            "Se detuvieron los reintentos sin modificar cobertura ni recompras."
-        )
-    return f"{message} (Automático 1:1.5 respecto a cobertura {trigger:.12g})" if message else None
+        return {
+            "severity": "warning",
+            "message": (
+                f"Binance rechazó el TP automático de {symbol} (error -2022). "
+                "Se detuvieron los reintentos sin modificar cobertura ni recompras."
+            ),
+        }
+    return {
+        "severity": "success",
+        "message": f"{message} (Automático 1:1.5 respecto a cobertura {trigger:.12g})",
+    } if message else None
 
 
 async def _cancel_protection_stop(symbol, algo_id, working_type=None):
@@ -580,25 +610,35 @@ async def _sync_protection(p, reported):
     if opposite:
         await _stop_clean_tp(symbol, "HEDGE_ACTIVATED")
         await _recover_protection_order(p)
-        for oid in p["recompra_order_ids"]:
+        tracked = set(p["recompra_order_ids"])
+        for oid in tracked:
             await async_cancel_tracked_order(symbol, oid)
+        if (p.get("exit_strategy") or {}).get("pending"):
+            # Una consulta ambigua no debe impedir retirar las recompras conocidas.
+            await reconcile(p, [])
+            for oid in set(p["recompra_order_ids"]) - tracked:
+                await async_cancel_tracked_order(symbol, oid)
         mark_protection_status(symbol, "TRIGGERED")
-        frozen_loss = p["risk_usd"]
-        if pos and opposite:
+        locked = 0
+        if pos:
             qty = min(pos["cantidad"], opposite["cantidad"])
-            frozen_loss = round(abs(pos["precio_entrada"] - opposite["precio_entrada"]) * qty, 2)
+            locked = ((opposite["precio_entrada"] - pos["precio_entrada"]) *
+                      (1 if direction == "LONG" else -1) * qty)
         return [{
             "severity": "warning",
             "title": f"Cobertura ejecutada en {symbol}",
-            "message": f"Pérdida congelada ≈ ${frozen_loss:.2f}. Abre el panel de Desmonte en la terminal.",
+            "message": f"Resultado cubierto estimado: {locked:+.2f} USDT. Revisa el panel de Desmonte.",
             "payload": {
                 "event": "HEDGE_TRIGGERED",
-                "frozen_loss": frozen_loss,
+                "frozen_loss": max(0, -locked),
                 "long": long,
                 "short": short,
             },
         }], True
 
+    events = []
+    if (p.get("exit_strategy") or {}).get("pending") and not await reconcile(p, events) and pos:
+        return events, False
     if not pos:
         tp = get_tp_monitor(symbol)
         if tp and tp.get("mode") == "clean" and tp["status"] == "ACTIVE":
@@ -636,12 +676,13 @@ async def _sync_protection(p, reported):
             }], False
         return [], False
 
-    events = []
     filled = 0.0
+    fills = []
     rebuy_filled_count = 0
     for oid in p["recompra_order_ids"]:
         order = reported.get(oid) or await async_get_order(symbol, oid)
         ex_qty = float(order["executedQty"])
+        fills.append(order["executedQty"])
         filled += ex_qty
         if ex_qty > 0:
             rebuy_filled_count += 1
@@ -663,7 +704,7 @@ async def _sync_protection(p, reported):
                         "rebuy_count": rebuy_filled_count,
                     },
                 })
-            else:
+            elif not (p.get("exit_strategy") and p["exit_strategy"]["phase"] in ("DRAIN", "TRAIL_CONFIRM")):
                 events.append({
                     "severity": "warning",
                     "title": f"Recompra cancelada en {symbol}",
@@ -679,21 +720,38 @@ async def _sync_protection(p, reported):
             events.append({
                 "severity": "info",
                 "title": f"TP automático retirado en {symbol}",
-                "message": "Se ejecutó una recompra: gestiona el TP manualmente desde el panel Auto-TP.",
+                "message": "Se ejecutó una recompra. Se retiró el TP 1:1.5.",
                 "payload": {"event": "CLEAN_TP_REMOVED"},
             })
-    elif not p.get("clean_tp_enabled"):
+    if p.get("exit_strategy") and await sync_exit(p, pos, fills, events, _stop_clean_tp):
+        return events, False
+    if not p.get("clean_tp_enabled"):
         await _stop_clean_tp(symbol, "REBUY")
     elif p.get("protection_order_id") is not None:
-        message = await _sync_clean_tp(p, pos)
-        if message:
+        try:
+            tp_result = await _sync_clean_tp(p, pos)
+            reported.pop("clean_tp_error", None)
+        except Exception as exc:
+            tp_result = None
+            if not reported.get("clean_tp_error"):
+                logger.error("[TP] No se pudo sincronizar el TP automático de %s: %s", symbol, exc)
+                reported["clean_tp_error"] = True
+                events.append({
+                    "severity": "warning",
+                    "title": f"TP automático pendiente en {symbol}",
+                    "message": "No se pudo confirmar el estado del TP. Revisa las órdenes en Binance; se volverá a intentar.",
+                    "payload": {"event": "CLEAN_TP_ERROR"},
+                })
+        if tp_result:
             events.append({
-                "severity": "success",
+                "severity": tp_result["severity"],
                 "title": f"Auto-TP 1:1.5 en {symbol}",
-                "message": message,
-                "payload": {"event": "CLEAN_TP_SYNCED"},
+                "message": tp_result["message"],
+                "payload": {"event": "CLEAN_TP_SYNCED" if tp_result["severity"] == "success" else "CLEAN_TP_UNAVAILABLE"},
             })
 
+    if p.get("exit_strategy"):
+        return events, False
     expected = p["entry_qty"] + filled
     if filled <= 0 or expected - pos["cantidad"] <= 1e-9:
         return events, False

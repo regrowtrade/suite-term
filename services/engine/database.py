@@ -361,7 +361,7 @@ def get_exit_strategy_state(symbol: str) -> dict | None:
         return result
 
 
-def update_exit_strategy_state(symbol: str, cycle_id: str, revision: int, state: dict) -> bool:
+def update_exit_strategy_state(symbol: str, cycle_id: str, revision: int, state: dict, **protection) -> bool:
     """Actualiza solo la revisión leída, evitando pisar una intención concurrente."""
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
@@ -369,15 +369,31 @@ def update_exit_strategy_state(symbol: str, cycle_id: str, revision: int, state:
             UPDATE exit_strategy_state SET state=?, revision=revision+1, updated_at=?
             WHERE symbol=? AND cycle_id=? AND revision=?
         """, (json.dumps(state, allow_nan=False), now, symbol, cycle_id, revision))
-        conn.commit()
-        return result.rowcount == 1
+        if result.rowcount != 1:
+            return False
+        if protection:
+            allowed = {"recompra_order_ids", "protection_order_id", "trigger_price", "clean_tp_enabled",
+                       "entry_price", "entry_qty", "entry_order_ids", "avg_price", "total_qty"}
+            if protection.keys() - allowed:
+                raise ValueError("Campo de protección inválido")
+            for key in ("recompra_order_ids", "entry_order_ids"):
+                if key in protection:
+                    protection[key] = json.dumps(protection[key])
+            fields = ", ".join(f"{key}=?" for key in protection)
+            changed = conn.execute(
+                f"UPDATE protections SET {fields}, updated_at=? WHERE symbol=? AND status='ACTIVE'",
+                (*protection.values(), now, symbol),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("La protección ya no está activa.")
+        return True
 
 def save_protection(symbol: str, direction: str, risk_pct: float, risk_usd: float,
                     dist_pct: float, num_recompras: int, entry_price: float, entry_qty: float,
                     total_qty: float, avg_price: float, trigger_price: float,
                     entry_order_ids: list, recompra_order_ids: list, protection_order_id: int | None = None,
                     working_type: str | None = None, tp_filled_at_start: float = 0,
-                    clean_tp_enabled: bool = False):
+                    clean_tp_enabled: bool = False, exit_state: dict | None = None):
     now = datetime.now(timezone.utc).isoformat()
     entry_json = json.dumps(entry_order_ids)
     recompra_json = json.dumps(recompra_order_ids)
@@ -409,6 +425,7 @@ def save_protection(symbol: str, direction: str, risk_pct: float, risk_usd: floa
                 rearm_pending=0,
                 pending_order=NULL,
                 status='ACTIVE',
+                created_at=excluded.created_at,
                 updated_at=excluded.updated_at
         """, (
             symbol, direction, risk_pct, risk_usd, dist_pct, num_recompras,
@@ -416,6 +433,13 @@ def save_protection(symbol: str, direction: str, risk_pct: float, risk_usd: floa
             entry_json, recompra_json, protection_order_id, working_type,
             tp_filled_at_start, int(clean_tp_enabled), now, now,
         ))
+        # La protección y su generación se publican juntas, también al reutilizar un símbolo.
+        conn.execute("DELETE FROM exit_strategy_state WHERE symbol=?", (symbol,))
+        if exit_state:
+            conn.execute("""
+                INSERT INTO exit_strategy_state (symbol, cycle_id, state, updated_at)
+                VALUES (?, ?, ?, ?)
+            """, (symbol, uuid4().hex, json.dumps(exit_state, allow_nan=False), now))
         conn.commit()
 
 
@@ -445,27 +469,30 @@ def mark_protection_status(symbol: str, status: str):
         conn.commit()
 
 
+_PROTECTION_QUERY = """
+    SELECT p.*, e.state AS exit_strategy, e.cycle_id AS exit_cycle, e.revision AS exit_revision
+    FROM protections p LEFT JOIN exit_strategy_state e ON p.symbol=e.symbol
+"""
+
+
+def _decode_protection(row):
+    data = dict(row)
+    for key in ("entry_order_ids", "recompra_order_ids", "exit_strategy"):
+        if data[key] is not None:
+            data[key] = json.loads(data[key])
+    return data
+
+
 def get_protection(symbol: str) -> dict | None:
     with get_connection() as conn:
-        row = conn.execute("SELECT * FROM protections WHERE symbol=?", (symbol,)).fetchone()
-        if row:
-            d = dict(row)
-            d["recompra_order_ids"] = json.loads(d["recompra_order_ids"])
-            d["entry_order_ids"] = json.loads(d.get("entry_order_ids", "[]"))
-            return d
-        return None
+        row = conn.execute(_PROTECTION_QUERY + " WHERE p.symbol=?", (symbol,)).fetchone()
+        return _decode_protection(row) if row else None
 
 
 def get_active_protections() -> list[dict]:
     with get_connection() as conn:
-        rows = conn.execute("SELECT * FROM protections WHERE status='ACTIVE'").fetchall()
-        result = []
-        for r in rows:
-            d = dict(r)
-            d["recompra_order_ids"] = json.loads(d["recompra_order_ids"])
-            d["entry_order_ids"] = json.loads(d.get("entry_order_ids", "[]"))
-            result.append(d)
-        return result
+        rows = conn.execute(_PROTECTION_QUERY + " WHERE p.status='ACTIVE'").fetchall()
+        return [_decode_protection(row) for row in rows]
 
 
 # ─── Settings ─────────────────────────────────────────────────────────────────

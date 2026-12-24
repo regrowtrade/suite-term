@@ -32,7 +32,27 @@ export interface BinancePositionLeg {
   notional: number;
 }
 
+export interface ExitOptions {
+  trailing: boolean;
+  unload: boolean;
+}
+
+export interface ExitStrategy extends ExitOptions {
+  phase: string;
+  initial_entry: number;
+  initial_trigger: number;
+  best: number;
+  rebought?: boolean;
+  target?: number | null;
+  target_qty?: number | null;
+  break_even?: number | null;
+  remaining?: number | null;
+  reason?: string | null;
+  pending?: { kind: 'grid' | 'unload'; client_id: string } | null;
+}
+
 export interface ActiveProtection {
+  exit_strategy?: ExitStrategy | null;
   symbol: string;
   direction: 'LONG' | 'SHORT';
   risk_pct: number;
@@ -184,7 +204,7 @@ export interface PriceLevelItem {
   notional: number;
 }
 
-export interface EntryPlanPreview {
+export interface EntryPlanPreview extends ExitOptions {
   symbol: string;
   order_type: 'MARKET' | 'LIMIT';
   mode: 'by_trigger' | 'by_size';
@@ -213,7 +233,7 @@ export interface EntryPlanPreview {
   errors: string[];
 }
 
-export interface ProtectionPlanPreview {
+export interface ProtectionPlanPreview extends ExitOptions {
   symbol: string;
   direction: 'LONG' | 'SHORT';
   balance: number;

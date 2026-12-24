@@ -132,10 +132,15 @@ def _sync_get_positions(symbol: str):
     for pos in binance_client.futures_position_information(symbol=symbol):
         amt = float(pos["positionAmt"])
         entry = float(pos["entryPrice"])
+        leg = {
+            "cantidad": abs(amt), "precio_entrada": entry,
+            "mark_price": pos.get("markPrice"), "break_even": pos.get("breakEvenPrice"),
+            "position_side": pos.get("positionSide"),
+        }
         if amt > 0:
-            pos_long = {"cantidad": amt, "precio_entrada": entry}
+            pos_long = leg
         elif amt < 0:
-            pos_short = {"cantidad": abs(amt), "precio_entrada": entry}
+            pos_short = leg
     return pos_long, pos_short
 
 
@@ -163,7 +168,7 @@ def _sync_get_all_active_positions() -> list[dict]:
 
 
 def _sync_create_limit_order(symbol: str, side: str, qty: float, price: float, pos_side: str,
-                             client_id: str | None = None):
+                             client_id: str | None = None, time_in_force: str = "GTC"):
     filters = binance_cache.get_filters(symbol)
     if not filters:
         raise ValueError(f"Filtros no encontrados para el símbolo {symbol}")
@@ -178,7 +183,7 @@ def _sync_create_limit_order(symbol: str, side: str, qty: float, price: float, p
         "type": "LIMIT",
         "quantity": formatted_qty,
         "price": formatted_price,
-        "timeInForce": "GTC",
+        "timeInForce": time_in_force,
     }
     if client_id:
         params["newClientOrderId"] = client_id
@@ -379,6 +384,25 @@ async def async_get_ticker_price(symbol: str) -> float:
     return await asyncio.to_thread(_get)
 
 
+async def async_get_exit_quote(symbol: str, direction: str):
+    book = await asyncio.to_thread(binance_client.futures_orderbook_ticker, symbol=symbol)
+    return book["bidPrice" if direction == "LONG" else "askPrice"]
+
+
+async def async_get_taker_rate(symbol: str):
+    rates = await asyncio.to_thread(binance_client.futures_commission_rate, symbol=symbol)
+    return rates["takerCommissionRate"]
+
+
+async def async_open_algos(symbol: str):
+    return await asyncio.to_thread(binance_client.futures_get_open_algo_orders, symbol=symbol)
+
+
+async def async_checked_open_orders(symbol: str):
+    """Una lectura fallida no equivale a una lista vacía para una descarga."""
+    return await asyncio.to_thread(binance_client.futures_get_open_orders, symbol=symbol)
+
+
 async def async_get_klines(symbol: str, interval: str = "15m", limit: int = 200) -> list[dict]:
     return await asyncio.to_thread(_sync_get_klines, symbol, interval, limit)
 
@@ -412,7 +436,7 @@ async def async_cancel_tracked_order(symbol: str, order_id: int):
     order = await async_cancel_order(symbol, order_id)
     if not order or order.get("status") not in FINAL_ORDER_STATUSES:
         order = await async_find_order(symbol, order_id)
-    if order and order.get("status") not in FINAL_ORDER_STATUSES:
+    if not order or order.get("status") not in FINAL_ORDER_STATUSES:
         raise RuntimeError(f"No se confirmó la cancelación de la orden #{order_id}")
     return order
 
@@ -446,8 +470,8 @@ async def _trade(action, *args, **kwargs):
 
 
 async def async_create_limit_order(symbol: str, side: str, qty: float, price: float, pos_side: str,
-                                   *, client_id: str | None = None):
-    return await _trade(_sync_create_limit_order, symbol, side, qty, price, pos_side, client_id)
+                                   *, client_id: str | None = None, time_in_force: str = "GTC"):
+    return await _trade(_sync_create_limit_order, symbol, side, qty, price, pos_side, client_id, time_in_force)
 
 
 async def async_create_market_order(symbol: str, side: str, qty: float, pos_side: str, *, client_id=None):

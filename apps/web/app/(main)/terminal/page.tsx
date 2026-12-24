@@ -192,12 +192,19 @@ function TerminalContent() {
       });
     }
     if (currentPosition?.protection) {
+      const exits = currentPosition.protection.exit_strategy;
       lines.push({
         price: currentPosition.protection.trigger_price,
-        title: 'Cobertura activa',
+        title: exits?.reason ? 'Última cobertura registrada' : 'Cobertura activa',
         role: 'accent',
         lineWidth: 2,
       });
+      if (exits?.target && exits.target !== currentPosition.protection.trigger_price) {
+        lines.push({ price: exits.target, title: 'Cobertura propuesta', role: 'cool', dashed: true });
+      }
+      if (exits?.break_even && exits.remaining) {
+        lines.push({ price: exits.break_even, title: 'BE estimado', role: 'ok', dashed: true });
+      }
       if (currentPosition.protection.avg_price) {
         lines.push({
           price: currentPosition.protection.avg_price,
