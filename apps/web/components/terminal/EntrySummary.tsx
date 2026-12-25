@@ -20,6 +20,19 @@ export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
     if (Number(exposure.open) + Number(risk) > Number(limits.aggregate)) return 'Se supera el riesgo agregado.';
   }
   if (snapshot.session?.blocked?.length) return snapshot.session.blocked[0];
+  if (limits.equity_loss != null) {
+    const equity = snapshot.safety.equity_loss;
+    if (equity?.reason) return equity.reason;
+    const liveVerified = !snapshot.dry_run
+      && equity?.status === 'verified'
+      && equity.adjusted_baseline != null
+      && typeof equity.as_of === 'number'
+      && Number.isFinite(equity.as_of);
+    const simVerified = snapshot.dry_run && equity?.status === 'verified';
+    if (!simVerified && !liveVerified) {
+      return 'Patrimonio sin verificar. Las entradas están bloqueadas.';
+    }
+  }
   if ((limits.daily_trades || limits.daily_loss) && snapshot.session?.status !== 'active') {
     return 'La sesión no está confirmada.';
   }

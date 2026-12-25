@@ -114,6 +114,9 @@ def _sync_get_account_summary() -> dict:
                                            "marginBalance", "initialMargin")},
             "availableExact": asset["availableBalance"],
             "walletExact": asset["walletBalance"],
+            "marginBalanceExact": asset["marginBalance"],
+            "unrealizedExact": asset["unrealizedProfit"],
+            "multiAssetsMargin": acc.get("multiAssetsMargin"),
             "marginRatio": margin_ratio,
         }
     except Exception as e:
@@ -348,6 +351,59 @@ def _sync_get_income_history(symbol: str, start_time_ms: int, end_time_ms: int) 
     }
 
 
+def _sync_get_income_events(start_time_ms: int, end_time_ms: int, *, max_pages: int = 10) -> list[dict]:
+    """Consulta paginada por ventana temporal en GET /fapi/v1/income (sin parámetro deprecado page)."""
+    if start_time_ms < 0 or end_time_ms < start_time_ms:
+        raise ValueError("Ventana temporal de ingresos inválida.")
+    events: list[dict] = []
+    seen: set[tuple] = set()
+    cursor = int(start_time_ms)
+    for _ in range(max_pages):
+        rows = binance_client.futures_income_history(
+            startTime=cursor, endTime=int(end_time_ms), limit=1000,
+        )
+        if not isinstance(rows, list):
+            raise RuntimeError("Historial de movimientos de Binance con formato inesperado.")
+        if not rows:
+            return events
+        times: list[int] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RuntimeError("Registro de movimientos de Binance inválido.")
+            inc_type = row.get("incomeType")
+            asset = row.get("asset")
+            income = row.get("income")
+            ts = row.get("time")
+            tran_id = row.get("tranId")
+            if (not isinstance(inc_type, str) or not inc_type
+                    or not isinstance(asset, str) or not asset
+                    or income is None or not isinstance(ts, int) or tran_id is None):
+                raise RuntimeError("Registro de movimientos de Binance incompleto.")
+            key = (str(tran_id), ts, inc_type, asset, str(income))
+            if key not in seen:
+                seen.add(key)
+                events.append({
+                    "tranId": str(tran_id),
+                    "symbol": str(row.get("symbol") or ""),
+                    "incomeType": inc_type,
+                    "income": str(income),
+                    "asset": asset,
+                    "time": ts,
+                })
+            times.append(ts)
+        if len(rows) < 1000:
+            return events
+        min_ts, max_ts = min(times), max(times)
+        if max_ts <= min_ts or max_ts >= end_time_ms:
+            raise RuntimeError("Historial de movimientos truncado en la misma ventana temporal.")
+        cursor = max_ts + 1
+    raise RuntimeError("Historial de movimientos excedió el límite de páginas verificables.")
+
+
+async def async_get_income_events(start_time_ms: int, end_time_ms: int) -> list[dict]:
+    return await asyncio.to_thread(_sync_get_income_events, start_time_ms, end_time_ms)
+
+
 # ─── Wrappers Asíncronos Seguros ─────────────────────────────────────────────
 
 async def async_get_wallet_balance() -> float:
@@ -388,7 +444,8 @@ def checked_price(symbol, result):
 
 async def ticker(symbol):
     row = await asyncio.to_thread(binance_client.futures_symbol_ticker, symbol=symbol)
-    return {"symbol": symbol, "price": checked_price(symbol, row), "time": int(row["time"])}
+    price = checked_price(symbol, row)
+    return {"symbol": symbol, "price": price, "priceExact": str(Decimal(row["price"])), "time": int(row["time"])}
 
 
 def _read_tickers():

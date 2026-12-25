@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { usePathname } from 'next/navigation';
 import { Sidebar } from '@/components/Sidebar';
 import { AccountProvider } from '@/app/context/AccountContext';
 import { EngineProvider, useEngine } from '@/app/hooks/useEngineStream';
@@ -88,6 +89,8 @@ function getSidebarSnapshot() {
 }
 
 export default function MainShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const isTerminal = pathname === '/terminal';
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const sidebarCollapsed = useSyncExternalStore(
     subscribeSidebar,
@@ -126,7 +129,7 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
   return (
     <AccountProvider>
       <EngineProvider>
-        <div className="min-h-screen bg-paper text-ink flex flex-col md:flex-row relative">
+        <div className={`bg-paper text-ink flex flex-col md:flex-row relative ${isTerminal ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-screen'}`}>
           <OnboardingModal />
           <Sidebar
             isOpen={isSidebarOpen}
@@ -136,7 +139,7 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
           />
 
           <div
-            className={`flex-1 min-w-0 w-full flex flex-col min-h-screen ${
+            className={`flex-1 min-w-0 w-full flex flex-col ${isTerminal ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-screen'} ${
               sidebarCollapsed
                 ? 'md:w-[calc(100%-72px)] md:ml-[72px]'
                 : 'md:w-[calc(100%-16rem)] md:ml-64'
@@ -147,10 +150,15 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
               onOpenCommandPalette={() => setCmdOpen(true)}
             />
 
-            <main className="flex-1 min-w-0 p-4 md:p-6 overflow-y-auto overflow-x-clip">
-              <div className="max-w-[1520px] mx-auto min-w-0 pb-12">
-                {children}
-              </div>
+            <main className={isTerminal
+              ? 'flex-1 min-w-0 min-h-0 p-0 overflow-x-clip lg:overflow-hidden'
+              : 'flex-1 min-w-0 p-4 md:p-6 overflow-y-auto overflow-x-clip'}
+            >
+              {isTerminal ? children : (
+                <div className="max-w-[1520px] mx-auto min-w-0 pb-12">
+                  {children}
+                </div>
+              )}
             </main>
           </div>
 

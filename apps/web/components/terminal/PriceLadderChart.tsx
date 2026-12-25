@@ -1,10 +1,12 @@
 'use client';
-import { usePageVisible } from '@/app/hooks/usePanelRead';
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageVisible } from '@/app/hooks/usePanelRead';
 import {
   createChart,
   CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
   ColorType,
   LineStyle,
   IChartApi,
@@ -13,7 +15,16 @@ import {
   UTCTimestamp,
 } from 'lightweight-charts';
 import { engineApi } from '@/app/lib/engineClient';
-import { Loader2, RefreshCw, Maximize2, Minimize2, Crosshair } from 'lucide-react';
+import { Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff } from 'lucide-react';
+
+interface CandleItem {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
 
 export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool' | 'muted';
 export type PriceLineBasis = 'confirmed' | 'planned' | 'unverified';
@@ -30,12 +41,106 @@ export interface ChartPriceLineSpec {
 interface PriceLadderChartProps {
   symbol: string;
   priceLines: ChartPriceLineSpec[];
+  markPrice?: number | null;
   confirmedLabel?: string;
   onLastPrice?: (symbol: string, price: number, time: number) => void;
   onSelectPrice?: (price: number) => void;
+  fillContainer?: boolean;
 }
 
 const INTERVALS = ['1m', '5m', '15m', '1h', '4h'] as const;
+const IND_STORAGE_KEY = 'regrow.terminal.indicators.v1';
+
+interface IndicatorPrefs {
+  volume: boolean;
+  ema: boolean;
+  emaPeriod: number;
+  sma: boolean;
+  smaPeriod: number;
+  vwap: boolean;
+  showLevels: boolean;
+}
+
+const DEFAULT_IND: IndicatorPrefs = {
+  volume: true,
+  ema: false,
+  emaPeriod: 20,
+  sma: false,
+  smaPeriod: 50,
+  vwap: false,
+  showLevels: true,
+};
+
+function readIndicatorPrefs(): IndicatorPrefs {
+  if (typeof window === 'undefined') return DEFAULT_IND;
+  try {
+    const raw = window.localStorage.getItem(IND_STORAGE_KEY);
+    if (!raw) return DEFAULT_IND;
+    const parsed = JSON.parse(raw);
+    return {
+      volume: typeof parsed.volume === 'boolean' ? parsed.volume : DEFAULT_IND.volume,
+      ema: typeof parsed.ema === 'boolean' ? parsed.ema : DEFAULT_IND.ema,
+      emaPeriod: typeof parsed.emaPeriod === 'number' && parsed.emaPeriod >= 2 && parsed.emaPeriod <= 200 ? parsed.emaPeriod : DEFAULT_IND.emaPeriod,
+      sma: typeof parsed.sma === 'boolean' ? parsed.sma : DEFAULT_IND.sma,
+      smaPeriod: typeof parsed.smaPeriod === 'number' && parsed.smaPeriod >= 2 && parsed.smaPeriod <= 200 ? parsed.smaPeriod : DEFAULT_IND.smaPeriod,
+      vwap: typeof parsed.vwap === 'boolean' ? parsed.vwap : DEFAULT_IND.vwap,
+      showLevels: typeof parsed.showLevels === 'boolean' ? parsed.showLevels : DEFAULT_IND.showLevels,
+    };
+  } catch {
+    return DEFAULT_IND;
+  }
+}
+
+function computeSMA(candles: CandleItem[], period: number) {
+  const out: { time: UTCTimestamp; value: number }[] = [];
+  if (period < 2 || candles.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < candles.length; i += 1) {
+    sum += candles[i].close;
+    if (i >= period) sum -= candles[i - period].close;
+    if (i >= period - 1) {
+      out.push({ time: candles[i].time as UTCTimestamp, value: sum / period });
+    }
+  }
+  return out;
+}
+
+function computeEMA(candles: CandleItem[], period: number) {
+  const out: { time: UTCTimestamp; value: number }[] = [];
+  if (period < 2 || candles.length < period) return out;
+  const k = 2 / (period + 1);
+  let ema = candles.slice(0, period).reduce((acc, c) => acc + c.close, 0) / period;
+  out.push({ time: candles[period - 1].time as UTCTimestamp, value: ema });
+  for (let i = period; i < candles.length; i += 1) {
+    ema = candles[i].close * k + ema * (1 - k);
+    out.push({ time: candles[i].time as UTCTimestamp, value: ema });
+  }
+  return out;
+}
+
+function computeSessionVWAP(candles: CandleItem[]) {
+  // VWAP de sesión UTC: reinicia exactamente al cambiar el día UTC (86400s). Omite puntos sin volumen positivo.
+  const out: { time: UTCTimestamp; value: number }[] = [];
+  let currentDay = -1;
+  let pv = 0;
+  let vol = 0;
+  for (const c of candles) {
+    const day = Math.floor(c.time / 86400);
+    if (day !== currentDay) {
+      currentDay = day;
+      pv = 0;
+      vol = 0;
+    }
+    const v = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
+    const typical = (c.high + c.low + c.close) / 3;
+    pv += typical * v;
+    vol += v;
+    if (vol > 0) {
+      out.push({ time: c.time as UTCTimestamp, value: pv / vol });
+    }
+  }
+  return out;
+}
 
 function resolveTokenColor(varName: string): string {
   if (typeof window === 'undefined') return 'rgb(20, 24, 30)';
@@ -47,8 +152,6 @@ function resolveTokenColor(varName: string): string {
   const raw = getComputedStyle(probe).color;
   probe.remove();
 
-  // Lightweight Charts only parses rgb()/rgba()/#hex, not oklch().
-  // Render a 1x1 canvas pixel so the browser converts OKLCH to sRGB cleanly.
   const canvas = document.createElement('canvas');
   canvas.width = 1;
   canvas.height = 1;
@@ -69,6 +172,7 @@ function readChartPalette() {
     ok: resolveTokenColor('--color-ok'),
     bad: resolveTokenColor('--color-bad'),
     accent: resolveTokenColor('--color-accent'),
+    ink2: resolveTokenColor('--color-ink-2'),
   };
 }
 
@@ -80,17 +184,24 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
   muted: '',
 };
 
-export function PriceLadderChart({
+export const PriceLadderChart = memo(function PriceLadderChart({
   symbol,
   priceLines,
+  markPrice = null,
   confirmedLabel = 'Binance',
   onLastPrice,
   onSelectPrice,
+  fillContainer = false,
 }: PriceLadderChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const volSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const emaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const smaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const lineRefs = useRef<IPriceLine[]>([]);
+  const candlesRef = useRef<CandleItem[]>([]);
   const paletteRef = useRef<ReturnType<typeof readChartPalette> | null>(null);
   const onLastPriceRef = useRef(onLastPrice);
   const onSelectPriceRef = useRef(onSelectPrice);
@@ -100,12 +211,24 @@ export function PriceLadderChart({
   const [error, setError] = useState<string | null>(null);
   const [livePrice, setLivePrice] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [expanded, setExpanded] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   const [pickedFlash, setPickedFlash] = useState<number | null>(null);
   const [themeTick, setThemeTick] = useState(0);
   const [stream, setStream] = useState('Conectando');
+  const [candlesRev, setCandlesRev] = useState(0);
+  const [ind, setInd] = useState<IndicatorPrefs>(() => readIndicatorPrefs());
 
-  const chartHeight = expanded ? 540 : 400;
+  const updateInd = (patch: Partial<IndicatorPrefs>) => {
+    setInd((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(IND_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     onLastPriceRef.current = onLastPrice;
@@ -115,7 +238,7 @@ export function PriceLadderChart({
     onSelectPriceRef.current = onSelectPrice;
   }, [onSelectPrice]);
 
-  // 1. Inicializar instancia de TradingView Lightweight Charts desde tokens Console
+  // 1. Inicializar instancia de TradingView Lightweight Charts (nunca se recrea en cada tick)
   useEffect(() => {
     if (!containerRef.current) return;
     const pal = readChartPalette();
@@ -147,8 +270,8 @@ export function PriceLadderChart({
         timeVisible: true,
         secondsVisible: false,
       },
-      width: containerRef.current.clientWidth,
-      height: 400,
+      width: containerRef.current.clientWidth || 300,
+      height: containerRef.current.clientHeight || 300,
     });
 
     const series = chart.addSeries(CandlestickSeries, {
@@ -157,6 +280,32 @@ export function PriceLadderChart({
       borderVisible: false,
       wickUpColor: pal.ok,
       wickDownColor: pal.bad,
+    });
+
+    const volSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+    });
+    volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+
+    const emaSeries = chart.addSeries(LineSeries, {
+      color: pal.cool,
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const smaSeries = chart.addSeries(LineSeries, {
+      color: pal.accent,
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const vwapSeries = chart.addSeries(LineSeries, {
+      color: pal.ink2,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
 
     chart.subscribeClick((param) => {
@@ -171,17 +320,23 @@ export function PriceLadderChart({
 
     chartRef.current = chart;
     seriesRef.current = series;
+    volSeriesRef.current = volSeries;
+    emaSeriesRef.current = emaSeries;
+    smaSeriesRef.current = smaSeries;
+    vwapSeriesRef.current = vwapSeries;
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        if (entry.contentRect.width > 0) {
-          chart.applyOptions({ width: entry.contentRect.width });
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
+        } else if (width > 0) {
+          chart.applyOptions({ width: Math.floor(width) });
         }
       }
     });
     resizeObserver.observe(containerRef.current);
 
-    // Re-theme chart canvas live when user toggles Dark <-> Light mode
     const modeObserver = new MutationObserver(() => {
       const nextPal = readChartPalette();
       paletteRef.current = nextPal;
@@ -207,6 +362,9 @@ export function PriceLadderChart({
         wickUpColor: nextPal.ok,
         wickDownColor: nextPal.bad,
       });
+      emaSeries.applyOptions({ color: nextPal.cool });
+      smaSeries.applyOptions({ color: nextPal.accent });
+      vwapSeries.applyOptions({ color: nextPal.ink2 });
       setThemeTick((t) => t + 1);
     });
     modeObserver.observe(document.documentElement, {
@@ -221,12 +379,12 @@ export function PriceLadderChart({
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      volSeriesRef.current = null;
+      emaSeriesRef.current = null;
+      smaSeriesRef.current = null;
+      vwapSeriesRef.current = null;
     };
   }, []);
-
-  useEffect(() => {
-    chartRef.current?.applyOptions({ height: chartHeight });
-  }, [chartHeight]);
 
   useEffect(() => {
     if (pickedFlash === null) return;
@@ -234,7 +392,7 @@ export function PriceLadderChart({
     return () => clearTimeout(t);
   }, [pickedFlash]);
 
-  // 2. Cargar velas históricas + conectar WebSocket público de Binance Futures
+  // 2. Cargar velas históricas + WebSocket público de Binance Futures
   const visible = usePageVisible();
   useEffect(() => {
     if (!visible) return;
@@ -269,10 +427,13 @@ export function PriceLadderChart({
       }
       setError(null);
       try {
-        const res = await engineApi.getKlines(symbol, interval, 220);
+        const res = await engineApi.getKlines(symbol, interval, 240);
         if (!active || !seriesRef.current) return;
-        if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) throw new Error('Histórico sin verificar');
+        if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) {
+          throw new Error('Histórico sin verificar');
+        }
 
+        candlesRef.current = res.candles;
         const formatted = res.candles.map((c) => ({
           time: c.time as UTCTimestamp,
           open: c.open,
@@ -284,6 +445,7 @@ export function PriceLadderChart({
         seriesRef.current.setData(formatted);
         if (range) chartRef.current?.timeScale().setVisibleRange(range);
         else chartRef.current?.timeScale().fitContent();
+        setCandlesRev((r) => r + 1);
 
         if (formatted.length > 0) {
           const last = formatted[formatted.length - 1].close;
@@ -312,6 +474,7 @@ export function PriceLadderChart({
               low: parseFloat(k.l),
               close: parseFloat(k.c),
             };
+            const volume = parseFloat(k.v);
             if (bar.time < lastBar || !Object.values(bar).every(v => Number.isFinite(v) && v > 0)
                 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close)) return;
             if (bar.time > lastBar + barSeconds) return reconnect();
@@ -321,6 +484,22 @@ export function PriceLadderChart({
             delay = 1000;
             setStream('En vivo');
             seriesRef.current.update(bar);
+            const nextCandle: CandleItem = {
+              time: Number(bar.time),
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+            };
+            const list = candlesRef.current;
+            if (list.length && list[list.length - 1].time === nextCandle.time) {
+              list[list.length - 1] = nextCandle;
+            } else {
+              list.push(nextCandle);
+              if (list.length > 500) list.shift();
+            }
+            setCandlesRev((r) => r + 1);
             setLivePrice(bar.close);
             onLastPriceRef.current?.(symbol, bar.close, msg.E);
           } catch {
@@ -344,7 +523,35 @@ export function PriceLadderChart({
     };
   }, [symbol, interval, reloadNonce, visible]);
 
-  // 3. Sincronizar líneas horizontales de escalera de precios
+  // 3. Sincronizar indicadores (Volumen, EMA, SMA, VWAP de sesión UTC)
+  useEffect(() => {
+    const pal = paletteRef.current;
+    const candles = candlesRef.current;
+    if (!pal) return;
+
+    if (volSeriesRef.current) {
+      volSeriesRef.current.setData(
+        ind.volume
+          ? candles.map((c) => ({
+              time: c.time as UTCTimestamp,
+              value: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
+              color: c.close >= c.open ? pal.ok : pal.bad,
+            }))
+          : []
+      );
+    }
+    if (emaSeriesRef.current) {
+      emaSeriesRef.current.setData(ind.ema ? computeEMA(candles, ind.emaPeriod) : []);
+    }
+    if (smaSeriesRef.current) {
+      smaSeriesRef.current.setData(ind.sma ? computeSMA(candles, ind.smaPeriod) : []);
+    }
+    if (vwapSeriesRef.current) {
+      vwapSeriesRef.current.setData(ind.vwap ? computeSessionVWAP(candles) : []);
+    }
+  }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.vwap, candlesRev, themeTick]);
+
+  // 4. Sincronizar líneas horizontales de escalera de precios
   useEffect(() => {
     const series = seriesRef.current;
     const pal = paletteRef.current;
@@ -359,6 +566,8 @@ export function PriceLadderChart({
     }
     lineRefs.current = [];
 
+    if (!ind.showLevels) return;
+
     for (const spec of priceLines) {
       if (!Number.isFinite(spec.price) || spec.price <= 0) continue;
       const lineColor = pal[spec.role];
@@ -372,49 +581,119 @@ export function PriceLadderChart({
       });
       lineRefs.current.push(line);
     }
-  }, [priceLines, symbol, interval, themeTick]);
+  }, [priceLines, symbol, interval, themeTick, ind.showLevels]);
 
-  const formattedLive =
-    livePrice !== null
-      ? livePrice < 1
-        ? livePrice.toPrecision(6)
-        : livePrice.toLocaleString(undefined, { maximumFractionDigits: 4 })
-      : null;
+  const formattedLive = useMemo(
+    () =>
+      livePrice !== null
+        ? livePrice < 1
+          ? livePrice.toPrecision(6)
+          : livePrice.toLocaleString(undefined, { maximumFractionDigits: 4 })
+        : null,
+    [livePrice]
+  );
+
+  const wrapperClass = maximized
+    ? 'fixed inset-3 z-[420] console-panel flex flex-col overflow-hidden bg-paper-2'
+    : fillContainer
+      ? 'flex flex-col h-full min-h-0 overflow-hidden bg-paper-2'
+      : 'console-panel overflow-hidden';
 
   return (
-    <div className="console-panel overflow-hidden">
+    <div className={wrapperClass}>
       {/* Toolbar */}
-      <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h2 className="measured text-base text-ink">{symbol}</h2>
-          <span className={stream === 'En vivo' ? 'text-xs text-cool' : 'text-xs text-accent'}>Velas: {stream}</span>
+      <div className="px-3 py-1.5 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className={stream === 'En vivo' ? 'text-cool' : 'text-accent'}>Velas: {stream}</span>
           {formattedLive && stream === 'En vivo' && (
-            <span className="measured text-sm text-ok bg-ok-soft border border-ok px-2 py-0.5 rounded-chip">
-              ${formattedLive}
+            <span className="measured text-ok bg-ok-soft border border-ok px-1.5 py-0.5 rounded-chip">
+              Last ${formattedLive}
+            </span>
+          )}
+          {markPrice != null && Number.isFinite(markPrice) && (
+            <span className="measured text-ink-2 bg-paper-3 border border-rule px-1.5 py-0.5 rounded-chip">
+              Mark {markPrice < 1 ? markPrice.toPrecision(6) : markPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}
             </span>
           )}
           {pickedFlash !== null ? (
             <span className="chip chip-accent">
               <Crosshair size={11} aria-hidden="true" />
-              Precio fijado: <span className="measured">{pickedFlash}</span>
+              Propuesta en boleta: <span className="measured">{pickedFlash}</span>
             </span>
           ) : (
             onSelectPrice && (
-              <span className="hidden lg:inline text-xs text-muted">
-                Clic en el gráfico para fijar un nivel
+              <span className="hidden xl:inline text-[11px] text-muted">
+                Clic fija nivel en boleta (nunca envía órdenes)
               </span>
             )
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <div className="flex items-center gap-1 bg-paper-3 p-1 rounded-pill border border-rule">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Indicators */}
+          <div className="flex items-center gap-1 bg-paper-3 p-0.5 rounded-pill border border-rule text-[11px]" role="group" aria-label="Indicadores del gráfico">
+            <button
+              type="button"
+              aria-pressed={ind.volume}
+              onClick={() => updateInd({ volume: !ind.volume })}
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.volume ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
+            >
+              Vol
+            </button>
+            <button
+              type="button"
+              aria-pressed={ind.ema}
+              onClick={() => updateInd({ ema: !ind.ema })}
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.ema ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
+            >
+              EMA {ind.emaPeriod}
+            </button>
+            {ind.ema && (
+              <select
+                aria-label="Período EMA"
+                value={ind.emaPeriod}
+                onChange={(e) => updateInd({ emaPeriod: Number(e.target.value) })}
+                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
+              >
+                {[9, 20, 50, 100, 200].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            )}
+            <button
+              type="button"
+              aria-pressed={ind.sma}
+              onClick={() => updateInd({ sma: !ind.sma })}
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.sma ? 'bg-accent-soft text-accent' : 'text-muted hover:text-ink'}`}
+            >
+              SMA {ind.smaPeriod}
+            </button>
+            {ind.sma && (
+              <select
+                aria-label="Período SMA"
+                value={ind.smaPeriod}
+                onChange={(e) => updateInd({ smaPeriod: Number(e.target.value) })}
+                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
+              >
+                {[20, 50, 100, 200].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            )}
+            <button
+              type="button"
+              aria-pressed={ind.vwap}
+              onClick={() => updateInd({ vwap: !ind.vwap })}
+              title="VWAP de sesión UTC"
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.vwap ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
+            >
+              VWAP UTC
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule">
             {INTERVALS.map((tf) => (
               <button
                 key={tf}
                 type="button"
                 onClick={() => setInterval(tf)}
-                className={`px-2 py-0.5 rounded-chip text-xs measured transition-colors cursor-pointer border ${
+                className={`px-1.5 py-0.5 rounded-chip text-[11px] measured cursor-pointer border ${
                   interval === tf
                     ? 'bg-cool-soft border-cool text-cool'
                     : 'border-transparent text-muted hover:text-ink'
@@ -427,8 +706,29 @@ export function PriceLadderChart({
 
           <button
             type="button"
+            onClick={() => updateInd({ showLevels: !ind.showLevels })}
+            aria-pressed={ind.showLevels}
+            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            title={ind.showLevels ? 'Ocultar líneas de niveles' : 'Mostrar líneas de niveles'}
+            aria-label={ind.showLevels ? 'Ocultar líneas de niveles' : 'Mostrar líneas de niveles'}
+          >
+            {ind.showLevels ? <Eye size={13} aria-hidden="true" /> : <EyeOff size={13} aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => chartRef.current?.timeScale().fitContent()}
+            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            title="Restablecer zoom"
+            aria-label="Restablecer zoom"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            className="p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
+            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
             title="Recargar velas"
             aria-label="Recargar velas"
           >
@@ -437,22 +737,21 @@ export function PriceLadderChart({
 
           <button
             type="button"
-            onClick={() => setExpanded((e) => !e)}
-            className="p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
-            title={expanded ? 'Tamaño estándar' : 'Expandir gráfico'}
-            aria-label={expanded ? 'Reducir gráfico' : 'Expandir gráfico'}
+            onClick={() => setMaximized((m) => !m)}
+            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            title={maximized ? 'Restaurar gráfico' : 'Maximizar gráfico'}
+            aria-label={maximized ? 'Restaurar gráfico' : 'Maximizar gráfico'}
           >
-            {expanded ? (
-              <Minimize2 size={13} aria-hidden="true" />
-            ) : (
-              <Maximize2 size={13} aria-hidden="true" />
-            )}
+            {maximized ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
           </button>
         </div>
       </div>
 
       {/* Canvas */}
-      <div className="relative w-full bg-paper-3" style={{ height: `${chartHeight}px` }}>
+      <div
+        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[180px]' : ''}`}
+        style={fillContainer || maximized ? undefined : { height: '380px' }}
+      >
         <div ref={containerRef} className="w-full h-full" />
 
         {loading && (
@@ -478,38 +777,36 @@ export function PriceLadderChart({
 
       {/* Escalera de niveles activos */}
       {priceLines.length > 0 && (
-        <div className="px-4 py-2.5 border-t border-rule bg-paper-2 space-y-2 text-xs">
-          <p className="text-[11px] text-muted">
-            Línea continua: confirmado en {confirmedLabel} · Discontinua: plan o dato sin verificar.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {priceLines.map((l, idx) => {
-              const distPct =
-                livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
-              return (
-                <div
-                  key={`${l.basis}-${l.title}-${idx}`}
-                  data-basis={l.basis}
-                  className={`chip ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
-                >
-                  <span>{l.title}</span>
-                  <span className="measured text-ink">
-                    {l.price < 1
-                      ? l.price.toPrecision(6)
-                      : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
+        <div className="px-3 py-1.5 border-t border-rule bg-paper-2 flex flex-wrap items-center gap-1.5 text-[11px] shrink-0">
+          <span className="text-muted">
+            Continua: {confirmedLabel} · Discontinua: plan/sin verificar:
+          </span>
+          {priceLines.slice(0, 8).map((l, idx) => {
+            const distPct =
+              livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
+            return (
+              <div
+                key={`${l.basis}-${l.title}-${idx}`}
+                data-basis={l.basis}
+                className={`chip ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
+              >
+                <span>{l.title}</span>
+                <span className="measured text-ink">
+                  {l.price < 1
+                    ? l.price.toPrecision(6)
+                    : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
+                </span>
+                {distPct !== null && (
+                  <span className="measured">
+                    ({distPct >= 0 ? '+' : ''}
+                    {distPct.toFixed(2)}%)
                   </span>
-                  {distPct !== null && (
-                    <span className="measured">
-                      ({distPct >= 0 ? '+' : ''}
-                      {distPct.toFixed(2)}%)
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
   );
-}
+});

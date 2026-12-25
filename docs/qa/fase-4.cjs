@@ -220,7 +220,7 @@ async function run(browser, js, css, width) {
         tp_monitors: fixture.positions.filter((p) => p.tp).length,
       },
       safety: {
-        account: 'Simulación', context: 'qa4', actions: [], limits: fixture.limits,
+        account: 'Simulación', context: 'qa4', actions: [], limits: fixture.limits, equity_loss: fixture.equityStatus,
         entries: fixture.entriesPaused, automation: false,
         exposure: { gross: String(gross), net: String(net), open: openRisk === null ? null : String(openRisk) },
       },
@@ -424,6 +424,14 @@ async function run(browser, js, css, width) {
         status: 'VERIFIED', updated_at: new Date().toISOString(), rows,
         message: `Cierre simulado verificado para ${rows.length} posición(es).`,
       };
+    } else if (p.endsWith('/safety/equity-baseline') && req.method() === 'POST') {
+      assert.equal(req.headers()['x-execution-context'], 'qa4');
+      assert.equal(req.postDataJSON().confirmation, 'INICIAR EQUITY');
+      fixture.equityStatus = {
+        status: 'verified', baseline_equity: '1000', current_equity: '990',
+        loss: '10', started_at: iso(), reason: null,
+      };
+      json = fixture.equityStatus;
     } else if (p.endsWith('/safety/pause') && req.method() === 'POST') {
       const body = req.postDataJSON();
       assert.equal(req.headers()['x-execution-context'], 'qa4');
@@ -511,6 +519,20 @@ async function run(browser, js, css, width) {
 
     await page.getByText(/Actualizado hace/).first().waitFor();
     await page.getByText('Sesión simulada').waitFor();
+    await page.getByText('Límites de sesión sin alcanzar', { exact: true }).waitFor();
+    fixture.limits.daily_loss = null;
+    fixture.limits.daily_trades = null;
+    push();
+    await page.getByText('Sin límites de sesión', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Límites de sesión sin alcanzar', { exact: true }).count(), 0);
+    fixture.limits.daily_loss = '15';
+    fixture.limits.daily_trades = '5';
+    fixture.entries = 5;
+    push();
+    await page.getByText('1 restricción(es) de sesión', { exact: true }).waitFor();
+    fixture.entries = 1;
+    push();
+    await page.getByText('Límites de sesión sin alcanzar', { exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Simulador' }).waitFor();
     await page.getByRole('heading', { name: 'Diario de operaciones' }).waitFor();
     await page.getByText('Posiciones simuladas').waitFor();
@@ -524,6 +546,8 @@ async function run(browser, js, css, width) {
     // Controles de sesión: frase obligatoria y pausa/reanudación.
     await button('Controles de sesión').click();
     await page.getByRole('dialog', { name: 'Sesión y controles' }).waitFor();
+    await page.getByText('Variación de billetera de sesión', { exact: true }).waitFor();
+    await page.getByText(/La variación de billetera no es el PnL realizado/).waitFor();
     assert(await button('Iniciar nueva sesión').isDisabled());
     assert(await field('Confirmar nueva sesión').isVisible());
     await report('sesion', false);
@@ -548,7 +572,8 @@ async function run(browser, js, css, width) {
       // Límites avanzados en Emergencia.
       await button('Emergencia y límites').click();
       await page.locator('dialog[open] summary').click();
-      assert.equal(await page.locator('dialog[open] input').count(), 8);
+      assert.equal(await page.locator('dialog[open] input').count(), 9);
+      assert.equal(await page.getByLabel('Pérdida máxima de patrimonio (USDT)').inputValue(), '');
       const reserve = page.locator('dialog[open] label').filter({ hasText: 'Reserva mínima de saldo (USDT)' }).locator('input');
       await reserve.fill('450');
       await button('Guardar límites').click();
@@ -558,6 +583,20 @@ async function run(browser, js, css, width) {
       assert.equal(limitRequests[0].daily_loss, '15');
       assert.equal(limitRequests[0].daily_trades, '5');
       await report('limites', false);
+      fixture.limits.equity_loss = '20';
+      fixture.equityStatus = {
+        status: 'incomplete', baseline_equity: null, current_equity: null,
+        loss: null, started_at: null, reason: 'Patrimonio sin verificar; entradas bloqueadas.',
+      };
+      push();
+      await page.getByText('Patrimonio sin verificar; entradas bloqueadas.').waitFor();
+      const baselineButton = button('Fijar base simulada de patrimonio');
+      assert(await baselineButton.isDisabled());
+      await field('Confirmar base de patrimonio').fill('INICIAR EQUITY');
+      assert(await baselineButton.isEnabled());
+      await baselineButton.click();
+      await page.getByText('Patrimonio: verificado en cartera simulada.').waitFor();
+      await page.getByText('Pérdida: 10 USDT / Límite: 20 USDT').waitFor();
       await closeNative();
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
 

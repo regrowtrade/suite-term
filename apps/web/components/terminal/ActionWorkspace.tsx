@@ -111,7 +111,7 @@ export function ActionWorkspace({
   const cfg = snapshot?.config;
   const ctx = snapshot?.safety.context;
   const simulated = !!snapshot?.dry_run;
-  const currentTab: WorkspaceTab = simulated ? 'entry' : activeTab;
+  const currentTab: WorkspaceTab = simulated && activeTab !== 'entry' && activeTab !== 'hedge' ? 'entry' : activeTab;
   const version = useRef(0);
   const blocked = !engineOnline || !snapshot?.fresh;
   const hydratedCfgRef = useRef(false);
@@ -192,7 +192,7 @@ export function ActionWorkspace({
         : key === 'p' ? 'protect' : key === 'd' ? 'hedge' : key === 't' ? 'tp' : null;
       if (!next) return;
       event.preventDefault();
-      if (simulated && next !== 'entry') return;
+      if (simulated && next !== 'entry' && next !== 'hedge') return;
       if (submitting || next === currentTab) return;
       onTabChange(next);
       setFeedback(null);
@@ -412,13 +412,13 @@ export function ActionWorkspace({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                title={simulated && t.id !== 'entry' ? 'Disponible al operar en real o desde los controles de cierre simulados' : undefined}
+                title={simulated && t.id !== 'entry' && t.id !== 'hedge' ? 'Disponible al operar en real o desde los controles simulados' : undefined}
                 onClick={() => {
                   onTabChange(t.id);
                   setFeedback(null);
                   emitLines([]);
                 }}
-                disabled={submitting || (simulated && t.id !== 'entry')}
+                disabled={submitting || (simulated && t.id !== 'entry' && t.id !== 'hedge')}
                 className={`py-2.5 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-cool-soft text-cool'

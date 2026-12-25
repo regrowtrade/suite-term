@@ -43,12 +43,15 @@ class Profiles(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0, strict=True)
     items: list[Profile] = Field(max_length=20)
+    default_id: UUID | None = None
 
     @model_validator(mode="after")
     def unique(self):
-        if (len({item.name.casefold() for item in self.items}) != len(self.items)
-                or len({item.id for item in self.items}) != len(self.items)):
+        ids = {item.id for item in self.items}
+        if len({item.name.casefold() for item in self.items}) != len(self.items) or len(ids) != len(self.items):
             raise ValueError("Los nombres e identificadores deben ser únicos.")
+        if self.default_id is not None and self.default_id not in ids:
+            raise ValueError("El perfil predeterminado no existe en la lista.")
         return self
 
 

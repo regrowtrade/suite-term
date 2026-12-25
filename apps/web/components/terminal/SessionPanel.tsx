@@ -14,7 +14,7 @@ function pnlTone(value: string | null): string {
   return numeric > 0 ? 'text-ok' : numeric < 0 ? 'text-bad' : '';
 }
 
-export function SessionPanel() {
+export function SessionPanel({ compact = false }: { compact?: boolean } = {}) {
   const { snapshot, engineOnline } = useEngine();
   const [open, setOpen] = useState(false);
   const session = snapshot?.session;
@@ -23,10 +23,11 @@ export function SessionPanel() {
   const active = fresh && session.status === 'active';
   const blocked = active ? session.blocked : [];
   const limits = snapshot.safety.limits;
+  const sessionLimitsConfigured = limits.daily_loss != null || limits.daily_trades != null || limits.equity_loss != null;
 
   return (
     <>
-      <section className="console-panel px-3 py-2 text-xs" aria-label="Sesión de operación">
+      <section className={compact ? 'border-b border-rule bg-paper-2 px-3 py-1.5 text-xs shrink-0' : 'console-panel px-3 py-2 text-xs'} aria-label="Sesión de operación">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className={`chip ${snapshot.dry_run ? 'chip-accent' : 'chip-bad'}`}>
             {snapshot.dry_run ? 'Sesión simulada' : 'Sesión real'}
@@ -35,7 +36,7 @@ export function SessionPanel() {
             Jornada UTC <span className="measured text-ink-2">{session.date ?? '—'}</span>
           </span>
           <span className="text-muted">
-            PnL de sesión{' '}
+            Variación de billetera{' '}
             <b className={`measured font-normal ${active ? pnlTone(session.pnl) : ''}`}>
               {active && session.pnl != null
                 ? `${Number(session.pnl) > 0 ? '+' : ''}${amount(session.pnl, 2)} USDT` : '—'}
@@ -58,9 +59,13 @@ export function SessionPanel() {
           {session.status === 'corrupt' ? (
             <span className="chip chip-bad">Sesión ilegible</span>
           ) : blocked.length > 0 ? (
-            <span className="chip chip-bad">{blocked.length} límite(s) alcanzado(s)</span>
+            <span className="chip chip-bad">{blocked.length} restricción(es) de sesión</span>
           ) : active ? (
-            <span className="chip chip-ok">Dentro de límites</span>
+            sessionLimitsConfigured ? (
+              <span className="chip chip-ok">Límites de sesión sin alcanzar</span>
+            ) : (
+              <span className="chip chip-accent">Sin límites de sesión</span>
+            )
           ) : (
             <span className="chip chip-accent">Saldo sin verificar</span>
           )}
@@ -184,7 +189,7 @@ function SessionDialog({
               <dd className="measured text-ink">{fresh && session.baseline_wallet != null ? `${amount(session.baseline_wallet, 4)} USDT` : '—'}</dd></div>
             <div><dt className="text-muted">Saldo actual de billetera</dt>
               <dd className="measured text-ink">{fresh && session.current_wallet != null ? `${amount(session.current_wallet, 4)} USDT` : '—'}</dd></div>
-            <div><dt className="text-muted">PnL de sesión</dt>
+            <div><dt className="text-muted">Variación de billetera de sesión</dt>
               <dd className={`measured ${fresh ? pnlTone(session.pnl) : ''}`}>
                 {fresh && session.pnl != null
                   ? `${Number(session.pnl) > 0 ? '+' : ''}${amount(session.pnl, 4)} USDT` : '—'}
@@ -205,6 +210,11 @@ function SessionDialog({
                 {safety.limits.balance_reserve ? `${amount(safety.limits.balance_reserve, 2)} USDT` : 'Sin límite'}
               </dd></div>
           </dl>
+          <p className="leading-relaxed text-muted">
+            La variación de billetera no es el PnL realizado: incluye movimientos externos,
+            comisiones y financiación ya aplicados, y excluye el PnL flotante. La línea base se
+            fija al primer uso de la jornada UTC o al reiniciar la sesión.
+          </p>
           <p className="leading-relaxed text-muted">
             Los límites avanzados se editan en <strong className="font-medium text-ink-2">Emergencia y límites</strong>{' '}
             → <strong className="font-medium text-ink-2">Límites de entrada y sesión</strong>.

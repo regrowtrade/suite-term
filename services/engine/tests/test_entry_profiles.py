@@ -160,3 +160,23 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api, "_compute_entry_plan", AsyncMock(side_effect=lambda *a, **k: risk.invalidate())):
             with self.assertRaises(HTTPException):
                 await api.entry_estimate(self.req, risk.context())
+
+    async def test_risk_usdt_validated_by_backend_and_profile_default_id(self):
+        req = self.req.model_copy(update=dict(risk_usdt=15.0))
+        estimate = await api.entry_estimate(req, risk.context())
+        self.assertEqual(estimate["risk_usdt"], 15.0)
+        self.assertEqual(Decimal(estimate["summary"]["target"]), Decimal("15"))
+        # Exceder el 50 % del saldo (500 USDT sobre 1000) debe rechazarse con HTTP 400.
+        over = self.req.model_copy(update=dict(risk_usdt=501.0))
+        with self.assertRaises(HTTPException) as exc:
+            await api.entry_estimate(over, risk.context())
+        self.assertEqual(exc.exception.status_code, 400)
+        # default_id válido se persiste; default_id inexistente se rechaza.
+        pid = uuid4()
+        profile = dict(id=pid, name="Base", order_type="LIMIT", sizing_mode="by_trigger",
+                       risk_pct=1.0, leverage=10, dist_pct=3.0, num_recompras=2,
+                       working_type="MARK_PRICE", trailing=False, unload=False)
+        saved = profiles.save(profiles.Profiles(revision=0, items=[profile], default_id=pid))
+        self.assertEqual(saved.default_id, pid)
+        with self.assertRaises(Exception):
+            profiles.Profiles(revision=1, items=[profile], default_id=uuid4())

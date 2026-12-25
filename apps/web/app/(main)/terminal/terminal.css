@@ -1,43 +1,60 @@
-/* La página se desplaza con la ventana. Mantener Emergencia bajo la cabecera. */
-main:has(.terminal-layout) {
-  overflow-y: visible;
-  overflow-x: clip;
-}
-
+/* Professional Trading Workspace (Fase 6B) — Hallmark Console */
 .terminal-layout {
   container: terminal / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 3.5rem);
+  background: var(--color-paper);
   overflow-wrap: anywhere;
 }
 
-.terminal-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(365px, 34%, 428px);
-  gap: 12px;
-  align-items: start;
+@media (min-width: 1024px) {
+  .terminal-layout {
+    height: calc(100dvh - 3.5rem);
+    max-height: calc(100dvh - 3.5rem);
+    overflow: hidden;
+  }
 }
 
-.terminal-layout :is(#ticket, #levels, #orders, #positions, #simulation, #journal) {
-  scroll-margin-top: 10rem;
-}
-
-.terminal-jumps {
-  display: none;
-}
-
-.chip[data-basis="planned"], .chip[data-basis="unverified"] {
-  border-style: dashed;
+.terminal-top-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper-2);
+  flex-shrink: 0;
 }
 
 .terminal-metrics {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
   font-size: var(--text-2xs);
 }
 
 .terminal-metrics > div {
-  padding: var(--space-sm) var(--space-md);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
 }
 
-.terminal-metrics :is(dt, span), .ticket-totals dt {
+.terminal-metrics dt {
+  color: var(--color-muted);
+}
+
+.terminal-metrics dd {
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.terminal-metrics span {
   color: var(--color-muted);
 }
 
@@ -46,9 +63,146 @@ main:has(.terminal-layout) {
   color: var(--color-ink-2);
 }
 
-.terminal-metrics dd {
-  font-size: var(--text-title);
-  margin-block: 6px;
+/* 3-Column Resizable Cockpit */
+.terminal-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--left-col, 260px) 5px minmax(0, 1fr) 5px var(--right-col, 372px);
+  background: var(--color-rule);
+}
+
+.terminal-grid[data-workspace="focus"] {
+  grid-template-columns: minmax(0, 1fr) 5px var(--right-col, 384px);
+}
+
+.cockpit-col {
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-paper-2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cockpit-center {
+  background: var(--color-paper);
+}
+
+.cockpit-ticket {
+  overflow-y: auto;
+}
+
+/* Accessible keyboard + pointer splitters */
+.cockpit-splitter {
+  background: var(--color-rule);
+  position: relative;
+  flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+}
+
+.cockpit-splitter-v {
+  width: 5px;
+  cursor: col-resize;
+}
+
+.cockpit-splitter-h {
+  height: 5px;
+  width: 100%;
+  cursor: row-resize;
+}
+
+.cockpit-splitter:hover,
+.cockpit-splitter:focus-visible {
+  background: var(--color-cool);
+  outline: none;
+}
+
+.cockpit-splitter:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--color-focus);
+}
+
+/* Center stack: symbol bar + chart + horizontal splitter + bottom dock */
+.symbol-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper-2);
+  flex-shrink: 0;
+}
+
+.chart-slot {
+  flex: 1 1 0%;
+  min-height: 210px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-paper-3);
+}
+
+.bottom-dock {
+  height: var(--dock-h, 250px);
+  min-height: 170px;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-paper-2);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.dock-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper-3);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.dock-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dock-tab-btn:hover {
+  color: var(--color-ink);
+}
+
+.dock-tab-btn[aria-selected="true"] {
+  color: var(--color-cool);
+  border-bottom-color: var(--color-cool);
+}
+
+.dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+/* Ticket & Dialog styles */
+.chip[data-basis="planned"], .chip[data-basis="unverified"] {
+  border-style: dashed;
 }
 
 .ticket-options {
@@ -134,29 +288,120 @@ main:has(.terminal-layout) {
 }
 .order-levels th { font-weight: 400; text-align: start; }
 .order-levels thead th:not(:first-child) { text-align: end; }
-.order-levels :is(th, td) { padding: 10px 2px; overflow-wrap: anywhere; }
+.order-levels :is(th, td) { padding: 8px 2px; overflow-wrap: anywhere; }
 .order-levels tr { border-bottom: 1px solid var(--color-rule); }
 .order-levels tfoot tr { border: 0; }
 .order-levels thead { color: var(--color-muted); }
 .order-levels tfoot { color: var(--color-cool); }
 
-@container terminal (width < 850px) {
-  .terminal-grid { grid-template-columns: minmax(0, 1fr); }
-  .terminal-grid #ticket { grid-row: 1; }
-  .terminal-jumps {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-around;
-    gap: 0 4px;
-    font-size: var(--text-caption);
-    color: var(--color-cool);
+/* Tablet (860px - 1023px): hide watchlist column into quick bar or keep 2 columns */
+@media (max-width: 1023px) {
+  .terminal-grid {
+    grid-template-columns: minmax(0, 1fr) 5px minmax(320px, 360px);
   }
-  .terminal-jumps a { padding: 6px 8px; white-space: nowrap; }
+  .cockpit-watchlist,
+  .splitter-left {
+    display: none;
+  }
+  .bottom-dock {
+    height: auto;
+    max-height: none;
+    min-height: 260px;
+  }
+  .chart-slot {
+    min-height: 320px;
+  }
 }
 
-@container terminal (width < 610px) {
-  .terminal-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .terminal-metrics > div { padding: 8px 10px; }
-  .terminal-metrics dd { font-size: 1rem; margin-block: 3px; }
-  .terminal-layout :is(#ticket, #levels, #orders, #positions, #simulation, #journal) { scroll-margin-top: 13rem; }
+/* Mobile (< 860px): Dedicated 5-tab mobile navigation */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 859px) {
+  .terminal-layout {
+    padding-bottom: 60px;
+  }
+  .terminal-grid,
+  .terminal-grid[data-workspace="focus"] {
+    display: flex;
+    flex-direction: column;
+    background: var(--color-paper);
+  }
+  .cockpit-splitter {
+    display: none !important;
+  }
+  .cockpit-watchlist,
+  .cockpit-center,
+  .cockpit-ticket {
+    display: none;
+    overflow: visible;
+  }
+  .terminal-layout[data-mobile-tab="market"] .cockpit-watchlist {
+    display: flex;
+    min-height: 65dvh;
+  }
+  .terminal-layout[data-mobile-tab="chart"] .cockpit-center {
+    display: flex;
+  }
+  .terminal-layout[data-mobile-tab="chart"] .bottom-dock {
+    display: none;
+  }
+  .terminal-layout[data-mobile-tab="chart"] .chart-slot {
+    min-height: 360px;
+  }
+  .terminal-layout[data-mobile-tab="trade"] .cockpit-ticket {
+    display: flex;
+  }
+  .terminal-layout[data-mobile-tab="positions"] .cockpit-center,
+  .terminal-layout[data-mobile-tab="more"] .cockpit-center {
+    display: flex;
+  }
+  .terminal-layout[data-mobile-tab="positions"] .chart-slot,
+  .terminal-layout[data-mobile-tab="positions"] .levels-fallback,
+  .terminal-layout[data-mobile-tab="more"] .chart-slot,
+  .terminal-layout[data-mobile-tab="more"] .levels-fallback {
+    display: none !important;
+  }
+  .mobile-bottom-nav {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 58px;
+    background: var(--color-paper-3);
+    border-top: 1px solid var(--color-rule-2);
+    z-index: 320;
+  }
+  .mobile-bottom-nav > [role="tablist"] {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: 100%;
+    height: 100%;
+  }
+  .mobile-bottom-nav button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 54px;
+    padding: 4px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--color-muted);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .desktop-only-control,
+  .terminal-session-bar {
+    display: none !important;
+  }
+  .mobile-bottom-nav button[aria-selected="true"] {
+    color: var(--color-cool);
+    background: var(--color-cool-soft);
+  }
 }

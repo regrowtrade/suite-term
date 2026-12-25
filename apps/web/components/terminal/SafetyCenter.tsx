@@ -15,9 +15,10 @@ const limits = {
   trade: 'Riesgo por operación (USDT)', aggregate: 'Riesgo agregado (USDT)',
   exposure: 'Nocional bruto por símbolo (USDT)', leverage: 'Apalancamiento máximo',
   positions: 'Símbolos simultáneos', daily_loss: 'Pérdida máxima de sesión (USDT)',
+  equity_loss: 'Pérdida máxima de patrimonio (USDT)',
   daily_trades: 'Entradas máximas por sesión', balance_reserve: 'Reserva mínima de saldo (USDT)',
 };
-type Props = { target: SafetyTarget | null; onTarget: (v: SafetyTarget | null) => void; clock: number };
+type Props = { target: SafetyTarget | null; onTarget: (v: SafetyTarget | null) => void; clock: number; compact?: boolean };
 
 const pending = (a: SafetyAction) => ['REVIEW', 'PARTIAL', 'EXECUTING'].includes(a.status);
 const value = (v?: string | number | null) => v == null ? '—' :
@@ -30,8 +31,16 @@ export function SafetyCenter(props: Props) {
   const age = snapshot?.as_of && props.clock ? Math.max(0, Math.floor((props.clock - snapshot.as_of) / 1000)) : null;
   const fresh = engineOnline && snapshot?.fresh && age !== null && age < 12;
   const reviews = safety?.actions.filter(pending).length;
+  const residualSymbols = Array.from(new Set(
+    (safety?.actions ?? [])
+      .filter(pending)
+      .flatMap(a => a.rows.filter(r => r.required_qty != null || r.residual != null).map(r => r.symbol))
+  ));
   return (
-    <section className="console-panel sticky top-14 z-[100] px-3 py-2 text-xs">
+    <section className={props.compact
+      ? 'border-b border-rule bg-paper-3 px-3 py-1.5 text-xs shrink-0'
+      : 'console-panel sticky top-14 z-[100] px-3 py-2 text-xs'}
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <span className={snapshot?.dry_run ? 'chip chip-accent' : snapshot ? 'chip chip-bad' : 'chip'}>
           {snapshot ? snapshot.dry_run ? 'Simulación' : `Real / ${safety?.account}` : 'Modo sin confirmar'}
@@ -47,7 +56,13 @@ export function SafetyCenter(props: Props) {
       {!fresh && <p role="alert" className="pt-2 text-accent">Datos sin verificar. Entradas bloqueadas. {snapshot?.dry_run ? 'Revisa la cartera simulada.' : 'Comprueba posiciones y órdenes en Binance.'}</p>}
       {safety?.entries && <p className="pt-1 text-accent">Nuevas entradas pausadas.</p>}
       {safety?.automation && <p className="pt-1 text-accent">Vigilante, trailing, descarga y rearme en pausa.</p>}
-      {!!reviews && <button className="pt-1 text-accent underline" onClick={() => setOpen(true)}>{reviews} acciones pendientes de revisión</button>}
+      {!!residualSymbols.length && (
+        <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 rounded-chip border border-accent bg-accent-soft px-2.5 py-1.5 text-accent">
+          <span>Cobertura residual pendiente de verificación en Binance: <strong className="measured">{residualSymbols.join(', ')}</strong>.</span>
+          <button type="button" className="underline cursor-pointer" onClick={() => setOpen(true)}>Abrir asistente residual</button>
+        </div>
+      )}
+      {!!reviews && !residualSymbols.length && <button className="pt-1 text-accent underline" onClick={() => setOpen(true)}>{reviews} acciones pendientes de revisión</button>}
       {(open || props.target) && <SafetyDialog key={safety?.context} {...props} snapshot={snapshot} online={engineOnline}
         dismiss={() => { setOpen(false); props.onTarget(null); }} />}
     </section>
@@ -63,6 +78,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
   const [error, setError] = useState('');
   const [qty, setQty] = useState('');
   const [phrase, setPhrase] = useState('');
+  const [equityPhrase, setEquityPhrase] = useState('');
   const [plan, setPlan] = useState<SafetyPlan | null>(null);
   const [result, setResult] = useState<SafetyAction | null>(null);
   const [simPlan, setSimPlan] = useState<SimulationClosePlan | null>(null);
@@ -161,6 +177,7 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
             <details>
               <summary className="cursor-pointer">Límites de entrada y sesión / {safety.account}</summary>
               <p className="my-3 text-xs text-muted">Vacío significa sin límite. Los cambios se aplican a futuras entradas de esta cuenta y modo. Los límites de sesión bloquean nuevas entradas (y recompras si se alcanza la pérdida máxima), nunca los cierres.</p>
+              <p className="my-3 text-xs text-accent">El límite de patrimonio es independiente del de billetera. En modo real exige línea base explícita, modo single-asset USDT y descuenta únicamente transferencias USDT verificables en Binance; ante flujos no clasificables o datos incompletos bloquea entradas y rearmes. Las órdenes ya enviadas pueden ejecutarse.</p>
               {config && (Object.keys(limits) as (keyof RiskLimits)[]).map(key => (
                 <label key={key} className="mb-2 flex items-center justify-between gap-2 text-xs">{limits[key]}
                   <input className="console-input measured w-32 p-2" type="text" inputMode="decimal" placeholder="Sin límite"
@@ -168,6 +185,29 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
                 </label>
               ))}
               <button className="btn-primary" onClick={() => config && run('Guardando límites', c => engineApi.limits(config, c))}>Guardar límites</button>
+              {safety.limits.equity_loss != null && (
+                <div className="mt-3 space-y-2 border-t border-rule pt-3 text-xs">
+                  <p>Patrimonio: {safety.equity_loss?.status === 'verified'
+                    ? (simulated ? 'verificado en cartera simulada' : 'verificado en Binance (USDT single-asset)') : 'sin verificar'}.</p>
+                  {safety.equity_loss?.reason && <p role="alert" className="text-accent">{safety.equity_loss.reason}</p>}
+                  {safety.equity_loss?.status === 'verified' && <>
+                    <p>Base inicial: {value(safety.equity_loss.baseline_equity)} USDT
+                      {!simulated && safety.equity_loss.net_external_flow != null && ` · Flujos TRANSFER USDT: ${value(safety.equity_loss.net_external_flow)} USDT · Base ajustada: ${value(safety.equity_loss.adjusted_baseline)} USDT`}
+                      {' '} / Actual: {value(safety.equity_loss.current_equity)} USDT</p>
+                    <p>Pérdida: {value(safety.equity_loss.loss)} USDT / Límite: {value(safety.limits.equity_loss)} USDT</p>
+                  </>}
+                  <p className="text-muted">Fijar o reiniciar la base cambia el punto de referencia de la pérdida en este instante y descarta propuestas pendientes. Escribe INICIAR EQUITY para confirmar.</p>
+                  <label className="block">Confirmar base de patrimonio
+                    <input className="console-input measured ml-2 p-2" value={equityPhrase}
+                      onChange={e => setEquityPhrase(e.target.value)} autoComplete="off" />
+                  </label>
+                  <button type="button" className="btn-quiet" disabled={equityPhrase !== 'INICIAR EQUITY' || !snapshot.fresh}
+                    onClick={() => run(simulated ? 'Fijando base simulada' : 'Fijando base real', async c => {
+                      await engineApi.startEquityBaseline(equityPhrase, c);
+                      setEquityPhrase('');
+                    })}>{simulated ? 'Fijar base simulada de patrimonio' : 'Fijar base real de patrimonio'}</button>
+                </div>
+              )}
             </details>
           </>}
           {target && !result && (simulated ? <>
@@ -227,7 +267,23 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
                   : 'Comisión y deslizamiento sin estimación fiable.'}</p>}
                 {!!row.cancel.length && <p>Cancelar órdenes propias: {row.cancel.join(', ')}</p>}
                 {!!row.cleanup.length && <p>Retirar solo si no queda posición: {row.cleanup.join(', ')}</p>}
-                {row.covered != null && <p className="text-accent">Cobertura {row.covered} a {row.trigger}. Si queda exposición, comprueba y ajusta la cantidad en Binance. Puede superar la posición restante.</p>}
+                {!!Object.keys(row.close).length && <div className="space-y-1 rounded border border-rule p-2 text-accent">
+                  <p className="font-medium">Asistente de cobertura residual / antes del cierre</p>
+                  <p>Posición restante prevista: {Object.entries(row.after).map(([side, qty]) => `${side}: ${qty}`).join(' · ') || 'Sin datos'}.</p>
+                  <p>Cantidad de cobertura registrada: {row.covered ?? 'Sin datos'} · Gatillo registrado: {row.trigger ?? 'Sin datos'}.</p>
+                  {row.residual?.observed_algo ? (
+                    <p className="text-ink-2">Orden condicional observada en Binance: #{row.residual.observed_algo.algo_id ?? '—'} · cantidad {row.residual.observed_algo.quantity ?? 'Sin datos'} · gatillo {row.residual.observed_algo.trigger_price ?? 'Sin datos'} ({row.residual.observed_algo.working_type ?? '—'}).</p>
+                  ) : row.residual ? (
+                    <p>Orden condicional de cobertura no confirmada en la lectura de órdenes abiertas de Binance.</p>
+                  ) : null}
+                  {row.residual?.excess_qty && (
+                    <p>Exceso estimado frente al remanente ({row.residual.excess_source === 'observed' ? 'según orden observada' : 'según plan registrado'}): <strong className="measured">{row.residual.excess_qty}</strong>.</p>
+                  )}
+                  {!!row.residual?.open_rebuys.length && <p>Recompras abiertas asociadas: {row.residual.open_rebuys.join(', ')}.</p>}
+                  {row.residual?.open_tp && <p>Auto-TP abierto asociado: #{row.residual.open_tp}.</p>}
+                  <p>Estos datos no confirman una orden activa ni su correspondencia con una pata. Si queda exposición, comprueba posición, cobertura, TP y órdenes en Binance; la cobertura registrada puede superar el remanente.</p>
+                  <p>No hay sustitución atómica garantizada. No retires la protección original sin verificar la situación en Binance. Este asistente no ajusta ni reactiva protección.</p>
+                </div>}
                 {(row.tp || row.hedge) && <p className="text-accent">Revisar TP y desmonte tras la reducción.</p>}
                 {!!row.external.length && <p className="text-accent">Se conservan órdenes externas: {row.external.join(', ')}. Pueden generar exposición.</p>}
               </div>)}
@@ -250,7 +306,30 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
               {!!a.pending_symbols?.length && <p className="text-accent">Entradas por reconciliar: {a.pending_symbols.join(', ')}. Verifica Binance antes de continuar.</p>}
               {a.rows.map(r => <div key={r.symbol}>
                 <p>{r.symbol}: {r.message}</p>
-                {r.required_qty && <p>Revisar cobertura para {r.required_qty} a {r.trigger}. Verifica recompras y TP antes de continuar.</p>}
+                {pending(a) && (r.required_qty != null || r.residual != null || Object.keys(r.remaining ?? {}).length > 0) && <div className="my-2 space-y-1.5 rounded border border-rule p-2.5 text-accent">
+                  <p className="font-medium">Asistente de cobertura residual / después del cierre</p>
+                  <p>Estado: {labels[a.status]}. No se considera verificada la protección por mostrar estos datos.{r.residual?.checked_at ? ` Última verificación: ${new Date(r.residual.checked_at).toLocaleTimeString()}.` : ''}</p>
+                  <p>Cantidad requerida informada por el motor: {r.required_qty ?? r.residual?.required_qty ?? 'Sin datos'} · Gatillo registrado: {r.trigger ?? r.residual?.registered_trigger ?? 'Sin datos'}.</p>
+                  {r.residual?.observed_algo ? (
+                    <p className="text-ink-2">Cobertura observada en Binance: #{r.residual.observed_algo.algo_id ?? '—'} · cantidad {r.residual.observed_algo.quantity ?? 'Sin datos'} · gatillo {r.residual.observed_algo.trigger_price ?? 'Sin datos'} ({r.residual.observed_algo.working_type ?? '—'}).</p>
+                  ) : r.residual ? (
+                    <p>No se observó orden condicional activa en la última lectura de Binance.</p>
+                  ) : null}
+                  {r.residual?.excess_qty && (
+                    <p>Exceso frente al remanente: <strong className="measured">{r.residual.excess_qty}</strong>. Revisa el riesgo de apertura contraria si se ejecuta.</p>
+                  )}
+                  {!!r.residual?.blockers.length && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-ink-2">
+                      {r.residual.blockers.map(item => <li key={item}>{item}</li>)}
+                    </ul>
+                  )}
+                  <ol className="list-decimal pl-4 space-y-0.5 text-muted">
+                    <li>Comprueba en Binance la posición restante, la cobertura y las órdenes abiertas, incluidas recompras y TP.</li>
+                    <li>Si ajustas la cobertura en Binance, confirma la nueva orden compatible antes de cancelar la anterior para no quedar sin stop ni duplicar exposición.</li>
+                    <li>Si los datos no coinciden o faltan, mantén la revisión manual; luego pulsa Reconciliar para revalidar sin reenviar cierres.</li>
+                  </ol>
+                  <p>El asistente no ajusta ni reactiva protección. La reconciliación puede adoptar una única cobertura compatible solo si el motor verifica sus condiciones; no rearma recompras ni trailing.</p>
+                </div>}
                 {Object.entries(r.sent ?? {}).map(([side, i]) => <p key={side}>{side}: {i.status ?? 'Sin confirmar'} / Ejecutado {i.filled ?? '—'} / ID {i.id}</p>)}
                 {Object.entries(r.remaining ?? {}).map(([side, q]) => <p key={side}>Restante {side}: {q}</p>)}
                 {!!r.orders_left?.length && <p>Órdenes abiertas: {r.orders_left.join(', ')}</p>}
@@ -258,8 +337,12 @@ function SafetyDialog({ target, onTarget, clock, snapshot, online, dismiss }: Pr
               {pending(a) && a.rows.some(r => r.required_qty) && <p className="text-accent">
                 Al reconciliar, el motor podrá adoptar la única cobertura compatible que hayas ajustado en Binance. Las recompras y el trailing quedarán desactivados.
               </p>}
-              {pending(a) && a.status !== 'EXECUTING' && <button className="btn-quiet" onClick={() => run('Verificando', async c => setResult(await engineApi.recheck(a.id, c)))}>
-                Reconciliar y retirar órdenes propias si ya no hay posición</button>}
+              {pending(a) && a.status !== 'EXECUTING' && <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn-quiet" onClick={() => run('Verificando', async c => setResult(await engineApi.recheck(a.id, c)))}>
+                  Reconciliar y retirar órdenes propias si ya no hay posición</button>
+                <button type="button" className="btn-quiet" onClick={() => run('Actualizando instantánea', async () => {})}>
+                  Actualizar lectura</button>
+              </div>}
             </div>
           ))}
         </fieldset>

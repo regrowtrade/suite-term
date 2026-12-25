@@ -261,9 +261,21 @@ export type SafetyTarget = {
   quantity?: string;
 };
 export type RiskLimits = Record<
-  'trade' | 'aggregate' | 'exposure' | 'positions' | 'leverage' | 'daily_loss' | 'daily_trades' | 'balance_reserve',
+  'trade' | 'aggregate' | 'exposure' | 'positions' | 'leverage' | 'daily_loss' | 'equity_loss' | 'daily_trades' | 'balance_reserve',
   string | number | null
 >;
+
+export interface EquityLossStatus {
+  status: 'disabled' | 'incomplete' | 'verified';
+  baseline_equity: string | null;
+  current_equity: string | null;
+  loss: string | null;
+  net_external_flow?: string | null;
+  adjusted_baseline?: string | null;
+  started_at: string | null;
+  as_of?: number | null;
+  reason: string | null;
+}
 
 export interface SessionStatus {
   status: 'active' | 'unverified' | 'uninitialized' | 'corrupt';
@@ -315,6 +327,14 @@ export interface SimulationTrade {
   closed_at: string;
 }
 
+export interface SimulationConfig {
+  pending_limit: boolean;
+  hedge_mode: boolean;
+  slippage_bps: string;
+  partial_fill_pct: number;
+  preserve_residual_coverage: boolean;
+}
+
 export interface SimulationSnapshot {
   stale_symbols?: string[];
   awaiting_quotes?: string[];
@@ -325,6 +345,7 @@ export interface SimulationSnapshot {
   equity?: string;
   available?: string;
   fee_rate?: string;
+  config?: SimulationConfig;
   open_orders?: SimulationOrder[];
   history?: SimulationOrder[];
   trades?: SimulationTrade[];
@@ -369,6 +390,33 @@ export interface JournalEntry {
   payload: Record<string, unknown>;
   created_at: string;
 }
+export interface ResidualCoverageDetails {
+  direction: Side | null;
+  registered_qty: string | null;
+  registered_trigger: string | null;
+  registered_algo_id: number | null;
+  working_type: 'MARK_PRICE' | 'CONTRACT_PRICE' | null;
+  observed_algo: {
+    algo_id: number | null;
+    quantity: string | null;
+    trigger_price: string | null;
+    working_type: string | null;
+    side: string | null;
+    position_side: string | null;
+    status: string | null;
+  } | null;
+  observed_algos_count: number;
+  open_rebuys: string[];
+  open_tp: string | null;
+  has_hedge: boolean;
+  remaining_qty: string | null;
+  required_qty: string | null;
+  excess_qty: string | null;
+  excess_source: 'observed' | 'registered' | null;
+  blockers: string[];
+  checked_at: string | null;
+}
+
 export interface SafetyPlan {
   plan_id: string;
   expires_at: number;
@@ -395,6 +443,7 @@ export interface SafetyPlan {
     orders_left?: string[];
     message?: string;
     required_qty?: string;
+    residual?: ResidualCoverageDetails | null;
   }[];
 }
 export type SafetyAction = Pick<SafetyPlan, 'rows'> & {
@@ -416,6 +465,7 @@ export interface EngineSnapshot {
     account: string;
     context: string;
     limits: RiskLimits;
+    equity_loss?: EquityLossStatus;
     exposure: { gross: string | null; net: string | null; open: string | null } | null;
     entries: boolean;
     automation: boolean;
@@ -460,7 +510,7 @@ export interface EntryPreferences extends ExitOptions {
   working_type: 'MARK_PRICE' | 'CONTRACT_PRICE';
 }
 export type EntryProfile = EntryPreferences & { id: string; name: string };
-export type EntryProfiles = { revision: number; items: EntryProfile[] };
+export type EntryProfiles = { revision: number; items: EntryProfile[]; default_id?: string | null };
 export type EntryInputs = EntryPreferences & {
   symbol: string;
   direction: 'LONG' | 'SHORT';
@@ -468,12 +518,16 @@ export type EntryInputs = EntryPreferences & {
   entry_price: number | null;
   trigger_price?: number;
   margin_usdt?: number;
+  risk_usdt?: number | null;
+  market_tolerance_bps?: number | null;
 };
 export interface EntryPlanPreview extends EntryEstimate {
   plan_id: string;
   expires_at: number;
 }
 export interface EntryEstimate extends ExitOptions {
+  risk_usdt?: number | null;
+  market_tolerance_bps?: number | null;
   summary: {
     gross: string;
     initial_margin: string;
@@ -625,6 +679,8 @@ export const engineApi = {
   pause: (control: 'entries' | 'automation', enabled: boolean, ctx: string) =>
     request('api/safety/pause', write(ctx, { control, enabled })),
   limits: (limits: RiskLimits, ctx: string) => request('api/safety/limits', write(ctx, limits, 'PUT')),
+  startEquityBaseline: (confirmation: string, ctx: string) =>
+    request<EquityLossStatus>('api/safety/equity-baseline', write(ctx, { confirmation })),
   resetSession: (confirmation: string, ctx: string) =>
     request<{ ok: boolean; session: SessionStatus }>('api/session/reset', write(ctx, { confirmation })),
   previewSimClose: (target: SafetyTarget, ctx: string) =>
@@ -637,6 +693,21 @@ export const engineApi = {
 
   startTp: (symbol: string, take_profit_pct: number, ctx?: string) =>
     request<Record<string, unknown>>('api/tp/start', write(ctx, { symbol, take_profit_pct })),
+  updateSimConfig: (
+    params: Partial<{
+      fee_rate: number;
+      slippage_bps: number;
+      partial_fill_pct: number;
+      pending_limit: boolean;
+      hedge_mode: boolean;
+      preserve_residual_coverage: boolean;
+    }>,
+    ctx: string,
+  ) => request<{ ok: boolean; simulation: SimulationSnapshot }>('api/simulation/config', write(ctx, params, 'PUT')),
+  cancelSimOrder: (orderId: number, ctx: string) =>
+    request<{ ok: boolean; order_id: number; message: string }>(`api/simulation/orders/${orderId}/cancel`, write(ctx, {})),
+  syncSimResidual: (symbol: string, ctx: string) =>
+    request<{ ok: boolean; symbol: string; message: string }>(`api/simulation/residual/${encodeURIComponent(symbol)}/sync`, write(ctx, {})),
   cancelTp: (symbol: string, ctx?: string) =>
     request<Record<string, unknown>>(`api/tp/${encodeURIComponent(symbol)}`, write(ctx, undefined, 'DELETE')),
 
