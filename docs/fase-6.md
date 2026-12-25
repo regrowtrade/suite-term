@@ -46,7 +46,7 @@ Implementadas y validadas de forma aislada (offline y sin cuentas reales) las su
 
 - Watchlist lateral (`MarketWorkspace.tsx`) con búsqueda (`/`), sugerencias de catálogo USDT, favoritos y listas personalizadas persistentes en `localStorage`, reordenación por teclado y pestaña **Radar** reutilizando el escáner del motor.
 - Gráfico (`PriceLadderChart.tsx`, memoizado con `React.memo`): indicadores configurables y persistentes (**Volumen**, **EMA**, **SMA** y **VWAP de sesión UTC** con reinicio diario UTC), referencias **Last / Mark**, liquidación cuando está disponible, visibilidad de líneas de niveles, **Reset zoom**, maximizar/restaurar y `ResizeObserver` sin recrear el canvas ante ticks de reloj.
-- Workspaces **Estándar**, **Concentración** (atajo `F`) y **Gestión**.
+- Workspaces **Estándar** (2 columnas amplias con selector desplegable `BTCUSDT Perp ▾`), **Watchlist** (3 columnas con panel acoplado, atajo `F`) y **Gestión**.
 - Navegación móvil dedicada de 5 pestañas táctiles (`Mercado`, `Gráfico`, `Operar`, `Posiciones`, `Más`) con emergencia, modo y conexión siempre visibles.
 - Tema oscuro (Grafito) y claro (Papel) conformes a `design.md`.
 

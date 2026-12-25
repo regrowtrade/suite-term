@@ -4,9 +4,9 @@ import os
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from uuid import uuid4
-from config import BASE_DIR, logger
+from config import BASE_DIR, ENGINE_DB_FILE, logger
 
-DB_FILE = os.getenv("ENGINE_DB_PATH") or str(BASE_DIR / "hedge_state.db")
+DB_FILE = ENGINE_DB_FILE
 _UNSET = object()
 
 

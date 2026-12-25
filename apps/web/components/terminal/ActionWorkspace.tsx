@@ -17,6 +17,7 @@ import {
   ProtectionPlanPreview,
   HedgePlanPreview,
   PositionGroup,
+  SafetyTarget,
 } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ChartPriceLineSpec } from './PriceLadderChart';
@@ -33,6 +34,7 @@ interface ActionWorkspaceProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   position: PositionGroup | null;
+  onCloseTarget?: (target: SafetyTarget) => void;
   onPreviewLinesChange: (lines: ChartPriceLineSpec[]) => void;
   onEstimate: (plan: EntryEstimate | null) => void;
   clock: number;
@@ -103,6 +105,7 @@ export function ActionWorkspace({
   activeTab,
   onTabChange,
   position,
+  onCloseTarget,
   onPreviewLinesChange,
   onEstimate,
   clock,
@@ -443,6 +446,9 @@ export function ActionWorkspace({
             active={currentTab === 'entry'}
             pickedChartPrice={pickedChartPrice}
             publish={onEstimate}
+            position={position}
+            onSwitchTab={onTabChange}
+            onCloseTarget={onCloseTarget}
             occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}
           />
         ) : (

@@ -20,8 +20,9 @@ from uuid import UUID
 
 from binance.exceptions import BinanceAPIException
 from fastapi import FastAPI, Depends, HTTPException, Header, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 import binance_service as exchange
+import config as cfg
 import database as db
 import risk_manager as risk
 import position_closer as closer
@@ -329,6 +330,8 @@ async def build_live_snapshot() -> dict:
             item["phase"] = "REVIEW"
     return {
         "dry_run": dry,
+        "execution_env": "SIMULATION" if dry else ("TESTNET" if cfg.EXECUTION_ENV == "TESTNET" else "PRODUCTION"),
+        "execution_env_info": cfg.execution_env_info(dry),
         "display_reads": display_reads.stats(),
         "fresh": fresh, "as_of": snapshot_time, "sent_at": int(time.time() * 1000),
         "safety": {**risk.settings(), "actions": pending + [a for a in history if a not in pending][:3],
@@ -524,7 +527,8 @@ class EntryPreviewRequest(BaseModel):
     order_type: Literal["MARKET", "LIMIT"] = "LIMIT"
     entry_price: float | None = None
     sizing_mode: Literal["by_trigger", "by_size"] = "by_trigger"
-    risk_pct: float = Field(gt=0, le=50)
+    risk_unit: Literal["PERCENT", "USDT"] | None = None
+    risk_pct: float | None = Field(default=None, gt=0, le=50)
     trigger_price: float | None = None
     margin_usdt: float | None = None
     leverage: int = Field(default=10, ge=1, le=125)
@@ -536,6 +540,18 @@ class EntryPreviewRequest(BaseModel):
     working_type: Literal["MARK_PRICE", "CONTRACT_PRICE"] = "MARK_PRICE"
     risk_usdt: float | None = Field(default=None, gt=0)
     market_tolerance_bps: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def validate_risk_fields(self):
+        if self.risk_unit == "USDT":
+            if self.risk_usdt is None:
+                raise ValueError("Indica risk_usdt cuando risk_unit es USDT.")
+        elif self.risk_unit == "PERCENT":
+            if self.risk_pct is None:
+                raise ValueError("Indica risk_pct cuando risk_unit es PERCENT.")
+        elif self.risk_usdt is None and self.risk_pct is None:
+            raise ValueError("Debes indicar risk_pct o risk_usdt.")
+        return self
 
 
 class EntryExecuteRequest(EntryPreviewRequest):
@@ -656,10 +672,21 @@ async def get_ticker(symbol: str):
 
 
 @app.get("/api/klines/{symbol}", dependencies=[Depends(verify_auth)])
-async def get_klines(symbol: str, interval: str = "15m", limit: int = 200):
+async def get_klines(symbol: str, interval: str = "15m", limit: int = 200, session_utc: bool = False,
+                     start_time: int | None = None, end_time: int | None = None):
     sym = normalize_symbol(symbol)
+    if interval not in exchange.INTERVAL_SECONDS:
+        raise HTTPException(status_code=400, detail="Temporalidad no soportada.")
+    safe_limit = min(500, max(10, limit))
     try:
-        candles = await async_get_klines(sym, interval=interval, limit=min(500, max(10, limit)))
+        if session_utc:
+            data = await exchange.async_get_session_klines(
+                sym, interval=interval, limit=safe_limit,
+                session_start_ms=start_time, end_time_ms=end_time,
+            )
+            return {"symbol": sym, "interval": interval, **data}
+        candles = await async_get_klines(sym, interval=interval, limit=safe_limit,
+                                         start_time=start_time, end_time=end_time)
         return {"symbol": sym, "interval": interval, "candles": candles}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -734,7 +761,7 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
             balance = await async_get_wallet_balance()
     if balance <= 0:
         raise HTTPException(status_code=400, detail="No se pudo confirmar balance USDT disponible en Binance.")
-    if req.risk_usdt is not None:
+    if req.risk_usdt is not None and req.risk_unit != "PERCENT":
         risk_usdt_dec = risk.d(req.risk_usdt)
         max_allowed = risk.d(balance) * risk.d("0.5")
         if risk_usdt_dec <= 0 or risk_usdt_dec > max_allowed:
@@ -745,6 +772,8 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
         risk_usd = float(risk_usdt_dec)
         effective_risk_pct = float((risk_usdt_dec * risk.d("100") / risk.d(balance)).quantize(risk.d("0.000001")))
     else:
+        if req.risk_pct is None:
+            raise HTTPException(status_code=400, detail="Indica un riesgo porcentual válido.")
         risk_usd = balance * req.risk_pct / 100.0
         effective_risk_pct = req.risk_pct
 
@@ -784,6 +813,7 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
         "symbol": sym,
         "order_type": req.order_type,
         "balance": balance,
+        "risk_unit": "USDT" if req.risk_usdt is not None else "PERCENT",
         "risk_pct": effective_risk_pct,
         "dist_pct": req.dist_pct,
         "num_recompras": req.num_recompras,
@@ -1522,12 +1552,15 @@ async def api_simulation_close_execute(req: SimCloseExecuteRequest):
 
 class SimulationConfigRequest(BaseModel):
     model_config = {"extra": "forbid", "allow_inf_nan": False}
+    preset: Literal["default", "strategy"] | None = None
     fee_rate: float | None = Field(default=None, ge=0, le=0.01)
     slippage_bps: float | None = Field(default=None, ge=0, le=200)
     partial_fill_pct: int | None = Field(default=None, ge=10, le=100)
     pending_limit: bool | None = None
     hedge_mode: bool | None = None
     preserve_residual_coverage: bool | None = None
+    funding_rate_bps: float | None = Field(default=None, ge=-50, le=50)
+    latency_ms: int | None = Field(default=None, ge=0, le=2000)
 
 
 @app.put("/api/simulation/config", dependencies=write)

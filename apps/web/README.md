@@ -45,3 +45,12 @@ Si aparece **Orden sin confirmar**, revisa el identificador en Binance. El motor
 - Ubica `ENGINE_DB_PATH` en disco persistente. Incluye SQLite en las copias de seguridad y prueba su restauración. Supervisa `/health` de forma privada: revisa `watchdog`, el número de entradas pendientes y la antigüedad del evento más viejo en `journal_sync`.
 - Si una orden requiere revisión manual, comprueba su ID en Binance y verifica posición y protecciones antes de confirmarla en `/terminal`. Si la respuesta es indeterminada, el motor no vuelve a enviar la entrada.
 - Si la cola del journal se detiene, corrige el problema de la primera operación pendiente. Se reintenta en orden con una espera de hasta cinco minutos. Si estabas usando el destino implícito de la versión vieja, revisa la cola y vincula explícitamente la cuenta correcta antes de reanudar la sincronización.
+
+## Entornos de ejecución y precisión operativa (Fase 7)
+
+- **Separación estricta de entornos (`EXECUTION_ENV`):**
+  - `SIMULATION`: cartera virtual local aislada en SQLite con perfil rápido **Simulación de estrategia** (LIMIT pendiente, Hedge Mode virtual de 2 patas, cobertura residual, comisiones y deslizamiento configurables).
+  - `TESTNET`: requiere `BINANCE_TESTNET_API_KEY`, `BINANCE_TESTNET_SECRET_KEY` y `ALLOW_TESTNET_TRADING=true`; usa exclusivamente `https://demo-fapi.binance.com` o `https://testnet.binancefuture.com`, base SQLite separada (`hedge_state_testnet.db`) e identificación visual `TESTNET`.
+  - `PRODUCTION`: requiere `ALLOW_LIVE_TRADING=true` y credenciales de producción explícitas.
+- **Precisión financiera:** los perfiles de boleta persisten `risk_unit` (`PERCENT` | `USDT`) y `risk_value` manteniendo compatibilidad retroactiva con perfiles legacy; el VWAP de sesión UTC pagina el historial desde las `00:00 UTC` e informa explícitamente si está sincronizando o sin verificar; los importes usan formato regional configurable (`ES` / `EN`) y separan explícitamente **Disponible** y **Margen usado**.
+- **Documentación y QA:** consulta [`docs/fase-7.md`](../../docs/fase-7.md) y los scripts offline en `docs/qa/fase-7-*.cjs`.

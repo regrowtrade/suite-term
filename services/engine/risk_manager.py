@@ -14,14 +14,15 @@ import binance_service as exchange
 import config as cfg
 import database as db
 import sessions
-from config import BINANCE_API_KEY, DRY_RUN, DRY_RUN_BALANCE
+from config import ACTIVE_API_KEY, DRY_RUN, DRY_RUN_BALANCE, EXECUTION_ENV
 from event_bus import event_bus
 
 gate = asyncio.Lock()
 _epoch = uuid4().hex
 _plans = {}
 _live_equity_cache = None
-LIVE_ACCOUNT = "Futures-" + hashlib.sha256(BINANCE_API_KEY.encode()).hexdigest()[:12]
+_ACCOUNT_PREFIX = "Testnet-" if EXECUTION_ENV == "TESTNET" else "Futures-"
+LIVE_ACCOUNT = _ACCOUNT_PREFIX + hashlib.sha256(ACTIVE_API_KEY.encode()).hexdigest()[:12]
 LIVE_TRADING_INCOME_TYPES = frozenset({"REALIZED_PNL", "COMMISSION", "FUNDING_FEE"})
 LIVE_EXTERNAL_FLOW_TYPES = frozenset({"TRANSFER"})
 MAX_LIVE_EQUITY_AGE_MS = 12000
@@ -288,12 +289,15 @@ def entry_costs(plan):
 
 def entry_summary(plan):
     cost, budget = entry_costs(plan)
-    target = d(plan["risk_usdt"]) if plan.get("risk_usdt") is not None else d(plan["balance"]) * d(plan["risk_pct"]) / 100
+    is_usdt = plan.get("risk_usdt") is not None
+    target = d(plan["risk_usdt"]) if is_usdt else d(plan["balance"]) * d(plan["risk_pct"]) / 100
     return {
         "gross": str(cost), "margin": str(cost / plan["leverage"]),
         "initial_margin": str(d(plan["entry_price"]) * d(plan["entry_qty"]) / plan["leverage"]),
         "target": str(target), "over_target": plan["auto_protect"] and budget > target,
         "risk": str(budget) if plan["auto_protect"] else None,
+        "rounding_diff": str(budget - target) if plan["auto_protect"] else None,
+        "risk_unit": "USDT" if is_usdt else "PERCENT",
     }
 
 

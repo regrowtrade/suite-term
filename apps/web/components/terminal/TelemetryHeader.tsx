@@ -267,15 +267,19 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               className={`px-2.5 py-1 rounded-pill text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                 snapshot.dry_run
                   ? 'bg-accent-soft text-accent border-accent'
-                  : 'bg-bad-soft text-bad border-bad'
+                  : snapshot.execution_env === 'TESTNET'
+                    ? 'bg-cool-soft text-cool border-cool'
+                    : 'bg-bad-soft text-bad border-bad'
               }`}
               title={
                 snapshot.dry_run
-                  ? 'Modo simulación activo. Clic para activar ejecución real en Binance'
-                  : 'Ejecución real en Binance activa. Clic para regresar a simulación'
+                  ? 'Modo simulación activo. Clic para activar ejecución en Binance'
+                  : snapshot.execution_env === 'TESTNET'
+                    ? 'Entorno Binance Testnet / Demo activo (aislado de producción). Clic para regresar a simulación'
+                    : 'Ejecución real en Binance activa. Clic para regresar a simulación'
               }
             >
-              {snapshot.dry_run ? 'SIMULACIÓN' : 'REAL'}{!engineOnline && ' (último modo)'}
+              {snapshot.dry_run ? 'SIMULACIÓN' : snapshot.execution_env === 'TESTNET' ? 'TESTNET' : 'REAL'}{!engineOnline && ' (último modo)'}
             </button>
           )}
 

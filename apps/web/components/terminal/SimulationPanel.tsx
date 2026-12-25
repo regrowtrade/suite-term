@@ -113,6 +113,7 @@ export function SimulationPanel() {
               <FlaskConical size={15} className="text-accent" aria-hidden="true" /> Simulador
             </h2>
             <span className="chip chip-accent">Cartera virtual · sin órdenes reales</span>
+            {cfg?.preset === 'strategy' && <span className="chip chip-ok">Simulación de estrategia</span>}
             {feePct !== null && <span className="chip measured">Comisión {amount(feePct, 3)} % / lado</span>}
             {cfg && Number(cfg.slippage_bps) > 0 && <span className="chip measured">Deslizamiento {cfg.slippage_bps} bps</span>}
             {cfg?.hedge_mode && <span className="chip chip-cool">Hedge Mode virtual</span>}
@@ -177,14 +178,40 @@ export function SimulationPanel() {
             </div>
           </dl>
 
-          {/* Configuración de simulación avanzada (6E) */}
+          {/* Configuración de simulación avanzada (6E + Perfil Simulación de estrategia 7E) */}
           {cfg && (
             <details className="rounded-pill border border-rule bg-paper-3 px-3 py-2">
               <summary className="cursor-pointer flex items-center gap-1.5 text-ink-2 font-medium">
                 <SlidersHorizontal size={13} className="text-cool" aria-hidden="true" />
-                Motor de simulación avanzada (Hedge Mode, LIMIT pendiente, comisiones, deslizamiento, parciales)
+                Motor de simulación avanzada (Simulación de estrategia, Hedge Mode, LIMIT pendiente, costes)
               </summary>
               <div className="mt-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-2 border-b border-rule pb-2.5">
+                  <span className="text-[11px] text-muted">Perfil rápido:</span>
+                  <button
+                    type="button"
+                    disabled={busy || !engineOnline}
+                    onClick={() => void saveConfig({ preset: 'strategy' })}
+                    className={`min-h-7 px-2.5 rounded-pill border text-[11px] font-medium cursor-pointer ${
+                      cfg.preset === 'strategy'
+                        ? 'border-ok bg-ok-soft text-ok'
+                        : 'border-cool bg-cool-soft text-cool hover:opacity-90'
+                    }`}
+                  >
+                    Simulación de estrategia
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !engineOnline}
+                    onClick={() => void saveConfig({ preset: 'default' })}
+                    className="btn-quiet min-h-7 px-2.5 text-[11px]"
+                  >
+                    Predeterminado
+                  </button>
+                  <span className="text-[11px] text-muted">
+                    Activa LIMIT pendiente + Hedge Mode 2 patas + cobertura residual + 0,05 % comisión + 5 bps deslizamiento.
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <Switch
                     label="LIMIT pendiente hasta cruce"
@@ -249,9 +276,12 @@ export function SimulationPanel() {
                     Aplicar parámetros
                   </button>
                 </div>
-                <p className="text-[11px] text-muted leading-relaxed">
-                  Aproximaciones documentadas: la evaluación usa cotizaciones públicas periódicas (~3 s) y no modela libro de profundidad L2, financiación (funding) ni liquidación forzosa del exchange. Nunca envía órdenes ni toca la cuenta real.
-                </p>
+                <div className="rounded-chip border border-rule bg-paper-2 px-2.5 py-2 text-[11px] text-muted leading-relaxed space-y-1">
+                  <p className="font-medium text-ink-2">Condiciones NO simuladas (aproximación documentada):</p>
+                  <p>
+                    No modela libro de órdenes L2 ni liquidez real, ni tasas de financiación (funding) reales de Binance, ni liquidación forzosa / ADL del exchange. Evalúa cotizaciones públicas cada ~3 s y permanece 100 % aislada de la cuenta real.
+                  </p>
+                </div>
               </div>
             </details>
           )}

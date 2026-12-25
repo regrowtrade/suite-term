@@ -5,13 +5,24 @@ import { ArrowDownRight, ArrowUpRight, RefreshCw, ShieldCheck, X } from 'lucide-
 import { useEngine } from '@/app/hooks/useEngineStream';
 import {
   engineApi,
+  normalizeProfileRisk,
   type EngineSnapshot,
   type EntryEstimate,
   type EntryInputs,
   type EntryPlanPreview,
   type EntryPreferences,
   type EntryProfile,
+  type PositionGroup,
+  type SafetyTarget,
 } from '@/app/lib/engineClient';
+import type { WorkspaceTab } from './LivePositionsPanel';
+import {
+  formatCurrency,
+  formatPercentage,
+  formatPnL,
+  parseUserDecimal,
+  useNumberLocale,
+} from '@/app/lib/financialFormatters';
 import { Switch } from '@/components/ui/Switch';
 import { TicketProfiles } from './TicketProfiles';
 import { amount, planIssue, PlanRows, Totals } from './EntrySummary';
@@ -25,6 +36,9 @@ type Props = {
   active: boolean;
   clock: number;
   snapshot: EngineSnapshot;
+  position?: PositionGroup | null;
+  onSwitchTab?: (tab: WorkspaceTab) => void;
+  onCloseTarget?: (target: SafetyTarget) => void;
   publish: (plan: EntryEstimate | null) => void;
 };
 
@@ -42,7 +56,7 @@ function Numeric({ label, value, set, unit, disabled = false }: {
           inputMode="decimal"
           value={value}
           disabled={disabled}
-          onChange={(e) => set(e.target.value.replace(',', '.'))}
+          onChange={(e) => set(e.target.value)}
           className={`console-input measured w-full pl-2 ${unit.length >= 3 ? 'pr-12' : 'pr-6'}`}
         />
         <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px]">{unit}</span>
@@ -51,12 +65,10 @@ function Numeric({ label, value, set, unit, disabled = false }: {
   );
 }
 
-const decimal = (s: string) => /^(?:\d+\.?\d*|\.\d+)$/.test(s) && Number.isFinite(Number(s)) && Number(s) > 0;
-
 function validatePlan(plan: EntryEstimate, inputs: EntryInputs) {
-  const riskMatches = inputs.risk_usdt != null
-    ? plan.risk_usdt != null && Math.abs(plan.risk_usdt - inputs.risk_usdt) < 1e-6
-    : plan.risk_pct === inputs.risk_pct;
+  const riskMatches = inputs.risk_unit === 'USDT' || inputs.risk_usdt != null
+    ? plan.risk_usdt != null && inputs.risk_usdt != null && Math.abs(plan.risk_usdt - inputs.risk_usdt) < 1e-6
+    : inputs.risk_pct != null && Math.abs(plan.risk_pct - inputs.risk_pct) < 1e-6;
   if (
     plan.symbol !== inputs.symbol || plan.direction !== inputs.direction || plan.mode !== inputs.sizing_mode ||
     plan.order_type !== inputs.order_type || plan.working_type !== inputs.working_type ||
@@ -86,14 +98,18 @@ function validatePlan(plan: EntryEstimate, inputs: EntryInputs) {
 
 type Submit = (plan: EntryPlanPreview, now: number) => Promise<void>;
 
-export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, occupied, active, snapshot, clock, publish }: Props) {
+export function EntryTicket({
+  symbol, livePrice, priceTime, pickedChartPrice, occupied, active, snapshot, clock, position, onSwitchTab, onCloseTarget, publish,
+}: Props) {
   const { engineOnline, refreshSnapshot } = useEngine();
+  const [localeMode] = useNumberLocale();
   const { config: cfg, safety } = snapshot;
 
-  // Aplicar perfil predeterminado si existe en el catálogo al montar (sin inventar precios/gatillos).
+  // Aplicar perfil predeterminado si existe en el catálogo al montar (sin inventar precios/gatillos ni convertir USDT a %).
   const defaultProfile = snapshot.profiles?.default_id
     ? snapshot.profiles.items.find((p) => p.id === snapshot.profiles?.default_id) ?? null
     : null;
+  const defaultRisk = defaultProfile ? normalizeProfileRisk(defaultProfile) : null;
 
   const [appliedProfileId, setAppliedProfileId] = useState<string | null>(defaultProfile?.id ?? null);
   const [side, setSide] = useState<EntryInputs['direction']>('LONG');
@@ -103,9 +119,13 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
   const [trigger, setTrigger] = useState('');
   const [margin, setMargin] = useState('');
   const [leverage, setLeverage] = useState(defaultProfile ? String(defaultProfile.leverage) : '');
-  const [riskUnit, setRiskUnit] = useState<'pct' | 'usdt'>('pct');
-  const [risk, setRisk] = useState(String(defaultProfile?.risk_pct ?? cfg.risk_pct));
-  const [riskUsdt, setRiskUsdt] = useState('25');
+  const [riskUnit, setRiskUnit] = useState<'pct' | 'usdt'>(defaultRisk?.risk_unit === 'USDT' ? 'usdt' : 'pct');
+  const [risk, setRisk] = useState(
+    defaultRisk?.risk_unit === 'PERCENT' ? String(defaultRisk.risk_value) : String(cfg.risk_pct),
+  );
+  const [riskUsdt, setRiskUsdt] = useState(
+    defaultRisk?.risk_unit === 'USDT' ? String(defaultRisk.risk_value) : '25',
+  );
   const [distance, setDistance] = useState(String(defaultProfile?.dist_pct ?? cfg.dist_pct));
   const [count, setCount] = useState(defaultProfile?.num_recompras ?? cfg.num_recompras);
   const [working, setWorking] = useState(defaultProfile?.working_type ?? cfg.working_type);
@@ -119,10 +139,11 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
   const [lastPick, setLastPick] = useState(pickedChartPrice);
   const [cycle, setCycle] = useState(0);
   const [feedback, setFeedback] = useState('');
+  const [submitState, setSubmitState] = useState<'idle' | 'confirmed' | 'uncertain'>('idle');
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
 
-  // Al cambiar de símbolo: conservar parámetros operativos, limpiar precios, gatillos, propuestas y confirmaciones.
+  // Al cambiar de símbolo: conservar parámetros operativos (incluida unidad USDT/%), limpiar precios, gatillos, propuestas y confirmaciones.
   if (lastSymbol !== symbol) {
     setLastSymbol(symbol);
     setEntry('');
@@ -145,26 +166,48 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
     }
   }
 
-  const wallet = snapshot.account?.walletBalance ?? 0;
-  const base = type === 'LIMIT' ? Number(entry) : livePrice;
+  const walletVerified = Boolean(engineOnline && snapshot.fresh && snapshot.account && Number.isFinite(snapshot.account.walletBalance) && snapshot.account.walletBalance > 0);
+  const wallet = walletVerified ? snapshot.account!.walletBalance : 0;
+  const parsedEntry = parseUserDecimal(entry, localeMode);
+  const parsedTrigger = parseUserDecimal(trigger, localeMode);
+  const parsedMargin = parseUserDecimal(margin, localeMode);
+  const parsedRiskPct = parseUserDecimal(risk, localeMode);
+  const parsedRiskUsdt = parseUserDecimal(riskUsdt, localeMode);
+  const parsedDist = parseUserDecimal(distance, localeMode);
+  const parsedTol = parseUserDecimal(tolBps, localeMode);
+
+  const base = type === 'LIMIT' ? (parsedEntry.ok ? parsedEntry.value : null) : livePrice;
   const byTrigger = sizing === 'by_trigger';
-  const validRiskPct = decimal(risk) && Number(risk) <= 50;
-  const validRiskUsdt = decimal(riskUsdt) && (wallet <= 0 || Number(riskUsdt) <= wallet * 0.5);
-  const effectiveRiskPct = riskUnit === 'pct'
-    ? Number(risk)
-    : wallet > 0 && validRiskUsdt ? Math.min(50, Math.max(0.0001, (Number(riskUsdt) / wallet) * 100)) : 1;
+  const validRiskPct = parsedRiskPct.ok && parsedRiskPct.value <= 50;
+  const validRiskUsdt = parsedRiskUsdt.ok && (!walletVerified || parsedRiskUsdt.value <= wallet * 0.5);
   const validRisk = riskUnit === 'pct' ? validRiskPct : validRiskUsdt;
-  const validDist = decimal(distance) && Number(distance) <= 50;
+  const validDist = parsedDist.ok && parsedDist.value <= 50;
   const validLev = /^\d+$/.test(leverage) && Number(leverage) >= 1 && Number(leverage) <= 125;
   const useMarketTolerance = type === 'MARKET' && protect && tolEnabled;
-  const validTol = !useMarketTolerance || (decimal(tolBps) && Number(tolBps) <= 100);
+  const validTol = !useMarketTolerance || (parsedTol.ok && parsedTol.value <= 100);
+
+  const riskEquivalentText = riskUnit === 'usdt'
+    ? !parsedRiskUsdt.ok
+      ? parsedRiskUsdt.reason
+      : !walletVerified
+        ? 'Saldo sin verificar para calcular %'
+        : `Equivale al ${formatPercentage((parsedRiskUsdt.value / wallet) * 100, { digits: 2, mode: localeMode })} de la cuenta`
+    : !parsedRiskPct.ok
+      ? parsedRiskPct.reason
+      : !walletVerified
+        ? 'Saldo sin verificar para calcular USDT'
+        : `Equivale a ${formatCurrency((wallet * parsedRiskPct.value) / 100, { digits: 2, unit: 'USDT', mode: localeMode })}`;
 
   const prefs: EntryPreferences = {
     order_type: type,
     sizing_mode: sizing,
-    risk_pct: Number(riskUnit === 'pct' ? risk : effectiveRiskPct.toFixed(4)),
+    risk_unit: riskUnit === 'usdt' ? 'USDT' : 'PERCENT',
+    risk_value: riskUnit === 'usdt'
+      ? (parsedRiskUsdt.ok ? parsedRiskUsdt.value : 0)
+      : (parsedRiskPct.ok ? parsedRiskPct.value : 0),
+    risk_pct: riskUnit === 'usdt' ? null : (parsedRiskPct.ok ? parsedRiskPct.value : 0),
     leverage: Number(leverage),
-    dist_pct: Number(distance),
+    dist_pct: parsedDist.ok ? parsedDist.value : 0,
     num_recompras: protect ? count : 0,
     working_type: working,
     trailing: protect && trailing,
@@ -175,11 +218,15 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
     symbol,
     direction: side,
     auto_protect: protect,
-    entry_price: type === 'LIMIT' ? Number(entry) : null,
-    ...(riskUnit === 'usdt' ? { risk_usdt: Number(riskUsdt) } : {}),
-    ...(useMarketTolerance ? { market_tolerance_bps: Number(tolBps) } : {}),
+    entry_price: type === 'LIMIT' ? (parsedEntry.ok ? parsedEntry.value : null) : null,
+    ...(riskUnit === 'usdt'
+      ? { risk_usdt: parsedRiskUsdt.ok ? parsedRiskUsdt.value : null }
+      : { risk_pct: parsedRiskPct.ok ? parsedRiskPct.value : null }),
+    ...(useMarketTolerance && parsedTol.ok ? { market_tolerance_bps: parsedTol.value } : {}),
     ...(snapshot.dry_run ? { working_type: 'CONTRACT_PRICE' as const } : {}),
-    ...(byTrigger ? { trigger_price: Number(trigger) } : { margin_usdt: Number(margin) }),
+    ...(byTrigger
+      ? { trigger_price: parsedTrigger.ok ? parsedTrigger.value : undefined }
+      : { margin_usdt: parsedMargin.ok ? parsedMargin.value : undefined }),
   };
 
   const unavailable = !engineOnline || !snapshot.fresh || !snapshot.as_of || Math.abs(clock - snapshot.as_of) >= 12000
@@ -190,24 +237,30 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
     occupied ? 'El par ya tiene una posición, protección o entrada pendiente.' :
     snapshot.pending_entries.length || safety.actions.some((a) => ['PARTIAL', 'EXECUTING', 'REVIEW'].includes(a.status))
       ? 'Resuelve las operaciones pendientes en Emergencia.' : '';
-  const issue = type === 'LIMIT' && !decimal(entry) ? 'Indica un precio límite positivo.' :
+  const issue = type === 'LIMIT' && !parsedEntry.ok ? (entry.trim() ? parsedEntry.reason : 'Indica un precio límite positivo.') :
     !validRisk ? (riskUnit === 'pct'
-      ? 'El riesgo debe ser mayor que 0 y hasta 50 %.'
-      : 'El riesgo en USDT debe ser positivo y no superar el 50 % del saldo.') :
-    !validDist ? 'La distancia debe ser mayor que 0 y hasta 50 %. Revisa Auto-proteger.' :
+      ? (!parsedRiskPct.ok ? parsedRiskPct.reason : 'El riesgo debe ser mayor que 0 y hasta 50 %.')
+      : (!parsedRiskUsdt.ok ? parsedRiskUsdt.reason : 'El riesgo en USDT debe ser positivo y no superar el 50 % del saldo.')) :
+    !validDist ? (!parsedDist.ok ? parsedDist.reason : 'La distancia debe ser mayor que 0 y hasta 50 %. Revisa Auto-proteger.') :
     !validLev ? 'Indica un apalancamiento entero entre 1 y 125.' :
     !validTol ? 'La tolerancia previa MARKET debe ser mayor que 0 y hasta 100 bps.' :
-    byTrigger && !decimal(trigger) ? 'Indica el precio de referencia del gatillo.' :
-    !byTrigger && !decimal(margin) ? 'Indica el margen inicial en USDT.' :
-    byTrigger && base && (side === 'LONG' ? Number(trigger) >= base : Number(trigger) <= base)
+    byTrigger && !parsedTrigger.ok ? (trigger.trim() ? parsedTrigger.reason : 'Indica el precio de referencia del gatillo.') :
+    !byTrigger && !parsedMargin.ok ? (margin.trim() ? parsedMargin.reason : 'Indica el margen inicial en USDT.') :
+    byTrigger && base && parsedTrigger.ok && (side === 'LONG' ? parsedTrigger.value >= base : parsedTrigger.value <= base)
       ? `El gatillo debe quedar ${side === 'LONG' ? 'por debajo' : 'por encima'} de la entrada.` : '';
 
   function apply(p: EntryProfile) {
+    const normalized = normalizeProfileRisk(p);
     setAppliedProfileId(p.id);
-    setRiskUnit('pct');
     setType(p.order_type);
     setSizing(p.sizing_mode);
-    setRisk(String(p.risk_pct));
+    if (normalized.risk_unit === 'USDT') {
+      setRiskUnit('usdt');
+      setRiskUsdt(String(normalized.risk_value));
+    } else {
+      setRiskUnit('pct');
+      setRisk(String(normalized.risk_value));
+    }
     setDistance(String(p.dist_pct));
     setLeverage(String(p.leverage));
     setCount(p.num_recompras);
@@ -216,7 +269,7 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
     setTrailing(p.trailing);
     setUnload(p.unload);
     setCycle((n) => n + 1);
-    setFeedback(`Perfil «${p.name}» aplicado. Revisa la boleta.`);
+    setFeedback(`Perfil «${p.name}» aplicado (${normalized.risk_unit === 'USDT' ? `${formatCurrency(normalized.risk_value, { digits: 2, unit: 'USDT', mode: localeMode })} fijo` : formatPercentage(normalized.risk_value, { digits: 2, mode: localeMode })}). Revisa la boleta.`);
   }
 
   async function submit(plan: EntryPlanPreview, now: number) {
@@ -249,6 +302,7 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
         res.dry_run === true && snapshot.dry_run && res.symbol === symbol && res.direction === side &&
         res.entry_qty === plan.entry_qty && (simulated?.opened === true || simulated?.pending === true)
       ) {
+        setSubmitState('confirmed');
         setFeedback(
           simulated?.pending
             ? `Orden LIMIT simulada registrada para ${symbol}. Esperando cruce de precio.`
@@ -258,11 +312,13 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
         res.dry_run === false && !snapshot.dry_run && order?.status && order.orderId &&
         order.symbol === symbol && order.clientOrderId === id.replaceAll('-', '')
       ) {
+        setSubmitState('confirmed');
         setFeedback(`${symbol} ${side}: ${order.status}. Ejecutado: ${order.executedQty ?? '—'} de ${plan.entry_qty}. Verifica posición y protección.`);
       } else {
         throw Error('Respuesta sin verificar.');
       }
     } catch (e) {
+      setSubmitState('uncertain');
       setFeedback(`${e instanceof Error ? e.message : 'Sin respuesta.'} ${snapshot.dry_run ? '' :
         `Verifica ${id.replaceAll('-', '')} en Binance antes de repetir.`}`);
     } finally {
@@ -277,12 +333,18 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
   const key = JSON.stringify([inputs, cycle, blocked, safety.context, safety.limits, safety.automation]);
   const available = snapshot.fresh && snapshot.account ? snapshot.account.availableBalance : null;
 
+  const hasOpenLeg = Boolean(position && (position.long || position.short));
+  const singleLeg = hasOpenLeg && !(position?.long && position?.short) ? (position?.long ?? position?.short) : null;
+
   return (
     <fieldset
       hidden={!active}
       className={active ? 'ticket-entry-shell min-w-0 text-xs' : 'hidden'}
       disabled={busy}
-      onChange={() => setFeedback('')}
+      onChange={() => {
+        setFeedback('');
+        setSubmitState('idle');
+      }}
     >
       <div className="ticket-entry-fields terminal-scroll space-y-2.5">
         {/* Cabecera estilo Binance / Finandy: par + saldo disponible + perfiles */}
@@ -412,7 +474,7 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
                     autoComplete="off"
                     inputMode="decimal"
                     value={risk}
-                    onChange={(e) => setRisk(e.target.value.replace(',', '.'))}
+                    onChange={(e) => setRisk(e.target.value)}
                     className="console-input measured w-full pl-2 pr-6"
                   />
                   <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">%</span>
@@ -438,7 +500,7 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
                     autoComplete="off"
                     inputMode="decimal"
                     value={riskUsdt}
-                    onChange={(e) => setRiskUsdt(e.target.value.replace(',', '.'))}
+                    onChange={(e) => setRiskUsdt(e.target.value)}
                     className="console-input measured w-full pl-2 pr-12"
                   />
                   <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">USDT</span>
@@ -457,6 +519,9 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
                 </div>
               </>
             )}
+            <p className="text-[10px] text-muted measured leading-snug" data-testid="risk-equivalence">
+              {riskEquivalentText}
+            </p>
           </div>
 
           <div className="space-y-1">
@@ -489,23 +554,26 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
               }}
             />
             {protect && (
-              <div className="ticket-options w-28" aria-label="Número de recompras" role="group">
-                {[0, 1, 2].map((n) => (
-                  <button
-                    type="button"
-                    key={n}
-                    aria-pressed={count === n}
-                    onClick={() => {
-                      setCount(n);
-                      if (!n) {
-                        setUnload(false);
-                        if (!validDist) setDistance(String(cfg.dist_pct));
-                      }
-                    }}
-                  >
-                    {n}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-muted">Recompras</span>
+                <div className="ticket-options w-24" aria-label="Número de recompras" role="group">
+                  {[0, 1, 2].map((n) => (
+                    <button
+                      type="button"
+                      key={n}
+                      aria-pressed={count === n}
+                      onClick={() => {
+                        setCount(n);
+                        if (!n) {
+                          setUnload(false);
+                          if (!validDist) setDistance(String(cfg.dist_pct));
+                        }
+                      }}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -574,11 +642,59 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
         </div>
       </div>
 
-      {/* Pie fijo: resumen y CTA principal siempre visibles y nunca recortados */}
+      {/* Pie fijo: estado explícito, gestión cuando existe posición, resumen y CTA principal siempre visible */}
       <div className="ticket-sticky-footer space-y-1.5">
-        {feedback && <p role="status" className="text-accent break-words text-[11px]">{feedback}</p>}
+        {hasOpenLeg && position && (
+          <div className="rounded-chip border border-cool bg-cool-soft/35 px-2 py-1.5 space-y-1 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-ink">Posición abierta en {symbol}</span>
+              <span className="text-muted">Nueva entrada bloqueada</span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {!snapshot.dry_run && !position.protection && singleLeg && onSwitchTab && (
+                <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={() => onSwitchTab('protect')}>
+                  Proteger
+                </button>
+              )}
+              {position.long && position.short && onSwitchTab && (
+                <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={() => onSwitchTab('hedge')}>
+                  Desmonte
+                </button>
+              )}
+              {!snapshot.dry_run && singleLeg && onSwitchTab && (
+                <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={() => onSwitchTab('tp')}>
+                  Auto-TP
+                </button>
+              )}
+              {onCloseTarget && singleLeg && (
+                <button
+                  type="button"
+                  className="btn-quiet min-h-6 px-2 text-[10px]"
+                  onClick={() => onCloseTarget({ scope: 'LEG', symbol, leg: singleLeg.side, percent: 50 })}
+                >
+                  Revisar cierre 50%
+                </button>
+              )}
+              {onCloseTarget && position.long && position.short && (
+                <button
+                  type="button"
+                  className="btn-danger min-h-6 px-2 text-[10px]"
+                  onClick={() => onCloseTarget({ scope: 'SYMBOL', symbol })}
+                >
+                  Revisar cierre ambas
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {feedback && (
+          <p role="status" className={`break-words text-[11px] ${submitState === 'confirmed' ? 'text-ok' : submitState === 'uncertain' ? 'text-bad' : 'text-accent'}`}>
+            {submitState === 'confirmed' ? 'Confirmado · ' : submitState === 'uncertain' ? 'Resultado incierto · ' : ''}
+            {feedback}
+          </p>
+        )}
         {busy ? (
-          <p role="status" className="text-cool">Esperando confirmación del motor…</p>
+          <p role="status" className="text-cool text-[11px]">Enviando · esperando confirmación del motor…</p>
         ) : ready ? (
           <Estimate
             key={key}
@@ -586,12 +702,16 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
             recalculate={() => {
               setCycle((n) => n + 1);
               setFeedback('');
+              setSubmitState('idle');
             }}
           />
         ) : (
           <div className="space-y-1.5">
-            <p className="text-[11px] text-muted leading-snug">{unavailable || issue}</p>
-            {blocked && <p className="text-[11px] text-accent leading-snug">{blocked}</p>}
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="chip">{unavailable ? 'Esperando datos' : 'Revisión necesaria'}</span>
+              <span className="text-muted truncate">{unavailable || issue}</span>
+            </div>
+            {blocked && !hasOpenLeg && <p className="text-[11px] text-accent leading-snug">{blocked}</p>}
             <button type="button" className="btn-primary w-full" disabled>Revisar {side}</button>
           </div>
         )}
@@ -653,12 +773,25 @@ function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit
   }
 
   const warning = blocked || (plan && planIssue(plan, snapshot));
+  const marketOutdated = Boolean(plan?.order_type === 'MARKET' && livePrice !== plan.entry_price);
+  const statusChip = loading
+    ? { label: 'Verificando', cls: 'chip-cool' }
+    : !plan && !error
+      ? { label: 'Calculando', cls: 'chip-cool' }
+      : error
+        ? { label: 'Revisión necesaria', cls: 'chip-bad' }
+        : marketOutdated
+          ? { label: 'Plan desactualizado', cls: 'chip-accent' }
+          : { label: 'Plan disponible', cls: 'chip-ok' };
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="text-muted truncate">
-          {plan ? `${amount(plan.entry_qty, 12)} ${plan.symbol.slice(0, -4)} @ ${amount(plan.entry_price, 12)}` :
-            error ? 'Cálculo pendiente' : 'Calculando niveles…'}
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <span className={`chip shrink-0 ${statusChip.cls}`}>{statusChip.label}</span>
+          <span className="text-muted truncate measured">
+            {plan ? `${amount(plan.entry_qty, 12)} ${plan.symbol.slice(0, -4)} @ ${amount(plan.entry_price, 12)}` :
+              error ? 'Pendiente' : '…'}
+          </span>
         </span>
         <button type="button" aria-label="Recalcular plan" className="cursor-pointer p-0.5 text-cool shrink-0" onClick={recalculate}>
           <RefreshCw size={12} />
@@ -697,7 +830,13 @@ function Review({ plan, snapshot, livePrice, changed, clock, submit, close }: {
   const ref = useRef<HTMLDialogElement>(null);
   const [ack, setAck] = useState(false);
   const [invalidated, setInvalidated] = useState('');
-  const left = Math.min(30, Math.max(0, Math.ceil((plan.expires_at - clock) / 1000)));
+  const [nowTick, setNowTick] = useState(() => Math.max(clock, Date.now()));
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const effectiveNow = Math.max(clock, nowTick);
+  const left = Math.min(30, Math.max(0, Math.ceil((plan.expires_at - effectiveNow) / 1000)));
   const hasTolerance = Boolean(plan.order_type === 'MARKET' && plan.market_tolerance_bps && plan.market_tolerance_bps > 0);
   const tolQuoteExceeded = Boolean(
     hasTolerance && livePrice != null && (
@@ -744,6 +883,33 @@ function Review({ plan, snapshot, livePrice, changed, clock, submit, close }: {
         )}
         <PlanRows plan={plan} simulated={snapshot.dry_run} />
         <Totals plan={plan} />
+        <div className="rounded-pill border border-rule bg-paper-3 px-3 py-2 text-[11px] space-y-1 text-ink-2">
+          <div className="flex justify-between gap-2">
+            <span className="text-muted">Objetivo configurado</span>
+            <span className="measured text-ink">
+              {plan.risk_unit === 'USDT' || plan.risk_usdt != null
+                ? `${formatCurrency(plan.risk_usdt ?? plan.summary?.target, { digits: 2, unit: 'USDT' })} fijo (${formatPercentage(plan.risk_pct, { digits: 2 })})`
+                : `${formatPercentage(plan.risk_pct, { digits: 2 })} (${formatCurrency(plan.summary?.target, { digits: 2, unit: 'USDT' })})`}
+            </span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-muted">Riesgo calculado al gatillo</span>
+            <span className={`measured ${plan.summary?.over_target ? 'text-bad' : 'text-accent'}`}>
+              {plan.summary?.risk == null ? 'Sin cobertura' : formatCurrency(plan.summary.risk, { digits: 4, unit: 'USDT' })}
+            </span>
+          </div>
+          {plan.summary?.risk != null && plan.summary?.target != null && (
+            <div className="flex justify-between gap-2">
+              <span className="text-muted">Diferencia por redondeo</span>
+              <span className={`measured ${Number(plan.summary.risk) > Number(plan.summary.target) ? 'text-bad' : 'text-muted'}`}>
+                {formatPnL(Number(plan.summary.risk) - Number(plan.summary.target), { digits: 4, unit: 'USDT' })}
+              </span>
+            </div>
+          )}
+          <p className="text-muted pt-1 border-t border-rule">
+            Costes no incluidos: comisiones de entrada/salida, financiación (funding) y deslizamiento de mercado.
+          </p>
+        </div>
         {plan.auto_protect ? (
           <div className="space-y-1 text-muted">
             <p className="flex gap-1.5 items-center text-cool">

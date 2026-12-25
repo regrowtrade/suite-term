@@ -17,6 +17,7 @@ export interface BinanceAccountSummary {
   availableBalance: number;
   unrealizedProfit: number;
   marginBalance: number;
+  maintMargin?: number | null;
   marginRatio: number | null;
 }
 
@@ -328,11 +329,14 @@ export interface SimulationTrade {
 }
 
 export interface SimulationConfig {
+  preset?: 'default' | 'strategy' | 'custom';
   pending_limit: boolean;
   hedge_mode: boolean;
   slippage_bps: string;
   partial_fill_pct: number;
   preserve_residual_coverage: boolean;
+  funding_rate_bps?: string;
+  latency_ms?: number;
 }
 
 export interface SimulationSnapshot {
@@ -472,6 +476,15 @@ export interface EngineSnapshot {
     actions: SafetyAction[];
   };
   dry_run: boolean;
+  execution_env?: 'SIMULATION' | 'TESTNET' | 'PRODUCTION';
+  execution_env_info?: {
+    env: 'SIMULATION' | 'TESTNET' | 'PRODUCTION';
+    configured_env: 'SIMULATION' | 'TESTNET' | 'PRODUCTION';
+    testnet: boolean;
+    fapi_url: string;
+    trading_enabled: boolean;
+    db_isolated: boolean;
+  };
   watchdog: WatchdogState;
   account: BinanceAccountSummary | null;
   vigilante_enabled: boolean;
@@ -500,15 +513,35 @@ export interface PriceLevelItem {
   notional: number;
 }
 
+export type RiskUnit = 'PERCENT' | 'USDT';
+
 export interface EntryPreferences extends ExitOptions {
   order_type: 'MARKET' | 'LIMIT';
   sizing_mode: 'by_trigger' | 'by_size';
-  risk_pct: number;
+  risk_unit?: RiskUnit;
+  risk_value?: number | null;
+  risk_pct?: number | null;
   dist_pct: number;
   num_recompras: number;
   leverage: number;
   working_type: 'MARK_PRICE' | 'CONTRACT_PRICE';
 }
+
+export function normalizeProfileRisk(prefs: Pick<EntryPreferences, 'risk_unit' | 'risk_value' | 'risk_pct'>): {
+  risk_unit: RiskUnit;
+  risk_value: number;
+} {
+  if (prefs.risk_unit === 'USDT' && typeof prefs.risk_value === 'number' && Number.isFinite(prefs.risk_value) && prefs.risk_value > 0) {
+    return { risk_unit: 'USDT', risk_value: prefs.risk_value };
+  }
+  const pct = typeof prefs.risk_value === 'number' && Number.isFinite(prefs.risk_value) && prefs.risk_value > 0
+    ? prefs.risk_value
+    : typeof prefs.risk_pct === 'number' && Number.isFinite(prefs.risk_pct) && prefs.risk_pct > 0
+      ? prefs.risk_pct
+      : 1;
+  return { risk_unit: 'PERCENT', risk_value: pct };
+}
+
 export type EntryProfile = EntryPreferences & { id: string; name: string };
 export type EntryProfiles = { revision: number; items: EntryProfile[]; default_id?: string | null };
 export type EntryInputs = EntryPreferences & {
@@ -526,6 +559,7 @@ export interface EntryPlanPreview extends EntryEstimate {
   expires_at: number;
 }
 export interface EntryEstimate extends ExitOptions {
+  risk_unit?: RiskUnit;
   risk_usdt?: number | null;
   market_tolerance_bps?: number | null;
   summary: {
@@ -535,6 +569,8 @@ export interface EntryEstimate extends ExitOptions {
     target: string;
     risk: string | null;
     over_target: boolean;
+    rounding_diff?: string | null;
+    risk_unit?: RiskUnit;
   } | null;
   symbol: string;
   order_type: 'MARKET' | 'LIMIT';
@@ -610,6 +646,18 @@ export interface CandleBar {
   low: number;
   close: number;
   volume: number;
+  quote_volume?: number;
+}
+
+export interface KlinesResponse {
+  symbol: string;
+  interval: string;
+  candles: CandleBar[];
+  session_candles?: CandleBar[];
+  session_start?: number;
+  session_complete?: boolean;
+  has_gaps?: boolean;
+  vwap_method?: 'quote_volume' | 'typical_price';
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -638,10 +686,18 @@ export const engineApi = {
   getState: () => request<EngineSnapshot>('api/state'),
   getSymbols: () => request<{ symbols: SymbolInfo[] }>('api/symbols'),
   getTicker: (symbol: string) => request<{ symbol: string; price: number; time: number }>(`api/ticker/${encodeURIComponent(symbol)}`),
-  getKlines: (symbol: string, interval = '15m', limit = 200) =>
-    request<{ symbol: string; interval: string; candles: CandleBar[] }>(
-      `api/klines/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`
-    ),
+  getKlines: (
+    symbol: string,
+    interval = '15m',
+    limit = 200,
+    options?: { sessionUtc?: boolean; startTime?: number; endTime?: number },
+  ) => {
+    const params = new URLSearchParams({ interval, limit: String(limit) });
+    if (options?.sessionUtc) params.set('session_utc', 'true');
+    if (options?.startTime != null) params.set('start_time', String(options.startTime));
+    if (options?.endTime != null) params.set('end_time', String(options.endTime));
+    return request<KlinesResponse>(`api/klines/${encodeURIComponent(symbol)}?${params.toString()}`);
+  },
   getQuotes: (symbols: string[], signal?: AbortSignal) =>
     request<MarketQuotesResponse>(`api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`, { signal }),
   getSymbolOrders: (symbol: string, signal?: AbortSignal) =>
@@ -695,12 +751,15 @@ export const engineApi = {
     request<Record<string, unknown>>('api/tp/start', write(ctx, { symbol, take_profit_pct })),
   updateSimConfig: (
     params: Partial<{
+      preset: 'default' | 'strategy';
       fee_rate: number;
       slippage_bps: number;
       partial_fill_pct: number;
       pending_limit: boolean;
       hedge_mode: boolean;
       preserve_residual_coverage: boolean;
+      funding_rate_bps: number;
+      latency_ms: number;
     }>,
     ctx: string,
   ) => request<{ ok: boolean; simulation: SimulationSnapshot }>('api/simulation/config', write(ctx, params, 'PUT')),

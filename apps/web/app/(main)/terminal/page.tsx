@@ -37,14 +37,25 @@ import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePosi
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
-import { SafetyAlertsBanner, SafetyCenter, useSafetyAlerts } from '@/components/terminal/SafetyCenter';
+import { SafetyCenter } from '@/components/terminal/SafetyCenter';
+import { ActivePositionBar } from '@/components/terminal/ActivePositionBar';
+import { IncidentCenter } from '@/components/terminal/IncidentCenter';
 import type { EntryEstimate, SafetyTarget } from '@/app/lib/engineClient';
 import { amount, EntrySummary } from '@/components/terminal/EntrySummary';
+import {
+  formatCurrency,
+  formatExposure,
+  formatPercentage,
+  formatPnL,
+  formatPrice,
+  formatTimestamp,
+  useNumberLocale,
+} from '@/app/lib/financialFormatters';
 import { MarketWorkspace } from '@/components/terminal/MarketWorkspace';
 import { useMarketQuotes, quoteIsFresh } from '@/app/hooks/useMarketQuotes';
 import { OrderCenter } from '@/components/terminal/OrderCenter';
 import { ShortcutHelp } from '@/components/terminal/ShortcutHelp';
-import { SessionAlertsBanner, SessionPanel } from '@/components/terminal/SessionPanel';
+import { SessionPanel } from '@/components/terminal/SessionPanel';
 import { SimulationPanel } from '@/components/terminal/SimulationPanel';
 import { JournalPanel } from '@/components/terminal/JournalPanel';
 import { EngineActivityPanel } from '@/components/terminal/EngineActivityPanel';
@@ -73,6 +84,7 @@ function getChartPrefSnapshot() {
 }
 
 type WorkspacePreset = 'standard' | 'watchlist' | 'manage';
+type DensityMode = 'auto' | 'compact' | 'comfortable';
 type DockTab =
   | 'positions'
   | 'open'
@@ -91,14 +103,16 @@ interface LayoutPrefs {
   dockHeight: number;
   workspace: WorkspacePreset;
   dockCollapsed: boolean;
+  density: DensityMode;
 }
 
 const DEFAULT_LAYOUT: LayoutPrefs = {
   leftWidth: 248,
   rightWidth: 356,
-  dockHeight: 235,
+  dockHeight: 220,
   workspace: 'standard',
   dockCollapsed: false,
+  density: 'auto',
 };
 
 function clamp(value: number, min: number, max: number) {
@@ -114,9 +128,10 @@ function readLayout(): LayoutPrefs {
     return {
       leftWidth: typeof parsed.leftWidth === 'number' ? clamp(parsed.leftWidth, 216, 360) : DEFAULT_LAYOUT.leftWidth,
       rightWidth: typeof parsed.rightWidth === 'number' ? clamp(parsed.rightWidth, 320, 440) : DEFAULT_LAYOUT.rightWidth,
-      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 150, 500) : DEFAULT_LAYOUT.dockHeight,
+      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 120, 500) : DEFAULT_LAYOUT.dockHeight,
       workspace: parsed.workspace === 'watchlist' || parsed.workspace === 'manage' ? parsed.workspace : 'standard',
       dockCollapsed: typeof parsed.dockCollapsed === 'boolean' ? parsed.dockCollapsed : false,
+      density: parsed.density === 'compact' || parsed.density === 'comfortable' ? parsed.density : 'auto',
     };
   } catch {
     return DEFAULT_LAYOUT;
@@ -134,6 +149,7 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
 function TerminalContent() {
   const searchParams = useSearchParams();
   const { snapshot, engineOnline, refreshSnapshot } = useEngine();
+  const [localeMode, setLocaleMode] = useNumberLocale();
   const [entryToReview, setEntryToReview] = useState<{ client_id: string; symbol: string; context: string } | null>(null);
   if (entryToReview && (!engineOnline || snapshot?.safety.context !== entryToReview.context ||
       !snapshot.pending_entries.some(e => e.client_id === entryToReview.client_id && e.status === 'REVIEW'))) {
@@ -144,6 +160,7 @@ function TerminalContent() {
   const [target, setTarget] = useState<SafetyTarget | null>(null);
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
+  const [mobilePosSheetOpen, setMobilePosSheetOpen] = useState(false);
   const symbolPickerRef = useRef<HTMLDivElement>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutPrefs>(() => readLayout());
@@ -239,7 +256,9 @@ function TerminalContent() {
   const [chartTicker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
-    const timer = setInterval(() => setClock(Date.now()), 1000);
+    // Tick cada 5 s en el árbol raíz para evitar re-renders completos innecesarios;
+    // la caducidad de frescura (12 s) sigue vigilada cada 1 s dentro de EngineProvider y el modal Review tiene su propio contador de 1 s.
+    const timer = setInterval(() => setClock(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
 
@@ -552,31 +571,29 @@ function TerminalContent() {
     }
   };
 
-  const safetyAlerts = useSafetyAlerts(clock);
   const acc = verified ? snapshot.account : null;
-  const usedPct = acc && acc.marginBalance > 0 ? (acc.initialMargin / acc.marginBalance) * 100 : null;
+  const usedMarginPct = acc && acc.marginBalance > 0 && Number.isFinite(acc.initialMargin)
+    ? (acc.initialMargin / acc.marginBalance) * 100
+    : null;
   const uPnl = acc?.unrealizedProfit ?? 0;
+  const marginTooltip = acc
+    ? [
+        `Billetera: ${formatCurrency(acc.walletBalance, { digits: 2, unit: 'USDT', mode: localeMode })}`,
+        `Patrimonio (marginBalance): ${formatCurrency(acc.marginBalance, { digits: 2, unit: 'USDT', mode: localeMode })}`,
+        `Disponible: ${formatCurrency(acc.availableBalance, { digits: 2, unit: 'USDT', mode: localeMode })}`,
+        `Margen inicial usado: ${formatCurrency(acc.initialMargin, { digits: 2, unit: 'USDT', mode: localeMode })} (${usedMarginPct != null ? formatPercentage(usedMarginPct, { digits: 2, mode: localeMode }) : 'Sin verificar'})`,
+        `Fórmula: initialMargin / marginBalance × 100 (no es margin ratio ni distancia de liquidación).`,
+        ...(acc.maintMargin != null ? [`Margen de mantenimiento: ${formatCurrency(acc.maintMargin, { digits: 2, unit: 'USDT', mode: localeMode })}`] : []),
+        ...(acc.marginRatio != null ? [`Margin ratio Binance: ${formatPercentage(acc.marginRatio, { digits: 2, mode: localeMode })}`] : []),
+        `Fuente: ${snapshot?.dry_run ? 'Cartera simulada local' : 'Binance Futures'} · Actualizado ${formatTimestamp(snapshot?.as_of, { mode: localeMode })}`,
+      ].join('\n')
+    : 'Cuenta sin verificar. No se asume 0 % de margen utilizado.';
   const openOrdersCount = ordersVerified && symbolOrderBook ? symbolOrderBook.open_orders.length : null;
   const condOrdersCount = ordersVerified && symbolOrderBook ? symbolOrderBook.open_algos.length : null;
   const positionsCount = verified ? snapshot.active_counts.positions : null;
   const age = ticker?.symbol === symbol && clock && ticker.time <= clock + 1500
     ? Math.max(0, Math.floor((clock - ticker.time) / 1000))
     : null;
-  const sessionHasAlert = !!(
-    snapshot?.session && (
-      snapshot.session.status === 'corrupt'
-      || !engineOnline
-      || !snapshot.fresh
-      || (snapshot.session.status === 'active' && snapshot.session.blocked.length > 0)
-    )
-  );
-  const showAlertsBand = !!(
-    safetyAlerts.hasAlerts
-    || sessionHasAlert
-    || snapshot?.working_entries?.length
-    || snapshot?.pending_entries?.length
-    || reviewError
-  );
 
   const activeDockTab: DockTab = !snapshot?.dry_run && dockTab === 'simulation' ? 'positions' : dockTab;
 
@@ -600,8 +617,14 @@ function TerminalContent() {
 
   const showWatchlistColumn = layout.workspace === 'watchlist' || mobileTab === 'market';
 
+  const cycleDensity = () => {
+    const order: DensityMode[] = ['auto', 'compact', 'comfortable'];
+    const next = order[(order.indexOf(layout.density) + 1) % order.length];
+    updateLayout({ density: next });
+  };
+
   return (
-    <div className="terminal-layout" data-mobile-tab={mobileTab} style={cockpitStyle}>
+    <div className="terminal-layout" data-mobile-tab={mobileTab} data-density={layout.density} style={cockpitStyle}>
       {/* BARRA UNIFICADA DE INSTRUMENTO, CUENTA Y SEGURIDAD (46px, estilo Binance / Finandy) */}
       <div className="terminal-ticker-bar" aria-label="Mercado seleccionado y resumen financiero">
         <div className="ticker-instrument-group" ref={symbolPickerRef}>
@@ -637,42 +660,46 @@ function TerminalContent() {
           {/* Precio principal + frescura */}
           <div className="ticker-price-stack" aria-label="Mercado seleccionado">
             <span className={`measured text-base font-medium leading-none ${livePrice ? 'text-ok' : 'text-accent'}`}>
-              {ticker?.symbol === symbol ? ticker.price : '—'}
+              {ticker?.symbol === symbol ? formatPrice(ticker.price, { mode: localeMode }) : '—'}
             </span>
             <span className="text-[10px] text-muted measured whitespace-nowrap">
               {age === null ? 'sin datos' : `${age}s`}{!livePrice && ' · bloqueado'}
             </span>
           </div>
 
-          {/* Métricas financieras inline con divisores (sin duplicar TelemetryHeader) */}
+          {/* Métricas financieras inline con divisores (Disponible y Margen utilizado estrictamente diferenciados) */}
           <dl className="ticker-stats-strip hidden md:flex" aria-label="Cuenta de futuros en USDT">
             {verified && currentPosition?.markPrice != null && (
               <div className="ticker-stat">
                 <dt>{snapshot.dry_run ? 'Ref.' : 'Mark'}</dt>
-                <dd>{currentPosition.markPrice}</dd>
+                <dd>{formatPrice(currentPosition.markPrice, { mode: localeMode })}</dd>
               </div>
             )}
-            <div className="ticker-stat">
+            <div className="ticker-stat" title={marginTooltip}>
               <dt>Patrimonio</dt>
-              <dd>{amount(acc?.marginBalance, 2)} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+              <dd>{formatCurrency(acc?.marginBalance, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
             </div>
-            <div className="ticker-stat">
+            <div className="ticker-stat" title={marginTooltip}>
               <dt>Disponible</dt>
-              <dd>{amount(acc?.availableBalance, 2)}{usedPct != null ? <span className="text-[10px] text-muted font-normal"> ({amount(usedPct, 0)}%)</span> : null}</dd>
+              <dd>{formatCurrency(acc?.availableBalance, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+            </div>
+            <div className="ticker-stat" title={marginTooltip}>
+              <dt>Margen usado</dt>
+              <dd>{usedMarginPct != null ? formatPercentage(usedMarginPct, { digits: 2, mode: localeMode }) : 'Sin verificar'}</dd>
             </div>
             <div className="ticker-stat">
               <dt>PnL flotante</dt>
               <dd className={uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : ''}>
-                {acc && uPnl > 0 ? '+' : ''}{amount(acc?.unrealizedProfit, 2)}
+                {acc ? formatPnL(acc.unrealizedProfit, { digits: 2, mode: localeMode }) : '—'}
               </dd>
             </div>
             <div className="ticker-stat hidden xl:flex">
               <dt>Riesgo abierto</dt>
-              <dd>{amount(verified ? snapshot.safety.exposure?.open : null, 2)} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+              <dd>{formatCurrency(verified ? snapshot.safety.exposure?.open : null, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
             </div>
             <div className="ticker-stat hidden 2xl:flex">
               <dt>Exposición B / N</dt>
-              <dd>{amount(verified ? snapshot.safety.exposure?.gross : null, 2)} / {amount(verified ? snapshot.safety.exposure?.net : null, 2)}</dd>
+              <dd>{formatExposure(verified ? snapshot.safety.exposure?.gross : null, verified ? snapshot.safety.exposure?.net : null, { digits: 2, mode: localeMode })}</dd>
             </div>
           </dl>
         </div>
@@ -714,6 +741,24 @@ function TerminalContent() {
 
           <button
             type="button"
+            onClick={cycleDensity}
+            className="hidden xl:inline-flex items-center px-1.5 min-h-7 rounded-pill border border-rule bg-paper-3 text-[10px] text-muted hover:text-ink cursor-pointer"
+            title={`Densidad visual: ${layout.density === 'auto' ? 'Automática' : layout.density === 'compact' ? 'Compacta' : 'Confortable'}. Clic para cambiar.`}
+            aria-label="Cambiar densidad visual"
+          >
+            {layout.density === 'auto' ? 'Auto' : layout.density === 'compact' ? 'Comp.' : 'Conf.'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setLocaleMode(localeMode === 'es' ? 'intl' : 'es')}
+            className="hidden xl:inline-flex items-center px-1.5 min-h-7 rounded-pill border border-rule bg-paper-3 text-[10px] measured text-muted hover:text-ink cursor-pointer"
+            title={localeMode === 'es' ? 'Formato español (81.200,50). Clic para formato internacional (81,200.50).' : 'Formato internacional (81,200.50). Clic para formato español (81.200,50).'}
+            aria-label="Cambiar formato numérico regional"
+          >
+            {localeMode === 'es' ? 'ES' : 'EN'}
+          </button>
+          <button
+            type="button"
             onClick={resetLayout}
             className="desktop-only-control hidden xl:inline-flex p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
             title="Restablecer tamaños de paneles"
@@ -735,39 +780,18 @@ function TerminalContent() {
 
       {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
 
-      {/* BANDA CONDICIONAL DE ALERTAS CRÍTICAS (0px cuando todo está sano; nunca oculta alertas reales) */}
-      {showAlertsBand && (
-        <div className="terminal-alerts-band">
-          <SafetyAlertsBanner clock={clock} onOpen={() => setSafetyOpen(true)} />
-          <SessionAlertsBanner />
-          {snapshot?.working_entries?.map((entry) => (
-            <div key={entry.client_id} className="text-ink-2">
-              <strong className="measured text-ink">{entry.symbol}</strong>: {entry.status === 'NEW' ? 'Entrada aceptada' : 'Ejecución parcial'}. Ejecutado {entry.executed} de {entry.quantity}. Para cancelar el saldo pendiente, abre Emergencia.
-            </div>
-          ))}
-          {snapshot?.pending_entries.map((entry) => (
-            <div key={entry.client_id} className="flex flex-wrap items-center justify-between gap-2 rounded-chip border border-accent bg-accent-soft px-2.5 py-1">
-              <div>
-                <span className="text-ink font-medium">
-                  {entry.symbol}: {entry.status === 'REVIEW' ? 'revisión manual requerida en Binance' : 'entrada pendiente de confirmación'}
-                </span>
-                <span className="ml-2 text-muted measured break-all">ID: {entry.client_id}</span>
-              </div>
-              {entry.status === 'REVIEW' && (
-                <button
-                  type="button"
-                  disabled={!engineOnline}
-                  className="btn-quiet min-h-7 px-2 text-xs"
-                  onClick={() => setEntryToReview({ ...entry, context: snapshot.safety.context })}
-                >
-                  Confirmar revisión
-                </button>
-              )}
-            </div>
-          ))}
-          {reviewError && <p role="alert" className="text-bad">{reviewError}</p>}
-        </div>
-      )}
+      {/* CENTRO UNIFICADO DE INCIDENCIAS (1 línea priorizada + panel lateral; 0px cuando está sano) */}
+      <IncidentCenter
+        clock={clock}
+        reviewError={reviewError}
+        onOpenSafety={() => setSafetyOpen(true)}
+        onConfirmEntryReview={setEntryToReview}
+        onSelectSymbol={applySymbol}
+        onOpenSessionTab={() => {
+          setDockTab('session');
+          updateLayout({ dockCollapsed: false });
+        }}
+      />
 
       <ConfirmModal
         isOpen={entryToReview !== null}
@@ -823,6 +847,8 @@ function TerminalContent() {
                 symbol={symbol}
                 priceLines={chartLines}
                 markPrice={verified ? currentPosition?.markPrice ?? null : null}
+                headerPrice={tickerPrice}
+                headerPriceAge={age}
                 confirmedLabel={snapshot?.dry_run ? 'la cartera simulada' : 'Binance'}
                 onLastPrice={handleLastPrice}
                 onSelectPrice={setPickedChartPrice}
@@ -846,6 +872,23 @@ function TerminalContent() {
               )) : <span className="text-muted">Sin niveles activos para {symbol}.</span>}
             </div>
           )}
+
+          {/* Barra contextual de posición activa: siempre visible debajo del gráfico sin perder el contexto */}
+          <ActivePositionBar
+            symbol={symbol}
+            position={currentPosition}
+            allPositions={snapshot?.positions ?? []}
+            livePrice={livePrice}
+            verified={verified}
+            dryRun={!!snapshot?.dry_run}
+            onCloseTarget={setTarget}
+            onSelectSymbol={applySymbol}
+            onManageTab={handlePositionAction}
+            onShowDetails={() => {
+              setDockTab('positions');
+              updateLayout({ dockCollapsed: false });
+            }}
+          />
 
           {/* Divisor Horizontal */}
           <div
@@ -1049,12 +1092,143 @@ function TerminalContent() {
             activeTab={activeTab}
             onTabChange={setActiveTab}
             position={currentPosition}
+            onCloseTarget={setTarget}
             onPreviewLinesChange={updatePreviewLines}
             onEstimate={setEstimate}
             clock={clock}
           />
         </aside>
       </div>
+
+      {/* CÁPSULA MÓVIL DE POSICIÓN ACTIVA EN VISTA GRÁFICO + HOJA INFERIOR SEGURA */}
+      {mobileTab === 'chart' && currentPosition && (currentPosition.long || currentPosition.short) && (
+        <div className="mobile-chart-pos-strip" role="region" aria-label={`Resumen rápido de ${symbol}`}>
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="measured font-medium text-ink">{symbol.replace(/USDT$/, '')}</span>
+              <span className={`chip ${currentPosition.long && currentPosition.short ? 'chip-accent' : currentPosition.long ? 'chip-ok' : 'chip-bad'}`}>
+                {currentPosition.long && currentPosition.short ? 'L+S' : currentPosition.long ? 'LONG' : 'SHORT'}
+                {currentPosition.leverage ? ` ${currentPosition.leverage}×` : ''}
+              </span>
+              <span className={`measured font-medium ${currentPosition.unrealizedProfit > 0 ? 'text-ok' : currentPosition.unrealizedProfit < 0 ? 'text-bad' : 'text-ink'}`}>
+                {verified ? formatPnL(currentPosition.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode }) : '—'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobilePosSheetOpen(true)}
+              className="btn-quiet min-h-10 px-3 text-xs shrink-0"
+            >
+              Gestionar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mobilePosSheetOpen && currentPosition && (currentPosition.long || currentPosition.short) && (
+        <div className="fixed inset-0 z-[430] flex items-end md:hidden">
+          <div className="fixed inset-0 bg-paper-3/80" onClick={() => setMobilePosSheetOpen(false)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Gestionar posición ${symbol}`}
+            className="mobile-pos-sheet relative z-10 w-full rounded-t-card border-t border-rule-2 bg-paper-2 p-4 space-y-3 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-rule pb-2.5">
+              <div>
+                <h2 className="text-sm font-medium text-ink measured">{symbol}</h2>
+                <p className="text-[11px] text-muted">
+                  PnL: <span className={`measured ${currentPosition.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
+                    {verified ? formatPnL(currentPosition.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode }) : 'Sin verificar'}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobilePosSheetOpen(false)}
+                className="btn-quiet min-h-10 px-3"
+              >
+                Cerrar
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {currentPosition.long && (
+                <div className="flex items-center justify-between rounded-pill border border-rule bg-paper-3 px-3 py-2">
+                  <span className="text-ok font-medium">LONG {currentPosition.long.amount} @ {formatPrice(currentPosition.long.entryPrice, { mode: localeMode })}</span>
+                  <span className={`measured ${currentPosition.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
+                    {formatPnL(currentPosition.long.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode })}
+                  </span>
+                </div>
+              )}
+              {currentPosition.short && (
+                <div className="flex items-center justify-between rounded-pill border border-rule bg-paper-3 px-3 py-2">
+                  <span className="text-bad font-medium">SHORT {currentPosition.short.amount} @ {formatPrice(currentPosition.short.entryPrice, { mode: localeMode })}</span>
+                  <span className={`measured ${currentPosition.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
+                    {formatPnL(currentPosition.short.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode })}
+                  </span>
+                </div>
+              )}
+              {currentPosition.protection && (
+                <p className="text-[11px] text-muted">
+                  Cobertura registrada: gatillo <span className="measured text-accent">{formatPrice(currentPosition.protection.trigger_price, { mode: localeMode })}</span> ({currentPosition.protection.confirmed ? 'confirmada' : 'pendiente de verificar'}).
+                </p>
+              )}
+            </div>
+
+            {currentPosition.long && currentPosition.short ? (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  className="btn-quiet min-h-11"
+                  onClick={() => {
+                    setMobilePosSheetOpen(false);
+                    handlePositionAction(symbol, 'hedge');
+                  }}
+                >
+                  Gestionar cobertura
+                </button>
+                <button
+                  type="button"
+                  disabled={!verified}
+                  className="btn-danger min-h-11"
+                  onClick={() => {
+                    setMobilePosSheetOpen(false);
+                    setTarget({ scope: 'SYMBOL', symbol });
+                  }}
+                >
+                  Revisar cierre ambas
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[11px] text-muted">Revisar reducción segura (requiere confirmación):</p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([25, 50, 75, 100] as const).map((pct) => {
+                    const legSide = (currentPosition.long ?? currentPosition.short)!.side;
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        disabled={!verified}
+                        onClick={() => {
+                          setMobilePosSheetOpen(false);
+                          setTarget({ scope: 'LEG', symbol, leg: legSide, percent: pct });
+                        }}
+                        className={`min-h-11 rounded-pill border measured font-medium cursor-pointer ${
+                          pct === 100 ? 'border-bad bg-bad-soft text-bad' : 'border-rule-2 bg-paper-3 text-ink'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* MOBILE BOTTOM NAVIGATION (5 dedicated tabs) */}
       <nav className="mobile-bottom-nav" aria-label="Navegación móvil de la terminal">

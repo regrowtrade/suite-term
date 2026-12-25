@@ -15,25 +15,31 @@ import {
   UTCTimestamp,
 } from 'lightweight-charts';
 import { engineApi } from '@/app/lib/engineClient';
-import { Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff } from 'lucide-react';
+import {
+  computeEMA,
+  computeSMA,
+  INTERVAL_SECONDS,
+  SessionVwapEngine,
+  type OhlcCandle,
+  type VwapStatus,
+} from '@/app/lib/chartIndicators';
+import { formatPercentage, formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
+import {
+  Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff, SlidersHorizontal, AlertTriangle, Layers,
+} from 'lucide-react';
 
-interface CandleItem {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
+type CandleItem = OhlcCandle;
 
 export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool' | 'muted';
 export type PriceLineBasis = 'confirmed' | 'planned' | 'unverified';
+export type PriceLineGroup = 'position' | 'rebuy' | 'coverage' | 'tp' | 'liquidation' | 'plan' | 'external';
 
 export interface ChartPriceLineSpec {
   price: number;
   title: string;
   role: PriceLineRole;
   basis: PriceLineBasis;
+  group?: PriceLineGroup;
   dashed?: boolean;
   lineWidth?: 1 | 2;
 }
@@ -42,6 +48,8 @@ interface PriceLadderChartProps {
   symbol: string;
   priceLines: ChartPriceLineSpec[];
   markPrice?: number | null;
+  headerPrice?: number | null;
+  headerPriceAge?: number | null;
   confirmedLabel?: string;
   onLastPrice?: (symbol: string, price: number, time: number) => void;
   onSelectPrice?: (price: number) => void;
@@ -50,6 +58,70 @@ interface PriceLadderChartProps {
 
 const INTERVALS = ['1m', '5m', '15m', '1h', '4h'] as const;
 const IND_STORAGE_KEY = 'regrow.terminal.indicators.v1';
+const TF_STORAGE_KEY = 'regrow.terminal.timeframe.v1';
+const GROUPS_STORAGE_KEY = 'regrow.terminal.levelGroups.v1';
+
+const GROUP_LABELS: Record<PriceLineGroup, string> = {
+  position: 'Posiciones',
+  rebuy: 'Recompras',
+  coverage: 'Coberturas',
+  tp: 'Take Profit',
+  liquidation: 'Liquidación',
+  plan: 'Plan de entrada',
+  external: 'Órdenes externas',
+};
+
+const DEFAULT_GROUPS: Record<PriceLineGroup, boolean> = {
+  position: true,
+  rebuy: true,
+  coverage: true,
+  tp: true,
+  liquidation: true,
+  plan: true,
+  external: true,
+};
+
+function readLevelGroups(): Record<PriceLineGroup, boolean> {
+  if (typeof window === 'undefined') return DEFAULT_GROUPS;
+  try {
+    const raw = window.localStorage.getItem(GROUPS_STORAGE_KEY);
+    if (!raw) return DEFAULT_GROUPS;
+    const parsed = JSON.parse(raw);
+    return {
+      position: typeof parsed.position === 'boolean' ? parsed.position : true,
+      rebuy: typeof parsed.rebuy === 'boolean' ? parsed.rebuy : true,
+      coverage: typeof parsed.coverage === 'boolean' ? parsed.coverage : true,
+      tp: typeof parsed.tp === 'boolean' ? parsed.tp : true,
+      liquidation: typeof parsed.liquidation === 'boolean' ? parsed.liquidation : true,
+      plan: typeof parsed.plan === 'boolean' ? parsed.plan : true,
+      external: typeof parsed.external === 'boolean' ? parsed.external : true,
+    };
+  } catch {
+    return DEFAULT_GROUPS;
+  }
+}
+
+function inferGroup(spec: ChartPriceLineSpec): PriceLineGroup {
+  if (spec.group) return spec.group;
+  const t = spec.title.toLowerCase();
+  if (t.includes('liq')) return 'liquidation';
+  if (t.includes('externa')) return 'external';
+  if (t.includes('recompra') || t.includes('grilla')) return 'rebuy';
+  if (t.includes('cobertura') || t.includes('gatillo') || t.includes('sl ')) return 'coverage';
+  if (t.includes('tp')) return 'tp';
+  if (t.includes('posici')) return 'position';
+  return 'plan';
+}
+
+function readTimeframe(): (typeof INTERVALS)[number] {
+  if (typeof window === 'undefined') return '15m';
+  try {
+    const raw = window.localStorage.getItem(TF_STORAGE_KEY);
+    return (INTERVALS as readonly string[]).includes(raw ?? '') ? (raw as (typeof INTERVALS)[number]) : '15m';
+  } catch {
+    return '15m';
+  }
+}
 
 interface IndicatorPrefs {
   volume: boolean;
@@ -89,57 +161,6 @@ function readIndicatorPrefs(): IndicatorPrefs {
   } catch {
     return DEFAULT_IND;
   }
-}
-
-function computeSMA(candles: CandleItem[], period: number) {
-  const out: { time: UTCTimestamp; value: number }[] = [];
-  if (period < 2 || candles.length < period) return out;
-  let sum = 0;
-  for (let i = 0; i < candles.length; i += 1) {
-    sum += candles[i].close;
-    if (i >= period) sum -= candles[i - period].close;
-    if (i >= period - 1) {
-      out.push({ time: candles[i].time as UTCTimestamp, value: sum / period });
-    }
-  }
-  return out;
-}
-
-function computeEMA(candles: CandleItem[], period: number) {
-  const out: { time: UTCTimestamp; value: number }[] = [];
-  if (period < 2 || candles.length < period) return out;
-  const k = 2 / (period + 1);
-  let ema = candles.slice(0, period).reduce((acc, c) => acc + c.close, 0) / period;
-  out.push({ time: candles[period - 1].time as UTCTimestamp, value: ema });
-  for (let i = period; i < candles.length; i += 1) {
-    ema = candles[i].close * k + ema * (1 - k);
-    out.push({ time: candles[i].time as UTCTimestamp, value: ema });
-  }
-  return out;
-}
-
-function computeSessionVWAP(candles: CandleItem[]) {
-  // VWAP de sesión UTC: reinicia exactamente al cambiar el día UTC (86400s). Omite puntos sin volumen positivo.
-  const out: { time: UTCTimestamp; value: number }[] = [];
-  let currentDay = -1;
-  let pv = 0;
-  let vol = 0;
-  for (const c of candles) {
-    const day = Math.floor(c.time / 86400);
-    if (day !== currentDay) {
-      currentDay = day;
-      pv = 0;
-      vol = 0;
-    }
-    const v = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
-    const typical = (c.high + c.low + c.close) / 3;
-    pv += typical * v;
-    vol += v;
-    if (vol > 0) {
-      out.push({ time: c.time as UTCTimestamp, value: pv / vol });
-    }
-  }
-  return out;
 }
 
 function resolveTokenColor(varName: string): string {
@@ -188,6 +209,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   symbol,
   priceLines,
   markPrice = null,
+  headerPrice = null,
+  headerPriceAge = null,
   confirmedLabel = 'Binance',
   onLastPrice,
   onSelectPrice,
@@ -202,11 +225,21 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const lineRefs = useRef<IPriceLine[]>([]);
   const candlesRef = useRef<CandleItem[]>([]);
+  const vwapEngineRef = useRef<SessionVwapEngine>(new SessionVwapEngine('15m'));
   const paletteRef = useRef<ReturnType<typeof readChartPalette> | null>(null);
   const onLastPriceRef = useRef(onLastPrice);
   const onSelectPriceRef = useRef(onSelectPrice);
 
-  const [interval, setInterval] = useState<(typeof INTERVALS)[number]>('15m');
+  const [localeMode] = useNumberLocale();
+  const [interval, setIntervalState] = useState<(typeof INTERVALS)[number]>(() => readTimeframe());
+  const setInterval = (tf: (typeof INTERVALS)[number]) => {
+    setIntervalState(tf);
+    try {
+      window.localStorage.setItem(TF_STORAGE_KEY, tf);
+    } catch {
+      // ignore
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [livePrice, setLivePrice] = useState<number | null>(null);
@@ -217,6 +250,24 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const [stream, setStream] = useState('Conectando');
   const [candlesRev, setCandlesRev] = useState(0);
   const [ind, setInd] = useState<IndicatorPrefs>(() => readIndicatorPrefs());
+  const [levelGroups, setLevelGroups] = useState<Record<PriceLineGroup, boolean>>(() => readLevelGroups());
+  const [groupsMenuOpen, setGroupsMenuOpen] = useState(false);
+  const [vwapStatus, setVwapStatus] = useState<VwapStatus>('idle');
+  const [vwapMethod, setVwapMethod] = useState<'quote_volume' | 'typical_price'>('typical_price');
+  const [vwapRetryNonce, setVwapRetryNonce] = useState(0);
+  const [candleBounds, setCandleBounds] = useState<{ min: number; max: number } | null>(null);
+
+  const toggleLevelGroup = (group: PriceLineGroup) => {
+    setLevelGroups((prev) => {
+      const next = { ...prev, [group]: !prev[group] };
+      try {
+        window.localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const updateInd = (patch: Partial<IndicatorPrefs>) => {
     setInd((prev) => {
@@ -403,7 +454,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     let lastEvent = 0;
     let lastExchangeTime = 0;
     let lastBar = 0;
-    const barSeconds = Number(interval.slice(0, -1)) * (interval.endsWith('m') ? 60 : 3600);
+    const barSeconds = INTERVAL_SECONDS[interval] ?? 900;
     const reconnect = () => {
       if (!active || retry) return;
       setStream('Reconectando');
@@ -425,15 +476,30 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         setLivePrice(null);
         setStream('Conectando');
       }
+      if (ind.vwap) setVwapStatus('syncing');
       setError(null);
       try {
-        const res = await engineApi.getKlines(symbol, interval, 240);
+        const res = await engineApi.getKlines(symbol, interval, 240, { sessionUtc: ind.vwap });
         if (!active || !seriesRef.current) return;
         if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) {
           throw new Error('Histórico sin verificar');
         }
 
         candlesRef.current = res.candles;
+        const engine = new SessionVwapEngine(interval);
+        const vwapSource = res.session_candles && res.session_candles.length > 0
+          ? [...res.candles, ...res.session_candles]
+          : res.candles;
+        engine.hydrate(vwapSource, {
+          sessionStart: res.session_start,
+          sessionCompleteHint: res.session_complete,
+          methodHint: res.vwap_method,
+        });
+        vwapEngineRef.current = engine;
+        const vState = engine.getState();
+        setVwapMethod(vState.method);
+        setVwapStatus(ind.vwap ? (vState.verified ? 'verified' : 'unverified') : 'idle');
+
         const formatted = res.candles.map((c) => ({
           time: c.time as UTCTimestamp,
           open: c.open,
@@ -475,6 +541,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
               close: parseFloat(k.c),
             };
             const volume = parseFloat(k.v);
+            const quoteVolume = parseFloat(k.q);
             if (bar.time < lastBar || !Object.values(bar).every(v => Number.isFinite(v) && v > 0)
                 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close)) return;
             if (bar.time > lastBar + barSeconds) return reconnect();
@@ -491,6 +558,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
               low: bar.low,
               close: bar.close,
               volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+              quote_volume: Number.isFinite(quoteVolume) && quoteVolume >= 0 ? quoteVolume : 0,
             };
             const list = candlesRef.current;
             if (list.length && list[list.length - 1].time === nextCandle.time) {
@@ -498,6 +566,14 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             } else {
               list.push(nextCandle);
               if (list.length > 500) list.shift();
+            }
+            const vwapUpdate = vwapEngineRef.current.update(nextCandle);
+            if (vwapUpdate.gapDetected) {
+              setVwapStatus('unverified');
+            } else if (ind.vwap) {
+              const st = vwapEngineRef.current.getState();
+              setVwapMethod(st.method);
+              setVwapStatus(st.verified ? 'verified' : 'unverified');
             }
             setCandlesRev((r) => r + 1);
             setLivePrice(bar.close);
@@ -509,6 +585,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       } catch (err) {
         if (!active) return;
         setError(err instanceof Error ? err.message : 'No se pudieron cargar las velas');
+        if (ind.vwap) setVwapStatus('unverified');
         setLoading(false);
         reconnect();
       }
@@ -521,7 +598,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       clearTimeout(retry);
       ws?.close();
     };
-  }, [symbol, interval, reloadNonce, visible]);
+  }, [symbol, interval, reloadNonce, visible, ind.vwap, vwapRetryNonce]);
 
   // 3. Sincronizar indicadores (Volumen, EMA, SMA, VWAP de sesión UTC)
   useEffect(() => {
@@ -541,17 +618,43 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       );
     }
     if (emaSeriesRef.current) {
-      emaSeriesRef.current.setData(ind.ema ? computeEMA(candles, ind.emaPeriod) : []);
+      emaSeriesRef.current.setData(
+        ind.ema ? computeEMA(candles, ind.emaPeriod).map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []
+      );
     }
     if (smaSeriesRef.current) {
-      smaSeriesRef.current.setData(ind.sma ? computeSMA(candles, ind.smaPeriod) : []);
+      smaSeriesRef.current.setData(
+        ind.sma ? computeSMA(candles, ind.smaPeriod).map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []
+      );
     }
     if (vwapSeriesRef.current) {
-      vwapSeriesRef.current.setData(ind.vwap ? computeSessionVWAP(candles) : []);
+      const firstVisualTime = candles.length ? candles[0].time : undefined;
+      // Solo dibujar el VWAP cuando la sesión UTC esté verificada; jamás mostrar un VWAP incompleto como confirmado.
+      const vState = vwapEngineRef.current.getState();
+      vwapSeriesRef.current.setData(
+        ind.vwap && vState.verified
+          ? vwapEngineRef.current.getSeries(firstVisualTime).map((p) => ({ time: p.time as UTCTimestamp, value: p.value }))
+          : []
+      );
     }
-  }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.vwap, candlesRev, themeTick]);
+    if (candles.length > 0) {
+      let min = Infinity;
+      let max = -Infinity;
+      const tail = candles.slice(-120);
+      for (const c of tail) {
+        if (c.low < min) min = c.low;
+        if (c.high > max) max = c.high;
+      }
+      if (Number.isFinite(min) && Number.isFinite(max)) setCandleBounds({ min, max });
+    }
+  }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.vwap, candlesRev, themeTick, vwapStatus]);
 
-  // 4. Sincronizar líneas horizontales de escalera de precios
+  const filteredPriceLines = useMemo(
+    () => priceLines.filter((spec) => levelGroups[inferGroup(spec)]),
+    [priceLines, levelGroups],
+  );
+
+  // 4. Sincronizar líneas horizontales de escalera de precios (agrupando etiquetas coincidentes para evitar solapamiento)
   useEffect(() => {
     const series = seriesRef.current;
     const pal = paletteRef.current;
@@ -568,30 +671,57 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
     if (!ind.showLevels) return;
 
-    for (const spec of priceLines) {
-      if (!Number.isFinite(spec.price) || spec.price <= 0) continue;
+    const valid = filteredPriceLines.filter((s) => Number.isFinite(s.price) && s.price > 0);
+    const clusters: { lead: ChartPriceLineSpec; titles: string[] }[] = [];
+    for (const spec of valid) {
+      const match = clusters.find((cl) => Math.abs(cl.lead.price - spec.price) / cl.lead.price < 0.0005);
+      if (match) {
+        if (!match.titles.includes(spec.title)) match.titles.push(spec.title);
+      } else {
+        clusters.push({ lead: spec, titles: [spec.title] });
+      }
+    }
+
+    for (const cl of clusters) {
+      const spec = cl.lead;
       const lineColor = pal[spec.role];
+      const mergedTitle = cl.titles.length > 1 ? `${cl.titles[0]} (+${cl.titles.length - 1})` : spec.title;
       const line = series.createPriceLine({
         price: spec.price,
         color: lineColor,
         lineWidth: spec.lineWidth ?? 1,
         lineStyle: (spec.dashed ?? spec.basis !== 'confirmed') ? LineStyle.Dashed : LineStyle.Solid,
         axisLabelVisible: true,
-        title: spec.title,
+        title: mergedTitle,
       });
       lineRefs.current.push(line);
     }
-  }, [priceLines, symbol, interval, themeTick, ind.showLevels]);
+  }, [filteredPriceLines, symbol, interval, themeTick, ind.showLevels]);
+
+  const priceDivergencePct = useMemo(() => {
+    if (!livePrice || !headerPrice || livePrice <= 0 || headerPrice <= 0) return null;
+    const pct = (Math.abs(livePrice - headerPrice) / headerPrice) * 100;
+    return pct >= 0.15 ? pct : null;
+  }, [livePrice, headerPrice]);
 
   const formattedLive = useMemo(
-    () =>
-      livePrice !== null
-        ? livePrice < 1
-          ? livePrice.toPrecision(6)
-          : livePrice.toLocaleString(undefined, { maximumFractionDigits: 4 })
-        : null,
-    [livePrice]
+    () => (livePrice !== null ? formatPrice(livePrice, { mode: localeMode }) : null),
+    [livePrice, localeMode]
   );
+
+  const fitOperationalRange = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    chart.timeScale().fitContent();
+  };
+
+  const centerLivePrice = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    chart.timeScale().scrollToRealTime();
+  };
 
   const wrapperClass = maximized
     ? 'fixed inset-3 z-[420] console-panel flex flex-col overflow-hidden bg-paper-2'
@@ -674,11 +804,41 @@ export const PriceLadderChart = memo(function PriceLadderChart({
               type="button"
               aria-pressed={ind.vwap}
               onClick={() => updateInd({ vwap: !ind.vwap })}
-              title="VWAP de sesión UTC"
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.vwap ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
+              title={
+                ind.vwap
+                  ? vwapStatus === 'verified'
+                    ? `VWAP de sesión UTC completo (${vwapMethod === 'quote_volume' ? 'quoteVolume/baseVolume' : 'HLC/3 ponderado'})`
+                    : vwapStatus === 'syncing'
+                      ? 'Sincronizando historial desde 00:00 UTC…'
+                      : 'Historial desde 00:00 UTC incompleto; indicador sin verificar'
+                  : 'Activar VWAP de sesión UTC (desde 00:00 UTC)'
+              }
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${
+                ind.vwap
+                  ? vwapStatus === 'unverified'
+                    ? 'bg-accent-soft text-accent'
+                    : 'bg-cool-soft text-cool'
+                  : 'text-muted hover:text-ink'
+              }`}
             >
-              VWAP
+              {ind.vwap
+                ? vwapStatus === 'syncing'
+                  ? 'VWAP sincronizando'
+                  : vwapStatus === 'unverified'
+                    ? 'VWAP sin verificar'
+                    : 'VWAP UTC'
+                : 'VWAP'}
             </button>
+            {ind.vwap && vwapStatus === 'unverified' && (
+              <button
+                type="button"
+                onClick={() => setVwapRetryNonce((n) => n + 1)}
+                className="px-1.5 py-0.5 rounded-chip text-accent hover:text-ink cursor-pointer underline"
+                title="Reintentar sincronización del VWAP desde 00:00 UTC"
+              >
+                Reintentar
+              </button>
+            )}
           </div>
 
           {pickedFlash !== null && (
@@ -706,6 +866,34 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             {stream === 'En vivo' ? '● En vivo' : stream}
           </span>
 
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setGroupsMenuOpen((v) => !v)}
+              aria-expanded={groupsMenuOpen}
+              aria-label="Filtrar grupos de niveles"
+              title="Mostrar u ocultar grupos de niveles"
+              className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+            </button>
+            {groupsMenuOpen && (
+              <div className="absolute right-0 top-full mt-1 z-40 w-44 rounded-card border border-rule-2 bg-paper-2 p-2 space-y-1 text-[11px]">
+                <p className="text-[10px] text-muted pb-1 border-b border-rule">Grupos de niveles</p>
+                {(Object.keys(GROUP_LABELS) as PriceLineGroup[]).map((g) => (
+                  <label key={g} className="flex items-center gap-2 text-ink-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={levelGroups[g]}
+                      onChange={() => toggleLevelGroup(g)}
+                    />
+                    <span>{GROUP_LABELS[g]}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => updateInd({ showLevels: !ind.showLevels })}
@@ -723,9 +911,19 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
           <button
             type="button"
-            onClick={() => chartRef.current?.timeScale().fitContent()}
+            onClick={centerLivePrice}
             className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
-            title="Restablecer zoom"
+            title="Centrar precio actual"
+            aria-label="Centrar precio actual"
+          >
+            <Crosshair size={13} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={fitOperationalRange}
+            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            title="Ajustar rango a velas y niveles operativos"
             aria-label="Restablecer zoom"
           >
             <RotateCcw size={13} aria-hidden="true" />
@@ -755,10 +953,28 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
       {/* Canvas */}
       <div
-        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[220px]' : ''}`}
+        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[170px]' : ''}`}
         style={fillContainer || maximized ? undefined : { height: '380px' }}
       >
         <div ref={containerRef} className="w-full h-full" />
+
+        {/* Aviso honesto cuando el flujo de velas está desconectado o difiere de cabecera */}
+        {!loading && !error && (stream !== 'En vivo' || priceDivergencePct !== null) && (
+          <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none text-[10px]">
+            {stream !== 'En vivo' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-accent bg-paper-2/95 text-accent">
+                <AlertTriangle size={11} aria-hidden="true" />
+                Velas: {stream} (sin tiempo real)
+              </span>
+            )}
+            {priceDivergencePct !== null && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-rule-2 bg-paper-2/95 text-ink-2 measured">
+                <Layers size={11} aria-hidden="true" />
+                Velas {formattedLive} vs Cabecera {formatPrice(headerPrice, { mode: localeMode })} ({headerPriceAge != null ? `${headerPriceAge}s` : '—'})
+              </span>
+            )}
+          </div>
+        )}
 
         {loading && (
           <div className="absolute inset-0 bg-paper-3/90 flex items-center justify-center gap-2 text-xs text-muted">
@@ -781,31 +997,37 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         )}
       </div>
 
-      {/* Escalera compacta de niveles activos (una sola línea desplazable) */}
-      {priceLines.length > 0 && ind.showLevels && (
+      {/* Escalera compacta de niveles activos (una sola línea desplazable con indicador de fuera de rango) */}
+      {filteredPriceLines.length > 0 && ind.showLevels && (
         <div className="px-2.5 py-1 border-t border-rule bg-paper-2 flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0">
           <span className="text-muted shrink-0" title={`Continua: ${confirmedLabel} · Discontinua: plan/sin verificar`}>
             Niveles:
           </span>
-          {priceLines.slice(0, 8).map((l, idx) => {
+          {filteredPriceLines.slice(0, 8).map((l, idx) => {
             const distPct =
               livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
+            const outOfRange = candleBounds
+              ? l.price > candleBounds.max
+                ? '▲'
+                : l.price < candleBounds.min
+                  ? '▼'
+                  : null
+              : null;
             return (
               <div
                 key={`${l.basis}-${l.title}-${idx}`}
                 data-basis={l.basis}
                 className={`chip shrink-0 ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
+                title={outOfRange ? 'Nivel fuera del rango reciente de velas' : undefined}
               >
+                {outOfRange && <span className="text-accent" aria-label="Fuera de rango visible">{outOfRange}</span>}
                 <span>{l.title}</span>
                 <span className="measured text-ink">
-                  {l.price < 1
-                    ? l.price.toPrecision(6)
-                    : l.price.toLocaleString(undefined, { maximumFractionDigits: 4 })}
+                  {formatPrice(l.price, { mode: localeMode })}
                 </span>
                 {distPct !== null && (
                   <span className="measured">
-                    ({distPct >= 0 ? '+' : ''}
-                    {distPct.toFixed(2)}%)
+                    ({formatPercentage(distPct, { digits: 2, signed: true, mode: localeMode })})
                   </span>
                 )}
               </div>

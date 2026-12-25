@@ -92,12 +92,28 @@ def _now_ms():
 
 def default_config():
     return {
+        "preset": "default",
         "pending_limit": False,
         "hedge_mode": False,
         "slippage_bps": "0",
         "partial_fill_pct": 100,
         "preserve_residual_coverage": False,
+        "funding_rate_bps": "0",
+        "latency_ms": 0,
     }
+
+
+STRATEGY_SIM_PRESET = {
+    "preset": "strategy",
+    "pending_limit": True,
+    "hedge_mode": True,
+    "slippage_bps": "5",
+    "partial_fill_pct": 100,
+    "preserve_residual_coverage": True,
+    "fee_rate": "0.0005",
+    "funding_rate_bps": "0",
+    "latency_ms": 0,
+}
 
 
 def _cfg(state):
@@ -623,10 +639,19 @@ def active_symbols():
 
 
 async def update_config(params: dict, account="Simulación"):
-    """Configura comisiones, deslizamiento, LIMIT pendiente, Hedge Mode y parciales."""
+    """Configura comisiones, deslizamiento, LIMIT pendiente, Hedge Mode, parciales y perfil de estrategia."""
     async with _transaction() as conn:
         state = _load_or_create()
         cfg = _cfg(state)
+        preset = params.get("preset")
+        if preset == "strategy":
+            cfg.update({k: v for k, v in STRATEGY_SIM_PRESET.items() if k != "fee_rate"})
+            state["fee_rate"] = STRATEGY_SIM_PRESET["fee_rate"]
+        elif preset == "default":
+            cfg = default_config()
+            state["fee_rate"] = str(DEFAULT_FEE_RATE)
+        elif any(k in params for k in ("pending_limit", "hedge_mode", "preserve_residual_coverage", "slippage_bps", "partial_fill_pct", "funding_rate_bps", "latency_ms", "fee_rate")):
+            cfg["preset"] = "custom"
         if "fee_rate" in params and params["fee_rate"] is not None:
             fee = _d(params["fee_rate"])
             if not Decimal(0) <= fee <= MAX_FEE_RATE:
@@ -642,6 +667,16 @@ async def update_config(params: dict, account="Simulación"):
             if not 10 <= pct <= 100:
                 raise ValueError("El llenado parcial por tick debe estar entre 10 y 100 %.")
             cfg["partial_fill_pct"] = pct
+        if "funding_rate_bps" in params and params["funding_rate_bps"] is not None:
+            fr = _d(params["funding_rate_bps"])
+            if not Decimal("-50") <= fr <= Decimal("50"):
+                raise ValueError("La tasa de funding simulada debe estar entre -50 y +50 bps por periodo.")
+            cfg["funding_rate_bps"] = _fmt(fr)
+        if "latency_ms" in params and params["latency_ms"] is not None:
+            lat = int(params["latency_ms"])
+            if not 0 <= lat <= 2000:
+                raise ValueError("La latencia simulada debe estar entre 0 y 2000 ms.")
+            cfg["latency_ms"] = lat
         for flag in ("pending_limit", "hedge_mode", "preserve_residual_coverage"):
             if flag in params and params[flag] is not None:
                 cfg[flag] = bool(params[flag])
@@ -649,7 +684,7 @@ async def update_config(params: dict, account="Simulación"):
         _save_state(state, conn)
         journal.record(
             account, "SIMULATION", "info", "Configuración del simulador actualizada",
-            f"Comisión {state['fee_rate']} · deslizamiento {cfg['slippage_bps']} bps · "
+            f"Perfil {cfg['preset']} · comisión {state['fee_rate']} · deslizamiento {cfg['slippage_bps']} bps · "
             f"LIMIT pendiente={'sí' if cfg['pending_limit'] else 'no'} · "
             f"Hedge Mode={'sí' if cfg['hedge_mode'] else 'no'} · parcial {cfg['partial_fill_pct']}%.",
             payload={"event": "SIM_CONFIG_UPDATED", "config": cfg, "fee_rate": state["fee_rate"]},

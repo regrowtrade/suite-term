@@ -237,6 +237,16 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     }
 
     bootstrap();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && active) {
+        void refreshSnapshot();
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          void connectWs();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     const timeout = setInterval(() => {
       setSnapshot(prev => prev?.fresh && !snapshotCurrent(prev, Date.now())
         ? {...prev, fresh:false} : prev);
@@ -248,6 +258,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(timeout);
       requests.abort();
       if (pingTimer) clearInterval(pingTimer);

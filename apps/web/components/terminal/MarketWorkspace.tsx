@@ -7,6 +7,7 @@ import { useEngine } from '@/app/hooks/useEngineStream';
 import { quoteAgeSeconds, quoteIsFresh, type useMarketQuotes } from '@/app/hooks/useMarketQuotes';
 import { shortcutBlocked } from './shortcuts';
 import { amount } from './EntrySummary';
+import { formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}USDT$/;
 const LISTS_STORAGE_KEY = 'regrow.terminal.watchlists.v1';
@@ -60,15 +61,14 @@ interface MarketWorkspaceProps {
   onCustomSymbolsChange?: (symbols: string[]) => void;
 }
 
-function formatQuotePrice(price: number): string {
-  return price < 1
-    ? price.toPrecision(6)
-    : price.toLocaleString(undefined, { maximumFractionDigits: 4 });
+function formatQuotePrice(price: number, tickSize?: string | null): string {
+  return formatPrice(price, { tickSize });
 }
 
 export function MarketWorkspace({
   symbol, engineOnline, snapshot, clock, quotesState, onApplySymbol, onCustomSymbolsChange,
 }: MarketWorkspaceProps) {
+  useNumberLocale();
   const { radarAlerts, refreshRadar } = useEngine();
   const [input, setInput] = useState('');
   const [catalog, setCatalog] = useState<SymbolInfo[] | null>(null);

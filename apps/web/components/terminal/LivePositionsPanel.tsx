@@ -17,6 +17,7 @@ import { ExitStrategy, PositionGroup, SafetyTarget, engineApi } from '@/app/lib/
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { amount } from './EntrySummary';
+import { formatLeverage, formatPercentage, formatPnL, formatPrice, formatQuantity, useNumberLocale } from '@/app/lib/financialFormatters';
 
 type PositionLeg = NonNullable<PositionGroup['long']>;
 
@@ -143,6 +144,7 @@ export function LivePositionsPanel({
   onAction,
   embedded = false,
 }: LivePositionsPanelProps) {
+  const [localeMode] = useNumberLocale();
   const { snapshot, engineOnline, refreshSnapshot } = useEngine();
   const [busySymbol, setBusySymbol] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
@@ -421,7 +423,7 @@ export function LivePositionsPanel({
                       <td className="py-2.5 px-2.5 whitespace-nowrap">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="measured text-sm text-ink font-medium">{pos.symbol}</span>
-                          {pos.leverage && <span className="chip measured">{pos.leverage}x</span>}
+                          {pos.leverage && <span className="chip measured">{formatLeverage(pos.leverage)}</span>}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1">
                           <span className={`chip ${fresh ? meta.chipClass : 'chip-accent'}`}>
@@ -429,7 +431,7 @@ export function LivePositionsPanel({
                           </span>
                           {twoLegs && hedgeSpread !== null && (
                             <span className="chip measured" title="Diferencia entre entradas LONG y SHORT">
-                              Spread {hedgeSpread.toFixed(2)}%
+                              Spread {formatPercentage(hedgeSpread, { digits: 2, mode: localeMode })}
                             </span>
                           )}
                         </div>
@@ -441,10 +443,12 @@ export function LivePositionsPanel({
                             {pos.long && (
                               <div className="flex items-center gap-2 whitespace-nowrap">
                                 <span className="chip chip-ok">LONG</span>
-                                <span className="measured text-ink">{pos.long.amount} @ {pos.long.entryPrice}</span>
+                                <span className="measured text-ink">
+                                  {formatQuantity(pos.long.amount, { mode: localeMode })} @ {formatPrice(pos.long.entryPrice, { mode: localeMode })}
+                                </span>
                                 {twoLegs && (
                                   <span className={`measured text-[11px] ${pos.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                                    ({pos.long.unrealizedProfit >= 0 ? '+' : ''}{amount(pos.long.unrealizedProfit, 2)})
+                                    ({formatPnL(pos.long.unrealizedProfit, { digits: 2, mode: localeMode })})
                                   </span>
                                 )}
                               </div>
@@ -452,10 +456,12 @@ export function LivePositionsPanel({
                             {pos.short && (
                               <div className="flex items-center gap-2 whitespace-nowrap">
                                 <span className="chip chip-bad">SHORT</span>
-                                <span className="measured text-ink">{pos.short.amount} @ {pos.short.entryPrice}</span>
+                                <span className="measured text-ink">
+                                  {formatQuantity(pos.short.amount, { mode: localeMode })} @ {formatPrice(pos.short.entryPrice, { mode: localeMode })}
+                                </span>
                                 {twoLegs && (
                                   <span className={`measured text-[11px] ${pos.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                                    ({pos.short.unrealizedProfit >= 0 ? '+' : ''}{amount(pos.short.unrealizedProfit, 2)})
+                                    ({formatPnL(pos.short.unrealizedProfit, { digits: 2, mode: localeMode })})
                                   </span>
                                 )}
                               </div>
@@ -467,7 +473,7 @@ export function LivePositionsPanel({
 
                       {cols.mark && (
                         <td className="py-2.5 px-2 text-right whitespace-nowrap measured text-ink-2">
-                          {fresh && pos.markPrice != null ? amount(pos.markPrice, 6) : '—'}
+                          {fresh && pos.markPrice != null ? formatPrice(pos.markPrice, { mode: localeMode }) : '—'}
                         </td>
                       )}
 
