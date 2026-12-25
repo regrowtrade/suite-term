@@ -71,6 +71,7 @@ function LiveToasts() {
 }
 
 const SIDEBAR_STORAGE_KEY = 'regrow.sidebar.collapsed';
+const TERMINAL_SIDEBAR_STORAGE_KEY = 'regrow.terminal.sidebar.collapsed';
 const sidebarListeners = new Set<() => void>();
 
 function subscribeSidebar(listener: () => void) {
@@ -88,15 +89,31 @@ function getSidebarSnapshot() {
   }
 }
 
+function getTerminalSidebarSnapshot() {
+  try {
+    const val = window.localStorage.getItem(TERMINAL_SIDEBAR_STORAGE_KEY);
+    // En /terminal usar rail fino de iconos (60px, estilo Finandy) por defecto salvo expansión explícita.
+    return val === null ? true : val === '1';
+  } catch {
+    return true;
+  }
+}
+
 export default function MainShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isTerminal = pathname === '/terminal';
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const sidebarCollapsed = useSyncExternalStore(
+  const globalCollapsed = useSyncExternalStore(
     subscribeSidebar,
     getSidebarSnapshot,
     () => false
   );
+  const terminalCollapsed = useSyncExternalStore(
+    subscribeSidebar,
+    getTerminalSidebarSnapshot,
+    () => true
+  );
+  const sidebarCollapsed = isTerminal ? terminalCollapsed : globalCollapsed;
   const [cmdOpen, setCmdOpen] = useState(false);
 
   const handleCloseSidebar = useCallback(() => {
@@ -119,7 +136,10 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
   const toggleSidebarCollapse = () => {
     const next = !sidebarCollapsed;
     try {
-      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      window.localStorage.setItem(
+        isTerminal ? TERMINAL_SIDEBAR_STORAGE_KEY : SIDEBAR_STORAGE_KEY,
+        next ? '1' : '0'
+      );
     } catch {
       // ignore
     }
@@ -129,7 +149,7 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
   return (
     <AccountProvider>
       <EngineProvider>
-        <div className={`bg-paper text-ink flex flex-col md:flex-row relative ${isTerminal ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-screen'}`}>
+        <div className={`bg-paper text-ink flex flex-col md:flex-row relative ${isTerminal ? 'min-h-dvh terminal-shell-root' : 'min-h-screen'}`}>
           <OnboardingModal />
           <Sidebar
             isOpen={isSidebarOpen}
@@ -139,9 +159,9 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
           />
 
           <div
-            className={`flex-1 min-w-0 w-full flex flex-col ${isTerminal ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-screen'} ${
+            className={`flex-1 min-w-0 w-full flex flex-col ${isTerminal ? 'min-h-dvh terminal-shell-col' : 'min-h-screen'} ${
               sidebarCollapsed
-                ? 'md:w-[calc(100%-72px)] md:ml-[72px]'
+                ? 'md:w-[calc(100%-60px)] md:ml-[60px]'
                 : 'md:w-[calc(100%-16rem)] md:ml-64'
             }`}
           >
@@ -151,7 +171,7 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
             />
 
             <main className={isTerminal
-              ? 'flex-1 min-w-0 min-h-0 p-0 overflow-x-clip lg:overflow-hidden'
+              ? 'flex-1 min-w-0 min-h-0 p-0 overflow-x-clip terminal-shell-main'
               : 'flex-1 min-w-0 p-4 md:p-6 overflow-y-auto overflow-x-clip'}
             >
               {isTerminal ? children : (

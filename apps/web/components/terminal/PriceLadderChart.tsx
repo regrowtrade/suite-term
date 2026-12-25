@@ -601,37 +601,31 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
   return (
     <div className={wrapperClass}>
-      {/* Toolbar */}
-      <div className="px-3 py-1.5 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className={stream === 'En vivo' ? 'text-cool' : 'text-accent'}>Velas: {stream}</span>
-          {formattedLive && stream === 'En vivo' && (
-            <span className="measured text-ok bg-ok-soft border border-ok px-1.5 py-0.5 rounded-chip">
-              Last ${formattedLive}
-            </span>
-          )}
-          {markPrice != null && Number.isFinite(markPrice) && (
-            <span className="measured text-ink-2 bg-paper-3 border border-rule px-1.5 py-0.5 rounded-chip">
-              Mark {markPrice < 1 ? markPrice.toPrecision(6) : markPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}
-            </span>
-          )}
-          {pickedFlash !== null ? (
-            <span className="chip chip-accent">
-              <Crosshair size={11} aria-hidden="true" />
-              Propuesta en boleta: <span className="measured">{pickedFlash}</span>
-            </span>
-          ) : (
-            onSelectPrice && (
-              <span className="hidden xl:inline text-[11px] text-muted">
-                Clic fija nivel en boleta (nunca envía órdenes)
-              </span>
-            )
-          )}
-        </div>
+      {/* Toolbar compacta de 1 sola fila (estilo Binance / Finandy) */}
+      <div className="min-h-[34px] px-2.5 py-1 border-b border-rule bg-paper-2 flex items-center justify-between gap-2 overflow-x-auto shrink-0 text-[11px]">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Temporalidades */}
+          <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule" role="group" aria-label="Temporalidad">
+            {INTERVALS.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setInterval(tf)}
+                className={`px-1.5 py-0.5 rounded-chip text-[11px] measured cursor-pointer border ${
+                  interval === tf
+                    ? 'bg-cool-soft border-cool text-cool'
+                    : 'border-transparent text-muted hover:text-ink'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Indicators */}
-          <div className="flex items-center gap-1 bg-paper-3 p-0.5 rounded-pill border border-rule text-[11px]" role="group" aria-label="Indicadores del gráfico">
+          <span className="h-3.5 w-px bg-rule shrink-0" aria-hidden="true" />
+
+          {/* Indicadores */}
+          <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule" role="group" aria-label="Indicadores del gráfico">
             <button
               type="button"
               aria-pressed={ind.volume}
@@ -683,32 +677,44 @@ export const PriceLadderChart = memo(function PriceLadderChart({
               title="VWAP de sesión UTC"
               className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.vwap ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
             >
-              VWAP UTC
+              VWAP
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule">
-            {INTERVALS.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setInterval(tf)}
-                className={`px-1.5 py-0.5 rounded-chip text-[11px] measured cursor-pointer border ${
-                  interval === tf
-                    ? 'bg-cool-soft border-cool text-cool'
-                    : 'border-transparent text-muted hover:text-ink'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
+          {pickedFlash !== null && (
+            <span className="chip chip-accent">
+              <Crosshair size={11} aria-hidden="true" />
+              Nivel: <span className="measured">{pickedFlash}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onSelectPrice && pickedFlash === null && (
+            <span className="hidden 2xl:inline text-[10px] text-muted">
+              Clic fija nivel (sin enviar)
+            </span>
+          )}
+          <span
+            className={`measured text-[10px] px-1.5 py-0.5 rounded-chip border ${
+              stream === 'En vivo'
+                ? 'border-rule bg-paper-3 text-cool'
+                : 'border-accent bg-accent-soft text-accent'
+            }`}
+            title={formattedLive ? `Última vela: $${formattedLive}${markPrice ? ` · Mark: ${markPrice}` : ''}` : undefined}
+          >
+            {stream === 'En vivo' ? '● En vivo' : stream}
+          </span>
 
           <button
             type="button"
             onClick={() => updateInd({ showLevels: !ind.showLevels })}
             aria-pressed={ind.showLevels}
-            className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+            className={`p-1 rounded-pill border cursor-pointer ${
+              ind.showLevels
+                ? 'border-cool bg-cool-soft text-cool'
+                : 'border-rule bg-paper-3 text-muted hover:text-ink'
+            }`}
             title={ind.showLevels ? 'Ocultar líneas de niveles' : 'Mostrar líneas de niveles'}
             aria-label={ind.showLevels ? 'Ocultar líneas de niveles' : 'Mostrar líneas de niveles'}
           >
@@ -749,7 +755,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
       {/* Canvas */}
       <div
-        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[180px]' : ''}`}
+        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[220px]' : ''}`}
         style={fillContainer || maximized ? undefined : { height: '380px' }}
       >
         <div ref={containerRef} className="w-full h-full" />
@@ -775,11 +781,11 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         )}
       </div>
 
-      {/* Escalera de niveles activos */}
-      {priceLines.length > 0 && (
-        <div className="px-3 py-1.5 border-t border-rule bg-paper-2 flex flex-wrap items-center gap-1.5 text-[11px] shrink-0">
-          <span className="text-muted">
-            Continua: {confirmedLabel} · Discontinua: plan/sin verificar:
+      {/* Escalera compacta de niveles activos (una sola línea desplazable) */}
+      {priceLines.length > 0 && ind.showLevels && (
+        <div className="px-2.5 py-1 border-t border-rule bg-paper-2 flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0">
+          <span className="text-muted shrink-0" title={`Continua: ${confirmedLabel} · Discontinua: plan/sin verificar`}>
+            Niveles:
           </span>
           {priceLines.slice(0, 8).map((l, idx) => {
             const distPct =
@@ -788,7 +794,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
               <div
                 key={`${l.basis}-${l.title}-${idx}`}
                 data-basis={l.basis}
-                className={`chip ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
+                className={`chip shrink-0 ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
               >
                 <span>{l.title}</span>
                 <span className="measured text-ink">

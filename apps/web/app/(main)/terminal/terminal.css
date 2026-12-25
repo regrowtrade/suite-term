@@ -1,79 +1,185 @@
-/* Professional Trading Workspace (Fase 6B) — Hallmark Console */
-.terminal-layout {
-  container: terminal / inline-size;
-  display: flex;
-  flex-direction: column;
-  min-height: calc(100dvh - 3.5rem);
-  background: var(--color-paper);
-  overflow-wrap: anywhere;
-}
+/* Professional Trading Workspace (Fase 6B + Rediseño Binance/Finandy) — Hallmark Console */
 
-@media (min-width: 1024px) {
-  .terminal-layout {
-    height: calc(100dvh - 3.5rem);
-    max-height: calc(100dvh - 3.5rem);
+/* Adaptable shell: viewport fijo 100dvh solo en monitores altos (>= 1024x820);
+   en laptops compactos (altura < 820px, ej. 1366x650) usa scroll vertical natural estilo Binance Futures. */
+@media (min-width: 1024px) and (min-height: 820px) {
+  .terminal-shell-root,
+  .terminal-shell-col {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .terminal-shell-main {
     overflow: hidden;
   }
 }
 
-.terminal-top-strip {
+.terminal-layout {
+  container: terminal / inline-size;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  min-height: calc(100dvh - 2.75rem);
+  background: var(--color-paper);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1024px) and (min-height: 820px) {
+  .terminal-layout {
+    height: calc(100dvh - 2.75rem);
+    max-height: calc(100dvh - 2.75rem);
+    overflow: hidden;
+  }
+}
+
+/* Scrollbars finos y visibles dentro de paneles con desplazamiento interno */
+.terminal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-rule-2) transparent;
+}
+.terminal-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.terminal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.terminal-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--color-rule-2);
+  border-radius: 3px;
+}
+
+/* ── Barra Unificada de Instrumento, Cuenta y Seguridad (46px, estilo Binance/Finandy) ── */
+.terminal-ticker-bar {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
-  padding: 6px 12px;
+  gap: 8px 12px;
+  min-height: 46px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--color-rule);
   background: var(--color-paper-2);
   flex-shrink: 0;
-}
-
-.terminal-metrics {
-  display: flex;
   flex-wrap: wrap;
+}
+
+.ticker-instrument-group {
+  display: flex;
   align-items: center;
-  gap: 6px 14px;
-  font-size: var(--text-2xs);
+  gap: 10px;
+  min-width: 0;
+  position: relative;
 }
 
-.terminal-metrics > div {
+.symbol-trigger-btn {
   display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper-3);
+  color: var(--color-ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
 }
 
-.terminal-metrics dt {
+.symbol-trigger-btn:hover {
+  border-color: var(--color-rule-2);
+  background: var(--color-paper);
+}
+
+.symbol-picker-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(92vw, 310px);
+  height: min(72dvh, 460px);
+  z-index: 350;
+  border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ticker-price-stack {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ticker-stats-strip {
+  display: none;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--color-rule);
+}
+
+@media (min-width: 768px) {
+  .ticker-stats-strip {
+    display: flex;
+  }
+}
+
+.ticker-stat {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.ticker-stat dt {
+  font-size: 10px;
   color: var(--color-muted);
 }
 
-.terminal-metrics dd {
+.ticker-stat dd {
   font-family: var(--font-outlier);
   font-variant-numeric: tabular-nums slashed-zero;
-  font-size: var(--text-caption);
+  font-size: 12px;
   font-weight: 500;
   color: var(--color-ink);
+  margin-top: 1px;
 }
 
-.terminal-metrics span {
-  color: var(--color-muted);
+.ticker-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 
-.terminal-metrics b {
-  font-weight: 400;
-  color: var(--color-ink-2);
+/* ── Banda condicional de alertas críticas (0px cuando todo está sano) ── */
+.terminal-alerts-band {
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper-3);
+  padding: 4px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  flex-shrink: 0;
 }
 
-/* 3-Column Resizable Cockpit */
+/* ── Cabina principal (2 columnas Binance por defecto, 3 columnas Finandy con Watchlist) ── */
 .terminal-grid {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--left-col, 260px) 5px minmax(0, 1fr) 5px var(--right-col, 372px);
+  grid-template-columns: minmax(0, 1fr) 4px var(--right-col, 356px);
   background: var(--color-rule);
 }
 
-.terminal-grid[data-workspace="focus"] {
-  grid-template-columns: minmax(0, 1fr) 5px var(--right-col, 384px);
+.terminal-grid[data-workspace="watchlist"] {
+  grid-template-columns: var(--left-col, 248px) 4px minmax(0, 1fr) 4px var(--right-col, 356px);
 }
 
 .cockpit-col {
@@ -90,25 +196,29 @@
 }
 
 .cockpit-ticket {
-  overflow-y: auto;
+  background: var(--color-paper-2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-/* Accessible keyboard + pointer splitters */
+/* Divisores accesibles por puntero y teclado */
 .cockpit-splitter {
   background: var(--color-rule);
   position: relative;
   flex-shrink: 0;
   touch-action: none;
   user-select: none;
+  transition: background-color var(--dur-micro) var(--ease-out);
 }
 
 .cockpit-splitter-v {
-  width: 5px;
+  width: 4px;
   cursor: col-resize;
 }
 
 .cockpit-splitter-h {
-  height: 5px;
+  height: 4px;
   width: 100%;
   cursor: row-resize;
 }
@@ -123,22 +233,10 @@
   box-shadow: inset 0 0 0 1px var(--color-focus);
 }
 
-/* Center stack: symbol bar + chart + horizontal splitter + bottom dock */
-.symbol-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--color-rule);
-  background: var(--color-paper-2);
-  flex-shrink: 0;
-}
-
+/* Gráfico y Dock inferior */
 .chart-slot {
   flex: 1 1 0%;
-  min-height: 210px;
+  min-height: 300px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -146,8 +244,8 @@
 }
 
 .bottom-dock {
-  height: var(--dock-h, 250px);
-  min-height: 170px;
+  height: var(--dock-h, 235px);
+  min-height: 150px;
   max-height: 70%;
   display: flex;
   flex-direction: column;
@@ -156,12 +254,66 @@
   overflow: hidden;
 }
 
+.bottom-dock[data-collapsed="true"] {
+  height: 34px !important;
+  min-height: 34px !important;
+}
+
+/* Modo Laptop Compacto (ancho >= 1024px y altura útil < 820px, ej. 1366x650):
+   flujo vertical estilo Binance Futures para evitar cualquier recorte */
+@media (min-width: 1024px) and (max-height: 819px) {
+  .terminal-layout {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .terminal-grid {
+    flex: 0 0 auto;
+    align-items: start;
+  }
+  .cockpit-center {
+    overflow: visible;
+  }
+  .cockpit-watchlist {
+    position: sticky;
+    top: 44px;
+    height: calc(100dvh - 92px);
+    min-height: 440px;
+  }
+  .cockpit-ticket {
+    position: sticky;
+    top: 44px;
+    height: calc(100dvh - 92px);
+    min-height: 440px;
+  }
+  .chart-slot {
+    flex: 0 0 auto;
+    height: clamp(400px, 66dvh, 520px);
+    min-height: 400px;
+  }
+  .bottom-dock {
+    height: auto;
+    min-height: 210px;
+    max-height: none;
+    overflow: visible;
+  }
+  .bottom-dock[data-collapsed="true"] {
+    height: 34px !important;
+    min-height: 34px !important;
+    overflow: hidden;
+  }
+  .dock-body {
+    overflow-y: visible;
+  }
+}
+
 .dock-tabs-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 0 8px;
+  min-height: 34px;
   border-bottom: 1px solid var(--color-rule);
   background: var(--color-paper-3);
   overflow-x: auto;
@@ -172,7 +324,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
+  min-height: 33px;
   padding: 0 9px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -197,7 +349,44 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding: 8px 12px;
+}
+
+/* ── Boleta con cuerpo desplazable y pie fijo (CTA nunca cortado) ── */
+.ticket-workspace-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-paper-2);
+}
+
+.ticket-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+}
+
+.ticket-entry-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ticket-entry-fields {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 10px 12px;
+}
+
+.ticket-sticky-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--color-rule);
+  background: var(--color-paper-3);
+  padding: 8px 12px 10px;
 }
 
 /* Ticket & Dialog styles */
@@ -219,11 +408,12 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2xs);
-  min-height: 30px;
+  min-height: 28px;
   color: var(--color-muted);
   cursor: pointer;
   border-radius: var(--radius-chip);
   font-weight: 500;
+  font-size: 12px;
 }
 
 .ticket-options button:hover { color: var(--color-ink); }
@@ -232,7 +422,7 @@
   color: var(--color-cool);
 }
 
-.ticket-side button { min-height: 34px; font-size: var(--text-caption); }
+.ticket-side button { min-height: 32px; font-size: var(--text-caption); }
 .ticket-side button:first-child[aria-pressed="true"] {
   color: var(--color-ok);
   background: var(--color-ok-soft);
@@ -245,8 +435,9 @@
 .ticket-totals > div {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
-  padding-block: 3px;
+  gap: 10px;
+  padding-block: 2px;
+  font-size: 11px;
 }
 .ticket-totals dd, .order-levels :is(td, tfoot td) {
   font-family: var(--font-outlier);
@@ -294,10 +485,11 @@
 .order-levels thead { color: var(--color-muted); }
 .order-levels tfoot { color: var(--color-cool); }
 
-/* Tablet (860px - 1023px): hide watchlist column into quick bar or keep 2 columns */
+/* Tablet (860px - 1023px): 2 columnas fluidas */
 @media (max-width: 1023px) {
-  .terminal-grid {
-    grid-template-columns: minmax(0, 1fr) 5px minmax(320px, 360px);
+  .terminal-grid,
+  .terminal-grid[data-workspace="watchlist"] {
+    grid-template-columns: minmax(0, 1fr) 4px minmax(310px, 350px);
   }
   .cockpit-watchlist,
   .splitter-left {
@@ -306,14 +498,18 @@
   .bottom-dock {
     height: auto;
     max-height: none;
-    min-height: 260px;
+    min-height: 240px;
   }
   .chart-slot {
-    min-height: 320px;
+    min-height: 340px;
+  }
+  .ticker-stats-strip {
+    padding-left: 0;
+    border-left: 0;
   }
 }
 
-/* Mobile (< 860px): Dedicated 5-tab mobile navigation */
+/* Mobile (< 860px): Navegación móvil dedicada de 5 pestañas */
 .mobile-bottom-nav {
   display: none;
 }
@@ -323,7 +519,7 @@
     padding-bottom: 60px;
   }
   .terminal-grid,
-  .terminal-grid[data-workspace="focus"] {
+  .terminal-grid[data-workspace="watchlist"] {
     display: flex;
     flex-direction: column;
     background: var(--color-paper);
@@ -336,6 +532,19 @@
   .cockpit-ticket {
     display: none;
     overflow: visible;
+  }
+  .ticket-workspace-root,
+  .ticket-entry-shell {
+    height: auto;
+  }
+  .ticket-entry-fields,
+  .ticket-scroll-body {
+    overflow: visible;
+  }
+  .ticket-sticky-footer {
+    position: sticky;
+    bottom: 58px;
+    z-index: 40;
   }
   .terminal-layout[data-mobile-tab="market"] .cockpit-watchlist {
     display: flex;
@@ -396,8 +605,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .desktop-only-control,
-  .terminal-session-bar {
+  .desktop-only-control {
     display: none !important;
   }
   .mobile-bottom-nav button[aria-selected="true"] {

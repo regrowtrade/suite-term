@@ -84,7 +84,7 @@ async function main() {
       }
       await button('Cerrar diálogo').click();
       await page.evaluate(() => { window.fixture.safety.actions = [window.recheckResult]; window.rerender(); });
-      assert(await page.getByText('Cobertura residual pendiente de verificación en Binance: SOLUSDT.', { exact: false }).count(), 'Falta aviso persistente');
+      await page.getByText('Cobertura residual pendiente de verificación en Binance: SOLUSDT.', { exact: false }).waitFor();
       await button('Emergencia y límites').click();
       await dialog.getByText('Asistente de cobertura residual / después del cierre').waitFor();
       for (const text of ['Estado: Revisión manual requerida.', 'Cantidad requerida informada por el motor: 1 · Gatillo registrado: 90.',

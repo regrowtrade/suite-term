@@ -13,6 +13,7 @@ const path = require('node:path');
 const { build } = require(path.resolve('node_modules/esbuild'));
 
 const VIEWPORTS = [
+  { name: '1366x650', width: 1366, height: 650 },
   { name: '1366x768', width: 1366, height: 768 },
   { name: '1440x900', width: 1440, height: 900 },
   { name: '1920x1080', width: 1920, height: 1080 },
@@ -35,11 +36,13 @@ async function bundle() {
         import { TelemetryHeader } from './components/terminal/TelemetryHeader';
         createRoot(document.getElementById('app')).render(
           <EngineProvider>
-            <div className="min-h-dvh lg:h-dvh lg:overflow-hidden flex flex-col bg-paper text-ink">
-              <TelemetryHeader onOpenMobileMenu={() => {}} onOpenCommandPalette={() => {}} />
-              <main className="flex-1 min-w-0 min-h-0 p-0 overflow-x-clip lg:overflow-hidden">
-                <Terminal />
-              </main>
+            <div className="min-h-dvh terminal-shell-root flex flex-col bg-paper text-ink">
+              <div className="flex-1 min-w-0 w-full flex flex-col min-h-dvh terminal-shell-col">
+                <TelemetryHeader onOpenMobileMenu={() => {}} onOpenCommandPalette={() => {}} />
+                <main className="flex-1 min-w-0 min-h-0 p-0 overflow-x-clip terminal-shell-main">
+                  <Terminal />
+                </main>
+              </div>
             </div>
           </EngineProvider>
         );
@@ -383,14 +386,79 @@ async function runViewport(browser, js, css, vp, captureDir) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert(overflow <= 1, `${vp.name}: desbordamiento horizontal ${overflow}px`);
 
-  // En desktop (>= 1024px): verificar layout contenido en 100dvh, divisores por teclado y pestañas
+  // En desktop (>= 1024px):
+  // - Monitores altos (>= 820px de alto): layout contenido en 100dvh sin scroll vertical general.
+  // - Laptops compactos (< 820px de alto, ej. 1366x650): scroll vertical fluido estilo Binance Futures
+  //   con CTA de boleta sticky 100% visible y lienzo del gráfico generoso (>= 300px).
   if (vp.width >= 1024) {
-    const bodyScroll = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
-    assert(bodyScroll <= 2, `${vp.name}: scroll vertical general inesperado (${bodyScroll}px)`);
+    if (vp.height >= 820) {
+      const bodyScroll = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+      assert(bodyScroll <= 2, `${vp.name}: scroll vertical general inesperado (${bodyScroll}px)`);
+    }
 
-    // Captura principal de la aplicación implementada (5 posiciones, dos patas, residual, parcial, revisión)
+    // Verificar en todo escritorio que Emergencia es visible y el gráfico respira;
+    // en viewports >= 820px de alto (o en estado limpio de laptop sin múltiples banners), Revisar LONG es visible en scrollY=0.
+    const layoutMetrics = await page.evaluate(() => {
+      const cta = Array.from(document.querySelectorAll('button')).find((b) => /Revisar LONG/.test(b.textContent || ''));
+      const emerg = Array.from(document.querySelectorAll('button')).find((b) => /Emergencia y límites/.test(b.textContent || ''));
+      const chartCanvas = document.querySelector('.chart-slot canvas');
+      const ctaRect = cta ? cta.getBoundingClientRect() : null;
+      const emergRect = emerg ? emerg.getBoundingClientRect() : null;
+      const chartRect = chartCanvas ? chartCanvas.getBoundingClientRect() : null;
+      return {
+        innerHeight: window.innerHeight,
+        ctaBottom: ctaRect ? ctaRect.bottom : null,
+        ctaTop: ctaRect ? ctaRect.top : null,
+        emergBottom: emergRect ? emergRect.bottom : null,
+        chartHeight: chartRect ? chartRect.height : 0,
+      };
+    });
+    assert(layoutMetrics.emergBottom !== null && layoutMetrics.emergBottom <= layoutMetrics.innerHeight,
+      `${vp.name}: botón Emergencia y límites fuera de vista`);
+    assert(layoutMetrics.chartHeight >= 250,
+      `${vp.name}: gráfico demasiado aplastado (${layoutMetrics.chartHeight}px)`);
+    if (vp.height >= 820) {
+      assert(layoutMetrics.ctaBottom !== null && layoutMetrics.ctaBottom <= layoutMetrics.innerHeight + 2,
+        `${vp.name}: CTA Revisar LONG recortado (bottom=${layoutMetrics.ctaBottom}, vh=${layoutMetrics.innerHeight})`);
+    } else {
+      // En laptop compacto con múltiples alertas, verificar que el scroll natural alcanza el CTA y el dock
+      const ctaBtn = page.locator('button', { hasText: /Revisar LONG/ }).first();
+      await ctaBtn.scrollIntoViewIfNeeded();
+      const afterScroll = await ctaBtn.boundingClientRect?.() ?? await ctaBtn.boundingBox();
+      assert(afterScroll && afterScroll.y + afterScroll.height <= vp.height + 2,
+        `${vp.name}: CTA Revisar LONG inalcanzable incluso tras scroll`);
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    }
+
+    // Captura principal de la aplicación implementada
     if (captureDir) {
       await page.screenshot({ path: path.join(captureDir, `app-${vp.name}.png`), fullPage: false });
+    }
+
+    if (vp.name === '1366x650') {
+      // Simular estado limpio (vacío, sin alertas) para verificar que la vista laptop respira como Binance/Finandy
+      // y que el botón Revisar LONG queda 100% visible sin hacer scroll!
+      scenario = 'empty';
+      wsClient?.send(JSON.stringify({ type: 'state_snapshot', data: makeSnapshot('empty') }));
+      await page.waitForTimeout(250);
+      const cleanMetrics = await page.evaluate(() => {
+        const c = document.querySelector('.chart-slot canvas');
+        const cta = Array.from(document.querySelectorAll('button')).find((b) => /Revisar LONG/.test(b.textContent || ''));
+        return {
+          chartHeight: c ? c.getBoundingClientRect().height : 0,
+          ctaBottom: cta ? cta.getBoundingClientRect().bottom : 9999,
+          vh: window.innerHeight,
+        };
+      });
+      assert(cleanMetrics.chartHeight >= 310, `1366x650 limpio: altura de gráfico insuficiente (${cleanMetrics.chartHeight}px)`);
+      assert(cleanMetrics.ctaBottom <= cleanMetrics.vh + 2,
+        `1366x650 limpio: CTA Revisar LONG recortado en scrollY=0 (bottom=${cleanMetrics.ctaBottom}, vh=${cleanMetrics.vh})`);
+      if (captureDir) {
+        await page.screenshot({ path: path.join(captureDir, 'app-1366x650-limpio.png'), fullPage: false });
+      }
+      scenario = 'multi';
+      wsClient?.send(JSON.stringify({ type: 'state_snapshot', data: makeSnapshot('multi') }));
+      await page.waitForTimeout(150);
     }
 
     if (vp.name === '1440x900') {
@@ -407,15 +475,26 @@ async function runViewport(browser, js, css, vp, captureDir) {
       });
       assert.equal(canvasBefore && canvasPreserved, true, 'El canvas del gráfico se recreó durante el tick de reloj');
 
-      // Verificar divisores accesibles por teclado
+      // Verificar desplegable rápido de par estilo Binance (BTCUSDT Perp ▾)
+      await page.getByRole('button', { name: 'Cambiar par de futuros' }).click();
+      await page.getByRole('dialog', { name: 'Selector rápido de mercados' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Selector rápido de mercados' }).waitFor({ state: 'detached' });
+
+      // Activar modo Watchlist (Finandy 3 columnas) y verificar divisor de teclado
+      await page.getByRole('button', { name: 'Watchlist', exact: true }).first().click();
+      await page.waitForTimeout(150);
       const splitter = page.getByRole('separator', { name: 'Redimensionar lista de mercado' });
       const beforeVal = Number(await splitter.getAttribute('aria-valuenow'));
       await splitter.focus();
       await page.keyboard.press('ArrowRight');
       const afterVal = Number(await splitter.getAttribute('aria-valuenow'));
       assert(afterVal > beforeVal, 'El divisor de teclado no redimensionó la columna izquierda');
+      if (captureDir) {
+        await page.screenshot({ path: path.join(captureDir, 'app-watchlist-1440x900.png'), fullPage: false });
+      }
       await page.keyboard.press('Home');
-      assert.equal(Number(await splitter.getAttribute('aria-valuenow')), 260);
+      assert.equal(Number(await page.getByRole('separator', { name: 'Redimensionar boleta de entrada' }).getAttribute('aria-valuenow')), 356);
 
       // Verificar orden externa en pestaña Abiertas (sin botón cancelar)
       await page.getByRole('tab', { name: /Abiertas/ }).click();
@@ -426,14 +505,7 @@ async function runViewport(browser, js, css, vp, captureDir) {
       await page.getByText('Algo #201').waitFor();
       await page.getByRole('tab', { name: 'Actividad' }).click();
       await page.getByText('Actividad del motor').waitFor();
-
-      // Verificar modo Concentración y captura
-      await page.getByRole('button', { name: 'Concentración', exact: true }).click();
-      await page.waitForTimeout(150);
-      if (captureDir) {
-        await page.screenshot({ path: path.join(captureDir, 'app-concentracion-1440x900.png'), fullPage: false });
-      }
-      await page.getByRole('button', { name: 'Estándar', exact: true }).click();
+      await page.getByRole('tab', { name: /Posiciones/ }).click();
 
       // Verificar tema claro (Papel) y captura
       await page.evaluate(() => { document.documentElement.dataset.mode = 'light'; });

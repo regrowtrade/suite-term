@@ -275,302 +275,327 @@ export function EntryTicket({ symbol, livePrice, priceTime, pickedChartPrice, oc
 
   const ready = !unavailable && !issue && active;
   const key = JSON.stringify([inputs, cycle, blocked, safety.context, safety.limits, safety.automation]);
+  const available = snapshot.fresh && snapshot.account ? snapshot.account.availableBalance : null;
 
   return (
-    <fieldset hidden={!active} className="min-w-0 space-y-2.5" disabled={busy} onChange={() => setFeedback('')}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm shrink-0">Boleta <span className="measured ml-1">{symbol}</span></h2>
-        <TicketProfiles
-          current={validRisk && validDist && validLev && protect ? prefs : null}
-          appliedProfileId={appliedProfileId}
-          apply={apply}
-        />
-      </div>
-
-      {/* Dirección: cambio invalida niveles incompatibles y propuestas */}
-      <div className="ticket-options ticket-side" role="group" aria-label="Dirección">
-        {(['LONG', 'SHORT'] as const).map((s) => (
-          <button
-            type="button"
-            key={s}
-            aria-pressed={side === s}
-            onClick={() => {
-              if (side !== s) {
-                setSide(s);
-                setTrigger('');
-                setCycle((n) => n + 1);
-              }
-            }}
-          >
-            {s === 'LONG' ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
-            {s === 'LONG' ? 'Long' : 'Short'}
-          </button>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div className="ticket-options" role="group" aria-label="Tipo de orden">
-          <button type="button" aria-pressed={type === 'LIMIT'} onClick={() => setType('LIMIT')}>Límite</button>
-          <button type="button" aria-pressed={type === 'MARKET'} onClick={() => setType('MARKET')}>Mercado</button>
+    <fieldset
+      hidden={!active}
+      className={active ? 'ticket-entry-shell min-w-0 text-xs' : 'hidden'}
+      disabled={busy}
+      onChange={() => setFeedback('')}
+    >
+      <div className="ticket-entry-fields terminal-scroll space-y-2.5">
+        {/* Cabecera estilo Binance / Finandy: par + saldo disponible + perfiles */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <h2 className="text-sm font-medium text-ink shrink-0">
+              Boleta <span className="measured ml-0.5">{symbol}</span>
+            </h2>
+            <span className="text-[11px] text-muted truncate" title="Saldo disponible para nuevas órdenes">
+              Disp. <b className="measured font-normal text-ink">{amount(available, 2)}</b>
+            </span>
+          </div>
+          <TicketProfiles
+            current={validRisk && validDist && validLev && protect ? prefs : null}
+            appliedProfileId={appliedProfileId}
+            apply={apply}
+          />
         </div>
-        <div className="ticket-options" role="group" aria-label="Calcular por">
-          <button type="button" aria-pressed={byTrigger} onClick={() => setSizing('by_trigger')}>Por gatillo</button>
-          <button type="button" aria-pressed={!byTrigger} onClick={() => setSizing('by_size')}>Por margen</button>
-        </div>
-      </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        {type === 'LIMIT' ? (
-          <Numeric label="Precio límite" value={entry} set={(v) => { setSeeded(true); setEntry(v); }} unit="USDT" />
-        ) : (
-          <div className="text-muted">Precio de mercado<div className="measured mt-1 py-1.5 text-ink">{amount(livePrice, 12)}</div></div>
+        {snapshot.dry_run && (
+          <p className="rounded-chip border border-rule bg-paper-3 px-2 py-1 text-[11px] text-muted leading-snug">
+            Cartera virtual · sin órdenes reales.
+          </p>
         )}
-        {byTrigger ? (
-          <Numeric label={protect ? 'Gatillo de cobertura' : 'Referencia de cálculo'} value={trigger} set={setTrigger} unit="USDT" />
-        ) : (
-          <Numeric label="Margen inicial" value={margin} set={setMargin} unit="USDT" />
-        )}
-        <div>
-          {type === 'LIMIT' && (
+
+        {/* Dirección: cambio invalida niveles incompatibles y propuestas */}
+        <div className="ticket-options ticket-side" role="group" aria-label="Dirección">
+          {(['LONG', 'SHORT'] as const).map((s) => (
             <button
               type="button"
-              disabled={!livePrice}
-              className="text-cool cursor-pointer disabled:text-muted text-[11px]"
-              onClick={() => setEntry(String(livePrice))}
+              key={s}
+              aria-pressed={side === s}
+              onClick={() => {
+                if (side !== s) {
+                  setSide(s);
+                  setTrigger('');
+                  setCycle((n) => n + 1);
+                }
+              }}
             >
-              Usar último precio
+              {s === 'LONG' ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
+              {s === 'LONG' ? 'Long' : 'Short'}
             </button>
-          )}
+          ))}
         </div>
-        {byTrigger && (
-          <div className="flex gap-1">
-            {[4, 6, 8, 10].map((n) => (
-              <button
-                type="button"
-                key={n}
-                className="flex-1 rounded-chip border border-rule py-0.5 text-[11px] text-ink-2 cursor-pointer hover:border-muted"
-                disabled={!base || base <= 0}
-                onClick={() => base && setTrigger(String(Number((base * (1 + (side === 'LONG' ? -n : n) / 100)).toPrecision(12))))}
-              >
-                {side === 'LONG' ? '−' : '+'}{n}%
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
 
-      {/* Riesgo en % o USDT + Apalancamiento con presets rápidos */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted text-[11px]">Riesgo objetivo</span>
-            <div className="inline-flex rounded-chip border border-rule bg-paper-3 p-0.5 text-[10px]" role="group" aria-label="Unidad de riesgo">
-              <button
-                type="button"
-                aria-pressed={riskUnit === 'pct'}
-                onClick={() => setRiskUnit('pct')}
-                className={`px-1.5 rounded-chip cursor-pointer ${riskUnit === 'pct' ? 'bg-cool-soft text-cool' : 'text-muted'}`}
-              >
-                %
-              </button>
-              <button
-                type="button"
-                aria-pressed={riskUnit === 'usdt'}
-                onClick={() => setRiskUnit('usdt')}
-                className={`px-1.5 rounded-chip cursor-pointer ${riskUnit === 'usdt' ? 'bg-cool-soft text-cool' : 'text-muted'}`}
-              >
-                USDT
-              </button>
-            </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="ticket-options" role="group" aria-label="Tipo de orden">
+            <button type="button" aria-pressed={type === 'LIMIT'} onClick={() => setType('LIMIT')}>Límite</button>
+            <button type="button" aria-pressed={type === 'MARKET'} onClick={() => setType('MARKET')}>Mercado</button>
           </div>
-          {riskUnit === 'pct' ? (
-            <>
-              <span className="relative block">
-                <input
-                  aria-label="Riesgo objetivo"
-                  autoComplete="off"
-                  inputMode="decimal"
-                  value={risk}
-                  onChange={(e) => setRisk(e.target.value.replace(',', '.'))}
-                  className="console-input measured w-full pl-2 pr-6"
-                />
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">%</span>
-              </span>
-              <div className="flex gap-1">
-                {['0.5', '1', '2', '3'].map((p) => (
-                  <button
-                    type="button"
-                    key={p}
-                    onClick={() => setRisk(p)}
-                    className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
-                  >
-                    {p}%
-                  </button>
-                ))}
-              </div>
-            </>
+          <div className="ticket-options" role="group" aria-label="Calcular por">
+            <button type="button" aria-pressed={byTrigger} onClick={() => setSizing('by_trigger')}>Por gatillo</button>
+            <button type="button" aria-pressed={!byTrigger} onClick={() => setSizing('by_size')}>Por margen</button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {type === 'LIMIT' ? (
+            <Numeric label="Precio límite" value={entry} set={(v) => { setSeeded(true); setEntry(v); }} unit="USDT" />
           ) : (
-            <>
-              <span className="relative block">
-                <input
-                  aria-label="Riesgo objetivo en USDT"
-                  autoComplete="off"
-                  inputMode="decimal"
-                  value={riskUsdt}
-                  onChange={(e) => setRiskUsdt(e.target.value.replace(',', '.'))}
-                  className="console-input measured w-full pl-2 pr-12"
-                />
-                <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">USDT</span>
-              </span>
-              <div className="flex gap-1">
-                {['10', '25', '50', '100'].map((u) => (
-                  <button
-                    type="button"
-                    key={u}
-                    onClick={() => setRiskUsdt(u)}
-                    className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
-                  >
-                    {u}
-                  </button>
-                ))}
-              </div>
-            </>
+            <div className="text-muted">Precio de mercado<div className="measured mt-1 py-1.5 text-ink">{amount(livePrice, 12)}</div></div>
           )}
-        </div>
-
-        <div className="space-y-1">
-          <Numeric label="Apalancamiento" value={leverage} set={setLeverage} unit="×" />
-          <div className="flex gap-1">
-            {['5', '10', '15', '20'].map((lv) => (
+          {byTrigger ? (
+            <Numeric label={protect ? 'Gatillo de cobertura' : 'Referencia de cálculo'} value={trigger} set={setTrigger} unit="USDT" />
+          ) : (
+            <Numeric label="Margen inicial" value={margin} set={setMargin} unit="USDT" />
+          )}
+          <div>
+            {type === 'LIMIT' && (
               <button
                 type="button"
-                key={lv}
-                onClick={() => setLeverage(lv)}
-                className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
+                disabled={!livePrice}
+                className="text-cool cursor-pointer disabled:text-muted text-[11px]"
+                onClick={() => setEntry(String(livePrice))}
               >
-                {lv}×
+                Usar último precio
               </button>
-            ))}
+            )}
           </div>
-        </div>
-      </div>
-
-      {/* Protección rápida + Avanzado bajo demanda */}
-      <div className="border-t border-rule pt-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <Switch
-            label="Auto-proteger"
-            tone="cyan"
-            checked={protect}
-            onChange={(enabled) => {
-              if (!enabled && !validDist) setDistance(String(cfg.dist_pct));
-              setProtect(enabled);
-            }}
-          />
-          {protect && (
-            <div className="ticket-options w-28" aria-label="Número de recompras" role="group">
-              {[0, 1, 2].map((n) => (
+          {byTrigger && (
+            <div className="flex gap-1">
+              {[4, 6, 8, 10].map((n) => (
                 <button
                   type="button"
                   key={n}
-                  aria-pressed={count === n}
-                  onClick={() => {
-                    setCount(n);
-                    if (!n) {
-                      setUnload(false);
-                      if (!validDist) setDistance(String(cfg.dist_pct));
-                    }
-                  }}
+                  className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] text-ink-2 cursor-pointer hover:border-muted"
+                  disabled={!base || base <= 0}
+                  onClick={() => base && setTrigger(String(Number((base * (1 + (side === 'LONG' ? -n : n) / 100)).toPrecision(12))))}
                 >
-                  {n}
+                  {side === 'LONG' ? '−' : '+'}{n}%
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        {!protect && (
-          <p role="alert" className="text-accent">Entrada sin cobertura, recompras ni TP automático. La pérdida puede superar el objetivo.</p>
-        )}
-
-        {protect && (
-          <details className="rounded-pill border border-rule bg-paper-3 px-2.5 py-1.5">
-            <summary className="cursor-pointer text-ink-2 flex items-center justify-between gap-2 text-[11px]">
-              <span>Avanzado (distancia, referencia, salidas{type === 'MARKET' ? ', tolerancia' : ''})</span>
-              <span className="measured text-cool">
-                {count ? `${distance}%` : '0 rec.'} · {snapshot.dry_run ? 'Last' : working === 'MARK_PRICE' ? 'Mark' : 'Last'}
-                {tolEnabled && type === 'MARKET' ? ` · ${tolBps} bps` : ''}
-              </span>
-            </summary>
-            <div className="space-y-2.5 pt-2.5">
-              <div className="grid grid-cols-2 gap-2 items-end">
-                <Numeric label="Distancia" value={distance} set={setDistance} unit="%" disabled={!count} />
-                {snapshot.dry_run ? (
-                  <div className="text-muted text-[11px] pb-2">Referencia: Último precio</div>
-                ) : (
-                  <label className="block text-muted">
-                    Referencia gatillo
-                    <select
-                      aria-label="Referencia del gatillo"
-                      value={working}
-                      className="console-input mt-1 w-full px-2"
-                      onChange={(e) => setWorking(e.target.value as EntryPreferences['working_type'])}
-                    >
-                      <option value="MARK_PRICE">Mark Price</option>
-                      <option value="CONTRACT_PRICE">Last Price</option>
-                    </select>
-                  </label>
-                )}
-              </div>
-
-              {type === 'MARKET' && (
-                <div className="space-y-1.5 border-t border-rule pt-2">
-                  <Switch label="Tolerancia previa de cotización (bps)" tone="cyan" checked={tolEnabled} onChange={setTolEnabled} />
-                  {tolEnabled && (
-                    <div className="space-y-1">
-                      <Numeric label="Tolerancia máxima favorable" value={tolBps} set={setTolBps} unit="bps" />
-                      <p className="text-muted">Solo evalúa la cotización antes de enviar (máx. 100 bps). Una orden MARKET nunca garantiza precio final ni limita deslizamiento; si el fill difiere del plan, pasa a cobertura conservadora y revisión manual.</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="space-y-2 border-t border-rule pt-2">
-                <Switch label="Trailing asistido a 1,2R" tone="cyan" checked={trailing} onChange={setTrailing} />
-                {trailing && (
-                  <p className="text-muted">Sin recompras ejecutadas, propone/ajusta cobertura a +1R y sigue al mejor precio a 0,2R.</p>
-                )}
-                <div>
-                  <Switch label="Descargar recompras en equilibrio" tone="cyan" checked={unload} onChange={setUnload} disabled={!count} />
-                </div>
-                {unload && (
-                  <p className="text-muted">Descarga el exceso sobre la base en break even estimado y rearma las recompras si el riesgo lo permite.</p>
-                )}
+        {/* Riesgo en % o USDT + Apalancamiento con presets rápidos */}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-muted text-[11px]">Riesgo objetivo</span>
+              <div className="inline-flex rounded-chip border border-rule bg-paper-3 p-0.5 text-[10px]" role="group" aria-label="Unidad de riesgo">
+                <button
+                  type="button"
+                  aria-pressed={riskUnit === 'pct'}
+                  onClick={() => setRiskUnit('pct')}
+                  className={`px-1.5 rounded-chip cursor-pointer ${riskUnit === 'pct' ? 'bg-cool-soft text-cool' : 'text-muted'}`}
+                >
+                  %
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={riskUnit === 'usdt'}
+                  onClick={() => setRiskUnit('usdt')}
+                  className={`px-1.5 rounded-chip cursor-pointer ${riskUnit === 'usdt' ? 'bg-cool-soft text-cool' : 'text-muted'}`}
+                >
+                  USDT
+                </button>
               </div>
             </div>
-          </details>
-        )}
+            {riskUnit === 'pct' ? (
+              <>
+                <span className="relative block">
+                  <input
+                    aria-label="Riesgo objetivo"
+                    autoComplete="off"
+                    inputMode="decimal"
+                    value={risk}
+                    onChange={(e) => setRisk(e.target.value.replace(',', '.'))}
+                    className="console-input measured w-full pl-2 pr-6"
+                  />
+                  <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">%</span>
+                </span>
+                <div className="flex gap-1">
+                  {['0.5', '1', '2', '3'].map((p) => (
+                    <button
+                      type="button"
+                      key={p}
+                      onClick={() => setRisk(p)}
+                      className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
+                    >
+                      {p}%
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="relative block">
+                  <input
+                    aria-label="Riesgo objetivo en USDT"
+                    autoComplete="off"
+                    inputMode="decimal"
+                    value={riskUsdt}
+                    onChange={(e) => setRiskUsdt(e.target.value.replace(',', '.'))}
+                    className="console-input measured w-full pl-2 pr-12"
+                  />
+                  <span className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-[11px] text-muted">USDT</span>
+                </span>
+                <div className="flex gap-1">
+                  {['10', '25', '50', '100'].map((u) => (
+                    <button
+                      type="button"
+                      key={u}
+                      onClick={() => setRiskUsdt(u)}
+                      className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <Numeric label="Apalancamiento" value={leverage} set={setLeverage} unit="×" />
+            <div className="flex gap-1">
+              {['5', '10', '15', '20'].map((lv) => (
+                <button
+                  type="button"
+                  key={lv}
+                  onClick={() => setLeverage(lv)}
+                  className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] measured text-ink-2 cursor-pointer hover:border-cool"
+                >
+                  {lv}×
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Protección rápida + Avanzado bajo demanda */}
+        <div className="border-t border-rule pt-2 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Switch
+              label="Auto-proteger"
+              tone="cyan"
+              checked={protect}
+              onChange={(enabled) => {
+                if (!enabled && !validDist) setDistance(String(cfg.dist_pct));
+                setProtect(enabled);
+              }}
+            />
+            {protect && (
+              <div className="ticket-options w-28" aria-label="Número de recompras" role="group">
+                {[0, 1, 2].map((n) => (
+                  <button
+                    type="button"
+                    key={n}
+                    aria-pressed={count === n}
+                    onClick={() => {
+                      setCount(n);
+                      if (!n) {
+                        setUnload(false);
+                        if (!validDist) setDistance(String(cfg.dist_pct));
+                      }
+                    }}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {!protect && (
+            <p role="alert" className="text-accent">Entrada sin cobertura, recompras ni TP automático. La pérdida puede superar el objetivo.</p>
+          )}
+
+          {protect && (
+            <details className="rounded-pill border border-rule bg-paper-3 px-2.5 py-1.5">
+              <summary className="cursor-pointer text-ink-2 flex items-center justify-between gap-2 text-[11px]">
+                <span>Avanzado (distancia, ref., salidas{type === 'MARKET' ? ', tol.' : ''})</span>
+                <span className="measured text-cool">
+                  {count ? `${distance}%` : '0 rec.'} · {snapshot.dry_run ? 'Last' : working === 'MARK_PRICE' ? 'Mark' : 'Last'}
+                  {tolEnabled && type === 'MARKET' ? ` · ${tolBps} bps` : ''}
+                </span>
+              </summary>
+              <div className="space-y-2.5 pt-2.5">
+                <div className="grid grid-cols-2 gap-2 items-end">
+                  <Numeric label="Distancia" value={distance} set={setDistance} unit="%" disabled={!count} />
+                  {snapshot.dry_run ? (
+                    <div className="text-muted text-[11px] pb-2">Referencia: Último precio</div>
+                  ) : (
+                    <label className="block text-muted">
+                      Referencia gatillo
+                      <select
+                        aria-label="Referencia del gatillo"
+                        value={working}
+                        className="console-input mt-1 w-full px-2"
+                        onChange={(e) => setWorking(e.target.value as EntryPreferences['working_type'])}
+                      >
+                        <option value="MARK_PRICE">Mark Price</option>
+                        <option value="CONTRACT_PRICE">Last Price</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                {type === 'MARKET' && (
+                  <div className="space-y-1.5 border-t border-rule pt-2">
+                    <Switch label="Tolerancia previa de cotización (bps)" tone="cyan" checked={tolEnabled} onChange={setTolEnabled} />
+                    {tolEnabled && (
+                      <div className="space-y-1">
+                        <Numeric label="Tolerancia máxima favorable" value={tolBps} set={setTolBps} unit="bps" />
+                        <p className="text-muted">Solo evalúa la cotización antes de enviar (máx. 100 bps). Una orden MARKET nunca garantiza precio final ni limita deslizamiento; si el fill difiere del plan, pasa a cobertura conservadora y revisión manual.</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2 border-t border-rule pt-2">
+                  <Switch label="Trailing asistido a 1,2R" tone="cyan" checked={trailing} onChange={setTrailing} />
+                  {trailing && (
+                    <p className="text-muted">Sin recompras ejecutadas, propone/ajusta cobertura a +1R y sigue al mejor precio a 0,2R.</p>
+                  )}
+                  <div>
+                    <Switch label="Descargar recompras en equilibrio" tone="cyan" checked={unload} onChange={setUnload} disabled={!count} />
+                  </div>
+                  {unload && (
+                    <p className="text-muted">Descarga el exceso sobre la base en break even estimado y rearma las recompras si el riesgo lo permite.</p>
+                  )}
+                </div>
+              </div>
+            </details>
+          )}
+        </div>
       </div>
 
-      {feedback && <p role="status" className="text-accent break-words">{feedback}</p>}
-      {busy ? (
-        <p role="status">Esperando confirmación del motor…</p>
-      ) : ready ? (
-        <Estimate
-          key={key}
-          {...{ inputs, snapshot, blocked, livePrice, publish, clock, submit }}
-          recalculate={() => {
-            setCycle((n) => n + 1);
-            setFeedback('');
-          }}
-        />
-      ) : (
-        <div className="space-y-2 border-t border-rule pt-2.5">
-          <p className="text-muted">{unavailable || issue}</p>
-          {blocked && <p className="text-accent">{blocked}</p>}
-          <button type="button" className="btn-primary w-full" disabled>Revisar {side}</button>
-        </div>
-      )}
+      {/* Pie fijo: resumen y CTA principal siempre visibles y nunca recortados */}
+      <div className="ticket-sticky-footer space-y-1.5">
+        {feedback && <p role="status" className="text-accent break-words text-[11px]">{feedback}</p>}
+        {busy ? (
+          <p role="status" className="text-cool">Esperando confirmación del motor…</p>
+        ) : ready ? (
+          <Estimate
+            key={key}
+            {...{ inputs, snapshot, blocked, livePrice, publish, clock, submit }}
+            recalculate={() => {
+              setCycle((n) => n + 1);
+              setFeedback('');
+            }}
+          />
+        ) : (
+          <div className="space-y-1.5">
+            <p className="text-[11px] text-muted leading-snug">{unavailable || issue}</p>
+            {blocked && <p className="text-[11px] text-accent leading-snug">{blocked}</p>}
+            <button type="button" className="btn-primary w-full" disabled>Revisar {side}</button>
+          </div>
+        )}
+      </div>
     </fieldset>
   );
 }
@@ -629,23 +654,23 @@ function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit
 
   const warning = blocked || (plan && planIssue(plan, snapshot));
   return (
-    <div className="space-y-2 border-t border-rule pt-2.5">
-      <div className="flex items-center justify-between">
-        <span className="text-muted">
-          {plan ? `Estimación / ${amount(plan.entry_qty, 12)} ${plan.symbol.slice(0, -4)} a ${amount(plan.entry_price, 12)}` :
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="text-muted truncate">
+          {plan ? `${amount(plan.entry_qty, 12)} ${plan.symbol.slice(0, -4)} @ ${amount(plan.entry_price, 12)}` :
             error ? 'Cálculo pendiente' : 'Calculando niveles…'}
         </span>
-        <button type="button" aria-label="Recalcular plan" className="cursor-pointer p-1 text-cool" onClick={recalculate}>
-          <RefreshCw size={13} />
+        <button type="button" aria-label="Recalcular plan" className="cursor-pointer p-0.5 text-cool shrink-0" onClick={recalculate}>
+          <RefreshCw size={12} />
         </button>
       </div>
       {plan && <Totals plan={plan} />}
-      {plan?.summary?.over_target && <p className="text-bad">El redondeo del contrato supera el riesgo objetivo.</p>}
+      {plan?.summary?.over_target && <p className="text-[11px] text-bad">El redondeo del contrato supera el riesgo objetivo.</p>}
       {plan?.order_type === 'MARKET' && livePrice !== plan.entry_price && (
-        <p className="text-accent">El último precio cambió. Al revisar se recalculará el plan.</p>
+        <p className="text-[11px] text-accent">El último precio cambió. Al revisar se recalculará el plan.</p>
       )}
-      {error && <p role="alert" className="text-bad">{error}</p>}
-      {warning && <p className="text-accent">{warning}</p>}
+      {error && <p role="alert" className="text-[11px] text-bad">{error}</p>}
+      {warning && <p className="text-[11px] text-accent">{warning}</p>}
       <button type="button" className="btn-primary w-full" disabled={!plan || !!warning || loading} onClick={prepare}>
         {loading ? 'Verificando…' : `Revisar ${inputs.direction} / ${snapshot.dry_run ? 'Simulación' : 'Real'}`}
       </button>

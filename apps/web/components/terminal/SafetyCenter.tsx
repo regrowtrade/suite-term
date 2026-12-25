@@ -18,24 +18,101 @@ const limits = {
   equity_loss: 'Pérdida máxima de patrimonio (USDT)',
   daily_trades: 'Entradas máximas por sesión', balance_reserve: 'Reserva mínima de saldo (USDT)',
 };
-type Props = { target: SafetyTarget | null; onTarget: (v: SafetyTarget | null) => void; clock: number; compact?: boolean };
+type Props = {
+  target: SafetyTarget | null;
+  onTarget: (v: SafetyTarget | null) => void;
+  clock: number;
+  compact?: boolean;
+  inline?: boolean;
+  externalOpen?: boolean;
+  onExternalOpenChange?: (open: boolean) => void;
+};
 
 const pending = (a: SafetyAction) => ['REVIEW', 'PARTIAL', 'EXECUTING'].includes(a.status);
 const value = (v?: string | number | null) => v == null ? '—' :
   Number(v).toLocaleString('es-ES', { maximumFractionDigits: 8 });
 
-export function SafetyCenter(props: Props) {
+export function useSafetyAlerts(clock: number) {
   const { snapshot, engineOnline } = useEngine();
-  const [open, setOpen] = useState(false);
   const safety = snapshot?.safety;
-  const age = snapshot?.as_of && props.clock ? Math.max(0, Math.floor((props.clock - snapshot.as_of) / 1000)) : null;
-  const fresh = engineOnline && snapshot?.fresh && age !== null && age < 12;
-  const reviews = safety?.actions.filter(pending).length;
+  const age = snapshot?.as_of && clock ? Math.max(0, Math.floor((clock - snapshot.as_of) / 1000)) : null;
+  const fresh = !!(engineOnline && snapshot?.fresh && age !== null && age < 12);
+  const reviews = safety?.actions.filter(pending).length ?? 0;
   const residualSymbols = Array.from(new Set(
     (safety?.actions ?? [])
       .filter(pending)
       .flatMap(a => a.rows.filter(r => r.required_qty != null || r.residual != null).map(r => r.symbol))
   ));
+  const hasAlerts = !fresh || !!safety?.entries || !!safety?.automation || residualSymbols.length > 0 || reviews > 0;
+  return { snapshot, engineOnline, safety, age, fresh, reviews, residualSymbols, hasAlerts };
+}
+
+export function SafetyAlertsBanner({ clock, onOpen }: { clock: number; onOpen: () => void }) {
+  const { snapshot, safety, fresh, reviews, residualSymbols, hasAlerts } = useSafetyAlerts(clock);
+  if (!hasAlerts) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      {!fresh && (
+        <p role="alert" className="text-accent">
+          Datos sin verificar. Entradas bloqueadas. {snapshot?.dry_run ? 'Revisa la cartera simulada.' : 'Comprueba posiciones y órdenes en Binance.'}
+        </p>
+      )}
+      {safety?.entries && <p className="text-accent">Nuevas entradas pausadas.</p>}
+      {safety?.automation && <p className="text-accent">Vigilante, trailing, descarga y rearme en pausa.</p>}
+      {!!residualSymbols.length && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-chip border border-accent bg-accent-soft px-2.5 py-1 text-accent">
+          <span>Cobertura residual pendiente de verificación en Binance: <strong className="measured">{residualSymbols.join(', ')}</strong>.</span>
+          <button type="button" className="underline cursor-pointer" onClick={onOpen}>Abrir asistente residual</button>
+        </div>
+      )}
+      {!!reviews && !residualSymbols.length && (
+        <button type="button" className="text-accent underline cursor-pointer" onClick={onOpen}>
+          {reviews} acciones pendientes de revisión
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function SafetyCenter(props: Props) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = props.externalOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next);
+    props.onExternalOpenChange?.(next);
+  };
+  const { snapshot, engineOnline, safety, age, fresh, reviews, residualSymbols } = useSafetyAlerts(props.clock);
+
+  if (props.inline) {
+    return (
+      <>
+        <button
+          type="button"
+          className="btn-danger min-h-7 px-2.5 text-xs shrink-0"
+          onClick={() => setOpen(true)}
+          title="Centro de emergencia, cierre protegido y límites de cuenta"
+        >
+          <ShieldAlert size={14} aria-hidden="true" />
+          <span>Emergencia y límites</span>
+          {reviews > 0 && (
+            <span className="measured px-1 rounded-chip bg-bad text-accent-ink text-[10px] leading-4">
+              {reviews}
+            </span>
+          )}
+        </button>
+        {(open || props.target) && (
+          <SafetyDialog
+            key={safety?.context}
+            {...props}
+            snapshot={snapshot}
+            online={engineOnline}
+            dismiss={() => { setOpen(false); props.onTarget(null); }}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <section className={props.compact
       ? 'border-b border-rule bg-paper-3 px-3 py-1.5 text-xs shrink-0'

@@ -4,9 +4,9 @@ import { useEffect, useRef } from 'react';
 import { Keyboard, X } from 'lucide-react';
 
 const SHORTCUTS: { keys: string; action: string }[] = [
-  { keys: '/', action: 'Enfocar el buscador de pares' },
+  { keys: '/', action: 'Abrir o enfocar el buscador de pares' },
   { keys: 'G', action: 'Mostrar u ocultar el gráfico' },
-  { keys: 'F', action: 'Alternar modo concentración' },
+  { keys: 'F', action: 'Mostrar u ocultar panel de Watchlist' },
   { keys: 'E', action: 'Abrir la boleta de entrada' },
   { keys: 'P', action: 'Abrir la herramienta Proteger' },
   { keys: 'D', action: 'Abrir Desmonte' },

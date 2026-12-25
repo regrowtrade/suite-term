@@ -396,12 +396,12 @@ export function ActionWorkspace({
 
   return (
     <>
-      <div className="console-panel overflow-hidden flex flex-col">
+      <div className="ticket-workspace-root">
         {/* Segmented Console Tab Row (1px seams) */}
         <div
           role="tablist"
           aria-label="Herramientas de ejecución"
-          className="grid grid-cols-4 border-b border-rule bg-paper-3 divide-x divide-rule"
+          className="grid grid-cols-4 border-b border-rule bg-paper-3 divide-x divide-rule shrink-0"
         >
           {tabs.map((t) => {
             const Icon = t.icon;
@@ -419,7 +419,7 @@ export function ActionWorkspace({
                   emitLines([]);
                 }}
                 disabled={submitting || (simulated && t.id !== 'entry' && t.id !== 'hedge')}
-                className={`py-2.5 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`py-2 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-cool-soft text-cool'
                     : 'text-muted hover:text-ink hover:bg-paper-2'
@@ -432,34 +432,50 @@ export function ActionWorkspace({
           })}
         </div>
 
-        <div className="p-3.5 space-y-3 text-xs">
-          {simulated && (
-            <p className="rounded-pill border border-rule bg-paper-3 px-3 py-2 leading-relaxed text-muted">
-              Simulación: la protección, recompras, cobertura y TP se crean al confirmar la entrada en la cartera virtual.
-              Para reducir o cerrar una posición simulada usa sus controles en Posiciones activas.
-            </p>
-          )}
-          {snapshot ? <EntryTicket symbol={symbol} livePrice={livePrice} priceTime={priceTime} snapshot={snapshot} clock={clock}
-            active={currentTab === 'entry'} pickedChartPrice={pickedChartPrice} publish={onEstimate}
-            occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}/> :
-            <p className="text-accent">Esperando la configuración del motor…</p>}
-          {feedback && (
-            <div
-              role="status"
-              className={`px-3 py-2.5 rounded-pill border flex items-start gap-2 ${
-                feedback.type === 'ok'
-                  ? 'bg-ok-soft border-ok text-ok'
-                  : 'bg-bad-soft border-bad text-bad'
-              }`}
-            >
-              {feedback.type === 'ok' ? (
-                <CheckCircle2 size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-              ) : (
-                <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <span className="leading-snug text-ink">{feedback.text}</span>
-            </div>
-          )}
+        {/* Boleta de Entrada con pie fijo siempre visible */}
+        {snapshot ? (
+          <EntryTicket
+            symbol={symbol}
+            livePrice={livePrice}
+            priceTime={priceTime}
+            snapshot={snapshot}
+            clock={clock}
+            active={currentTab === 'entry'}
+            pickedChartPrice={pickedChartPrice}
+            publish={onEstimate}
+            occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}
+          />
+        ) : (
+          currentTab === 'entry' && (
+            <div className="p-3 text-xs text-accent">Esperando la configuración del motor…</div>
+          )
+        )}
+
+        {/* Herramientas secundarias (Proteger, Desmonte, Auto-TP) */}
+        {currentTab !== 'entry' && (
+          <div className="ticket-scroll-body terminal-scroll space-y-3 text-xs">
+            {simulated && (
+              <p className="rounded-pill border border-rule bg-paper-3 px-2.5 py-1.5 leading-relaxed text-muted">
+                Simulación: protección, recompras y TP se gestionan en la cartera virtual.
+              </p>
+            )}
+            {feedback && (
+              <div
+                role="status"
+                className={`px-3 py-2 rounded-pill border flex items-start gap-2 ${
+                  feedback.type === 'ok'
+                    ? 'bg-ok-soft border-ok text-ok'
+                    : 'bg-bad-soft border-bad text-bad'
+                }`}
+              >
+                {feedback.type === 'ok' ? (
+                  <CheckCircle2 size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <span className="leading-snug text-ink">{feedback.text}</span>
+              </div>
+            )}
 
           {/* ── TAB 2: PROTEGER POSICIÓN ── */}
           {currentTab === 'protect' && (
@@ -823,7 +839,8 @@ export function ActionWorkspace({
               </button>
             </div>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
     </>

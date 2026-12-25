@@ -14,7 +14,32 @@ function pnlTone(value: string | null): string {
   return numeric > 0 ? 'text-ok' : numeric < 0 ? 'text-bad' : '';
 }
 
-export function SessionPanel({ compact = false }: { compact?: boolean } = {}) {
+export function SessionAlertsBanner() {
+  const { snapshot, engineOnline } = useEngine();
+  const session = snapshot?.session;
+  if (!snapshot || !session) return null;
+  const fresh = engineOnline && snapshot.fresh;
+  const active = fresh && session.status === 'active';
+  const blocked = active ? session.blocked : [];
+  if (session.status !== 'corrupt' && fresh && blocked.length === 0) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      {session.status === 'corrupt' && (
+        <p role="alert" className="text-bad">{session.error || 'El estado de sesión no se puede leer.'}</p>
+      )}
+      {!fresh && session.status !== 'corrupt' && (
+        <p role="alert" className="text-accent">
+          Saldo de sesión sin verificar. Las entradas quedan bloqueadas hasta confirmar los datos.
+        </p>
+      )}
+      {blocked.map((reason) => (
+        <p key={reason} role="alert" className="text-accent">{reason}</p>
+      ))}
+    </div>
+  );
+}
+
+export function SessionPanel({ compact = false, pill = false }: { compact?: boolean; pill?: boolean } = {}) {
   const { snapshot, engineOnline } = useEngine();
   const [open, setOpen] = useState(false);
   const session = snapshot?.session;
@@ -24,6 +49,51 @@ export function SessionPanel({ compact = false }: { compact?: boolean } = {}) {
   const blocked = active ? session.blocked : [];
   const limits = snapshot.safety.limits;
   const sessionLimitsConfigured = limits.daily_loss != null || limits.daily_trades != null || limits.equity_loss != null;
+
+  if (pill) {
+    const toneClass = session.status === 'corrupt' || blocked.length > 0
+      ? 'border-bad bg-bad-soft text-bad'
+      : active
+        ? sessionLimitsConfigured
+          ? 'border-ok bg-ok-soft text-ok'
+          : 'border-rule bg-paper-3 text-ink-2 hover:border-rule-2 hover:text-ink'
+        : 'border-accent bg-accent-soft text-accent';
+    const shortStatus = session.status === 'corrupt'
+      ? 'Sesión ilegible'
+      : blocked.length > 0
+        ? `${blocked.length} bloq.`
+        : active
+          ? limits.daily_trades
+            ? `${session.entries ?? 0}/${limits.daily_trades}`
+            : sessionLimitsConfigured
+              ? 'OK'
+              : 'Sin límites'
+          : 'Sin verif.';
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Controles de sesión"
+          title={`Sesión UTC ${session.date ?? '—'} · Variación ${active && session.pnl != null ? `${session.pnl} USDT` : '—'} · Entradas ${active && session.entries != null ? session.entries : '—'}`}
+          className={`inline-flex items-center gap-1.5 min-h-7 px-2 rounded-pill border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${toneClass}`}
+        >
+          <CalendarClock size={12} aria-hidden="true" />
+          <span className="hidden xl:inline">Sesión</span>
+          <span className="measured">{shortStatus}</span>
+        </button>
+        {open && (
+          <SessionDialog
+            key={snapshot.safety.context}
+            snapshot={snapshot}
+            session={session}
+            online={engineOnline}
+            dismiss={() => setOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
     <>

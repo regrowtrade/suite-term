@@ -148,6 +148,7 @@ export function LivePositionsPanel({
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [hideOtherSymbols, setHideOtherSymbols] = useState(false);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('phase');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -183,6 +184,7 @@ export function LivePositionsPanel({
   const visiblePositions = useMemo(() => {
     const clean = query.trim().toUpperCase();
     const filtered = positions.filter((pos) => {
+      if (hideOtherSymbols && pos.symbol !== selectedSymbol) return false;
       if (clean && !pos.symbol.includes(clean)) return false;
       if (filter === 'long') return !!pos.long && !pos.short;
       if (filter === 'short') return !!pos.short && !pos.long;
@@ -197,7 +199,7 @@ export function LivePositionsPanel({
       if (sortBy === 'notional') return ((legExposure(a).gross ?? -1) - (legExposure(b).gross ?? -1)) * dir;
       return (PHASE_META[a.phase].order - PHASE_META[b.phase].order) * dir;
     });
-  }, [positions, query, filter, sortBy, sortDir]);
+  }, [positions, query, filter, sortBy, sortDir, hideOtherSymbols, selectedSymbol]);
 
   async function executePendingConfirm() {
     if (!pendingConfirm) return;
@@ -271,6 +273,14 @@ export function LivePositionsPanel({
                   </button>
                 ))}
               </div>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-2 cursor-pointer px-1.5 select-none">
+                <input
+                  type="checkbox"
+                  checked={hideOtherSymbols}
+                  onChange={(e) => setHideOtherSymbols(e.target.checked)}
+                />
+                <span>Ocultar otros símbolos</span>
+              </label>
               <input
                 type="search"
                 aria-label="Filtrar posiciones por símbolo"
@@ -340,12 +350,12 @@ export function LivePositionsPanel({
             </p>
           </div>
         ) : positions.length === 0 ? (
-          <div className="p-6 text-center space-y-1.5">
-            <p className="text-sm font-medium text-ink">{simulated ? 'Sin posiciones simuladas' : 'Sin posiciones abiertas en Binance Futures'}</p>
-            <p className="text-xs text-muted max-w-sm mx-auto">
+          <div className="py-4 px-3 text-center space-y-1">
+            <p className="text-xs font-medium text-ink">{simulated ? 'Sin posiciones simuladas' : 'Sin posiciones abiertas en Binance Futures'}</p>
+            <p className="text-[11px] text-muted max-w-md mx-auto">
               {simulated
-                ? 'Confirma una entrada en la boleta para abrir una posición virtual. Su evolución queda en el Simulador y en el diario local.'
-                : 'Consulta los niveles y el riesgo de la boleta antes de confirmar.'}
+                ? 'Confirma una entrada en la boleta para abrir una posición virtual.'
+                : 'Consulta los niveles y el riesgo en la boleta antes de confirmar.'}
             </p>
           </div>
         ) : visiblePositions.length === 0 ? (

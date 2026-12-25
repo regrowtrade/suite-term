@@ -6,6 +6,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -14,11 +15,13 @@ import {
 import { useSearchParams } from 'next/navigation';
 import {
   CandlestickChart,
+  ChevronDown,
+  ChevronUp,
   Keyboard,
   LayoutGrid,
   List,
-  Maximize2,
   MoreHorizontal,
+  PanelLeft,
   RotateCcw,
   SlidersHorizontal,
   TrendingUp,
@@ -34,14 +37,14 @@ import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePosi
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
-import { SafetyCenter } from '@/components/terminal/SafetyCenter';
+import { SafetyAlertsBanner, SafetyCenter, useSafetyAlerts } from '@/components/terminal/SafetyCenter';
 import type { EntryEstimate, SafetyTarget } from '@/app/lib/engineClient';
 import { amount, EntrySummary } from '@/components/terminal/EntrySummary';
 import { MarketWorkspace } from '@/components/terminal/MarketWorkspace';
 import { useMarketQuotes, quoteIsFresh } from '@/app/hooks/useMarketQuotes';
 import { OrderCenter } from '@/components/terminal/OrderCenter';
 import { ShortcutHelp } from '@/components/terminal/ShortcutHelp';
-import { SessionPanel } from '@/components/terminal/SessionPanel';
+import { SessionAlertsBanner, SessionPanel } from '@/components/terminal/SessionPanel';
 import { SimulationPanel } from '@/components/terminal/SimulationPanel';
 import { JournalPanel } from '@/components/terminal/JournalPanel';
 import { EngineActivityPanel } from '@/components/terminal/EngineActivityPanel';
@@ -50,7 +53,7 @@ import { orderBookIsVerified, useSymbolOrders } from '@/app/hooks/useSymbolOrder
 import './terminal.css';
 
 const CHART_STORAGE_KEY = 'regrow.terminal.showChart';
-const LAYOUT_STORAGE_KEY = 'regrow.terminal.layout.v1';
+const LAYOUT_STORAGE_KEY = 'regrow.terminal.layout.v2';
 const chartListeners = new Set<() => void>();
 
 function subscribeChartPref(listener: () => void) {
@@ -69,7 +72,7 @@ function getChartPrefSnapshot() {
   }
 }
 
-type WorkspacePreset = 'standard' | 'focus' | 'manage';
+type WorkspacePreset = 'standard' | 'watchlist' | 'manage';
 type DockTab =
   | 'positions'
   | 'open'
@@ -87,13 +90,15 @@ interface LayoutPrefs {
   rightWidth: number;
   dockHeight: number;
   workspace: WorkspacePreset;
+  dockCollapsed: boolean;
 }
 
 const DEFAULT_LAYOUT: LayoutPrefs = {
-  leftWidth: 260,
-  rightWidth: 372,
-  dockHeight: 250,
+  leftWidth: 248,
+  rightWidth: 356,
+  dockHeight: 235,
   workspace: 'standard',
+  dockCollapsed: false,
 };
 
 function clamp(value: number, min: number, max: number) {
@@ -107,10 +112,11 @@ function readLayout(): LayoutPrefs {
     if (!raw) return DEFAULT_LAYOUT;
     const parsed = JSON.parse(raw);
     return {
-      leftWidth: typeof parsed.leftWidth === 'number' ? clamp(parsed.leftWidth, 220, 380) : DEFAULT_LAYOUT.leftWidth,
-      rightWidth: typeof parsed.rightWidth === 'number' ? clamp(parsed.rightWidth, 320, 460) : DEFAULT_LAYOUT.rightWidth,
-      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 180, 520) : DEFAULT_LAYOUT.dockHeight,
-      workspace: parsed.workspace === 'focus' || parsed.workspace === 'manage' ? parsed.workspace : 'standard',
+      leftWidth: typeof parsed.leftWidth === 'number' ? clamp(parsed.leftWidth, 216, 360) : DEFAULT_LAYOUT.leftWidth,
+      rightWidth: typeof parsed.rightWidth === 'number' ? clamp(parsed.rightWidth, 320, 440) : DEFAULT_LAYOUT.rightWidth,
+      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 150, 500) : DEFAULT_LAYOUT.dockHeight,
+      workspace: parsed.workspace === 'watchlist' || parsed.workspace === 'manage' ? parsed.workspace : 'standard',
+      dockCollapsed: typeof parsed.dockCollapsed === 'boolean' ? parsed.dockCollapsed : false,
     };
   } catch {
     return DEFAULT_LAYOUT;
@@ -136,6 +142,9 @@ function TerminalContent() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [target, setTarget] = useState<SafetyTarget | null>(null);
+  const [safetyOpen, setSafetyOpen] = useState(false);
+  const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
+  const symbolPickerRef = useRef<HTMLDivElement>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutPrefs>(() => readLayout());
   const [dockTab, setDockTab] = useState<DockTab>('positions');
@@ -162,9 +171,28 @@ function TerminalContent() {
     updateLayout((prev) => ({
       ...prev,
       workspace,
-      dockHeight: workspace === 'focus' ? 185 : workspace === 'manage' ? 390 : 250,
+      dockCollapsed: false,
+      dockHeight: workspace === 'manage' ? 370 : 235,
     }));
   }, [updateLayout]);
+
+  useEffect(() => {
+    if (!symbolPickerOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (symbolPickerRef.current && !symbolPickerRef.current.contains(e.target as Node)) {
+        setSymbolPickerOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSymbolPickerOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [symbolPickerOpen]);
 
   async function confirmEntryReview() {
     if (!entryToReview) return;
@@ -443,6 +471,7 @@ function TerminalContent() {
     const clean = raw.trim().toUpperCase();
     if (!clean) return;
     const normalized = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+    setSymbolPickerOpen(false);
     if (normalized === symbol) return;
     setSymbol(normalized);
     setActiveTab('entry');
@@ -468,7 +497,10 @@ function TerminalContent() {
         toggleChart();
       } else if (key === 'f') {
         event.preventDefault();
-        setWorkspace(layout.workspace === 'focus' ? 'standard' : 'focus');
+        setWorkspace(layout.workspace === 'watchlist' ? 'standard' : 'watchlist');
+      } else if (event.key === '/' && layout.workspace !== 'watchlist') {
+        event.preventDefault();
+        setSymbolPickerOpen(true);
       } else if (event.key === '?') {
         event.preventDefault();
         setShortcutsOpen(true);
@@ -486,11 +518,11 @@ function TerminalContent() {
     const startLayout = layout;
     const onMove = (e: PointerEvent) => {
       if (axis === 'left') {
-        updateLayout({ leftWidth: clamp(startLayout.leftWidth + (e.clientX - startX), 220, 380) });
+        updateLayout({ leftWidth: clamp(startLayout.leftWidth + (e.clientX - startX), 216, 360) });
       } else if (axis === 'right') {
-        updateLayout({ rightWidth: clamp(startLayout.rightWidth - (e.clientX - startX), 320, 460) });
+        updateLayout({ rightWidth: clamp(startLayout.rightWidth - (e.clientX - startX), 320, 440) });
       } else {
-        updateLayout({ dockHeight: clamp(startLayout.dockHeight - (e.clientY - startY), 180, 520) });
+        updateLayout({ dockCollapsed: false, dockHeight: clamp(startLayout.dockHeight - (e.clientY - startY), 150, 500) });
       }
     };
     const onUp = () => {
@@ -510,16 +542,17 @@ function TerminalContent() {
     }
     if (axis === 'left' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
-      updateLayout((p) => ({ ...p, leftWidth: clamp(p.leftWidth + (e.key === 'ArrowRight' ? step : -step), 220, 380) }));
+      updateLayout((p) => ({ ...p, leftWidth: clamp(p.leftWidth + (e.key === 'ArrowRight' ? step : -step), 216, 360) }));
     } else if (axis === 'right' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
-      updateLayout((p) => ({ ...p, rightWidth: clamp(p.rightWidth + (e.key === 'ArrowLeft' ? step : -step), 320, 460) }));
+      updateLayout((p) => ({ ...p, rightWidth: clamp(p.rightWidth + (e.key === 'ArrowLeft' ? step : -step), 320, 440) }));
     } else if (axis === 'dock' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
-      updateLayout((p) => ({ ...p, dockHeight: clamp(p.dockHeight + (e.key === 'ArrowUp' ? step : -step), 180, 520) }));
+      updateLayout((p) => ({ ...p, dockCollapsed: false, dockHeight: clamp(p.dockHeight + (e.key === 'ArrowUp' ? step : -step), 150, 500) }));
     }
   };
 
+  const safetyAlerts = useSafetyAlerts(clock);
   const acc = verified ? snapshot.account : null;
   const usedPct = acc && acc.marginBalance > 0 ? (acc.initialMargin / acc.marginBalance) * 100 : null;
   const uPnl = acc?.unrealizedProfit ?? 0;
@@ -529,6 +562,21 @@ function TerminalContent() {
   const age = ticker?.symbol === symbol && clock && ticker.time <= clock + 1500
     ? Math.max(0, Math.floor((clock - ticker.time) / 1000))
     : null;
+  const sessionHasAlert = !!(
+    snapshot?.session && (
+      snapshot.session.status === 'corrupt'
+      || !engineOnline
+      || !snapshot.fresh
+      || (snapshot.session.status === 'active' && snapshot.session.blocked.length > 0)
+    )
+  );
+  const showAlertsBand = !!(
+    safetyAlerts.hasAlerts
+    || sessionHasAlert
+    || snapshot?.working_entries?.length
+    || snapshot?.pending_entries?.length
+    || reviewError
+  );
 
   const activeDockTab: DockTab = !snapshot?.dry_run && dockTab === 'simulation' ? 'positions' : dockTab;
 
@@ -550,44 +598,92 @@ function TerminalContent() {
     ...(snapshot?.dry_run && snapshot.simulation ? [{ id: 'simulation' as const, label: 'Simulador' }] : []),
   ];
 
+  const showWatchlistColumn = layout.workspace === 'watchlist' || mobileTab === 'market';
+
   return (
     <div className="terminal-layout" data-mobile-tab={mobileTab} style={cockpitStyle}>
-      {/* PERMANENT SAFETY STRIP (always visible across all workspaces & mobile) */}
-      <SafetyCenter target={target} onTarget={setTarget} clock={clock} compact />
+      {/* BARRA UNIFICADA DE INSTRUMENTO, CUENTA Y SEGURIDAD (46px, estilo Binance / Finandy) */}
+      <div className="terminal-ticker-bar" aria-label="Mercado seleccionado y resumen financiero">
+        <div className="ticker-instrument-group" ref={symbolPickerRef}>
+          {/* Selector desplegable de par estilo Binance (BTCUSDT Perp ▾) */}
+          <button
+            type="button"
+            onClick={() => setSymbolPickerOpen((v) => !v)}
+            aria-expanded={symbolPickerOpen}
+            aria-label="Cambiar par de futuros"
+            className="symbol-trigger-btn"
+          >
+            <h1 className="measured text-sm font-medium text-ink leading-none">{symbol}</h1>
+            <span className="text-[10px] px-1 py-0.5 rounded-chip bg-paper-2 border border-rule text-muted leading-none">
+              Perp
+            </span>
+            <ChevronDown size={13} className={`text-muted transition-transform ${symbolPickerOpen ? 'rotate-180 text-cool' : ''}`} aria-hidden="true" />
+          </button>
 
-      {/* COMPACT FINANCIAL & WORKSPACE BAR */}
-      <div className="terminal-top-strip">
-        <dl className="terminal-metrics" aria-label="Cuenta de futuros en USDT">
-          <div>
-            <dt>Patrimonio</dt>
-            <dd>{amount(acc?.marginBalance, 2)} USDT</dd>
-            <span className="hidden xl:inline">Billetera <b className="measured">{amount(acc?.walletBalance, 2)}</b></span>
-          </div>
-          <div>
-            <dt>Disponible</dt>
-            <dd>{amount(acc?.availableBalance, 2)}</dd>
-            <span className="hidden xl:inline">Uso <b className="measured">{amount(usedPct, 1)}%</b></span>
-          </div>
-          <div>
-            <dt>PnL flotante</dt>
-            <dd className={uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : ''}>
-              {acc && uPnl > 0 ? '+' : ''}{amount(acc?.unrealizedProfit, 4)}
-            </dd>
-          </div>
-          <div className="hidden md:inline-flex">
-            <dt>Exposición B / N</dt>
-            <dd>
-              {amount(verified ? snapshot.safety.exposure?.gross : null, 2)} / {amount(verified ? snapshot.safety.exposure?.net : null, 2)}
-            </dd>
-          </div>
-        </dl>
+          {symbolPickerOpen && (
+            <div className="symbol-picker-popover" role="dialog" aria-label="Selector rápido de mercados">
+              <MarketWorkspace
+                symbol={symbol}
+                engineOnline={engineOnline}
+                snapshot={snapshot}
+                clock={clock}
+                quotesState={quotesState}
+                onApplySymbol={applySymbol}
+                onCustomSymbolsChange={setCustomSymbols}
+              />
+            </div>
+          )}
 
-        <div className="flex items-center gap-1.5 text-xs">
+          {/* Precio principal + frescura */}
+          <div className="ticker-price-stack" aria-label="Mercado seleccionado">
+            <span className={`measured text-base font-medium leading-none ${livePrice ? 'text-ok' : 'text-accent'}`}>
+              {ticker?.symbol === symbol ? ticker.price : '—'}
+            </span>
+            <span className="text-[10px] text-muted measured whitespace-nowrap">
+              {age === null ? 'sin datos' : `${age}s`}{!livePrice && ' · bloqueado'}
+            </span>
+          </div>
+
+          {/* Métricas financieras inline con divisores (sin duplicar TelemetryHeader) */}
+          <dl className="ticker-stats-strip hidden md:flex" aria-label="Cuenta de futuros en USDT">
+            {verified && currentPosition?.markPrice != null && (
+              <div className="ticker-stat">
+                <dt>{snapshot.dry_run ? 'Ref.' : 'Mark'}</dt>
+                <dd>{currentPosition.markPrice}</dd>
+              </div>
+            )}
+            <div className="ticker-stat">
+              <dt>Patrimonio</dt>
+              <dd>{amount(acc?.marginBalance, 2)} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+            </div>
+            <div className="ticker-stat">
+              <dt>Disponible</dt>
+              <dd>{amount(acc?.availableBalance, 2)}{usedPct != null ? <span className="text-[10px] text-muted font-normal"> ({amount(usedPct, 0)}%)</span> : null}</dd>
+            </div>
+            <div className="ticker-stat">
+              <dt>PnL flotante</dt>
+              <dd className={uPnl > 0 ? 'text-ok' : uPnl < 0 ? 'text-bad' : ''}>
+                {acc && uPnl > 0 ? '+' : ''}{amount(acc?.unrealizedProfit, 2)}
+              </dd>
+            </div>
+            <div className="ticker-stat hidden xl:flex">
+              <dt>Riesgo abierto</dt>
+              <dd>{amount(verified ? snapshot.safety.exposure?.open : null, 2)} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+            </div>
+            <div className="ticker-stat hidden 2xl:flex">
+              <dt>Exposición B / N</dt>
+              <dd>{amount(verified ? snapshot.safety.exposure?.gross : null, 2)} / {amount(verified ? snapshot.safety.exposure?.net : null, 2)}</dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* Controles rápidos de vista, sesión y seguridad (Emergencia siempre a 1 clic) */}
+        <div className="ticker-controls-group">
           <div className="hidden lg:inline-flex items-center gap-0.5 rounded-pill border border-rule bg-paper-3 p-0.5" role="group" aria-label="Modo de espacio de trabajo">
             {(
               [
                 ['standard', 'Estándar'],
-                ['focus', 'Concentración'],
+                ['watchlist', 'Watchlist'],
                 ['manage', 'Gestión'],
               ] as [WorkspacePreset, string][]
             ).map(([id, label]) => (
@@ -596,7 +692,7 @@ function TerminalContent() {
                 type="button"
                 aria-pressed={layout.workspace === id}
                 onClick={() => setWorkspace(id)}
-                className={`px-2 py-0.5 rounded-chip text-[11px] font-medium cursor-pointer ${
+                className={`px-2 py-0.5 rounded-chip text-[11px] font-medium cursor-pointer transition-colors ${
                   layout.workspace === id ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
                 }`}
               >
@@ -604,36 +700,46 @@ function TerminalContent() {
               </button>
             ))}
           </div>
+
+          <SessionPanel pill />
+
+          <SafetyCenter
+            target={target}
+            onTarget={setTarget}
+            clock={clock}
+            inline
+            externalOpen={safetyOpen}
+            onExternalOpenChange={setSafetyOpen}
+          />
+
           <button
             type="button"
             onClick={resetLayout}
-            className="desktop-only-control hidden lg:inline-flex btn-quiet min-h-7 px-2 text-[11px]"
+            className="desktop-only-control hidden xl:inline-flex p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
             title="Restablecer tamaños de paneles"
+            aria-label="Restablecer layout"
           >
-            <RotateCcw size={12} aria-hidden="true" /> Restablecer layout
+            <RotateCcw size={13} aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
             aria-label="Atajos de teclado"
-            className="btn-quiet min-h-7 px-2 text-[11px]"
+            title="Atajos de teclado (?)"
+            className="hidden sm:inline-flex p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
           >
             <Keyboard size={13} aria-hidden="true" />
-            <span className="hidden sm:inline">Atajos</span>
           </button>
         </div>
       </div>
 
-      {/* COMPACT SESSION BAR (visible on desktop; mobile accesses via Más -> Sesión) */}
-      <div className="terminal-session-bar">
-        <SessionPanel compact />
-      </div>
-
       {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
 
-      {/* WORKING & PENDING REVIEW BANNERS (never hidden) */}
-      {(snapshot?.working_entries?.length || snapshot?.pending_entries?.length || reviewError) ? (
-        <div className="border-b border-rule bg-paper-3 px-3 py-1.5 space-y-1 text-xs shrink-0">
+      {/* BANDA CONDICIONAL DE ALERTAS CRÍTICAS (0px cuando todo está sano; nunca oculta alertas reales) */}
+      {showAlertsBand && (
+        <div className="terminal-alerts-band">
+          <SafetyAlertsBanner clock={clock} onOpen={() => setSafetyOpen(true)} />
+          <SessionAlertsBanner />
           {snapshot?.working_entries?.map((entry) => (
             <div key={entry.client_id} className="text-ink-2">
               <strong className="measured text-ink">{entry.symbol}</strong>: {entry.status === 'NEW' ? 'Entrada aceptada' : 'Ejecución parcial'}. Ejecutado {entry.executed} de {entry.quantity}. Para cancelar el saldo pendiente, abre Emergencia.
@@ -661,7 +767,7 @@ function TerminalContent() {
           ))}
           {reviewError && <p role="alert" className="text-bad">{reviewError}</p>}
         </div>
-      ) : null}
+      )}
 
       <ConfirmModal
         isOpen={entryToReview !== null}
@@ -673,12 +779,12 @@ function TerminalContent() {
         onConfirm={confirmEntryReview}
       />
 
-      {/* 3-COLUMN COCKPIT GRID */}
+      {/* CABINA DE OPERACIÓN (2 columnas estilo Binance por defecto · 3 columnas estilo Finandy con Watchlist) */}
       <div className="terminal-grid" data-workspace={layout.workspace}>
-        {/* COLUMN 1: WATCHLIST */}
-        {layout.workspace !== 'focus' && (
+        {/* COLUMNA OPCIONAL: WATCHLIST ACOPLADO (Finandy 3-col / Pestaña Mercado en móvil) */}
+        {showWatchlistColumn && (
           <>
-            <aside className="cockpit-col cockpit-watchlist" aria-label="Panel izquierdo de mercado">
+            <aside className="cockpit-col cockpit-watchlist terminal-scroll" aria-label="Panel izquierdo de mercado">
               <MarketWorkspace
                 symbol={symbol}
                 engineOnline={engineOnline}
@@ -689,84 +795,27 @@ function TerminalContent() {
                 onCustomSymbolsChange={setCustomSymbols}
               />
             </aside>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Redimensionar lista de mercado"
-              aria-valuemin={220}
-              aria-valuemax={380}
-              aria-valuenow={layout.leftWidth}
-              tabIndex={0}
-              onPointerDown={startDrag('left')}
-              onKeyDown={onSplitterKey('left')}
-              className="cockpit-splitter cockpit-splitter-v splitter-left"
-              title="Arrastra o usa flechas izquierda/derecha (Inicio para restablecer)"
-            />
+            {layout.workspace === 'watchlist' && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Redimensionar lista de mercado"
+                aria-valuemin={216}
+                aria-valuemax={360}
+                aria-valuenow={layout.leftWidth}
+                tabIndex={0}
+                onPointerDown={startDrag('left')}
+                onKeyDown={onSplitterKey('left')}
+                className="cockpit-splitter cockpit-splitter-v splitter-left"
+                title="Arrastra o usa flechas izquierda/derecha (Inicio para restablecer)"
+              />
+            )}
           </>
         )}
 
-        {/* COLUMN 2: CHART + BOTTOM WORKBENCH */}
+        {/* COLUMNA PRINCIPAL: GRÁFICO + DOCK INFERIOR */}
         <section className="cockpit-col cockpit-center" id="levels" aria-label="Gráfico y panel inferior">
-          {/* Active Symbol Strip */}
-          <div className="symbol-bar" aria-label="Mercado seleccionado">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <h1 className="measured text-base font-medium text-ink">{symbol}</h1>
-              <span className={`text-xs ${livePrice ? 'text-ink' : 'text-accent'}`}>
-                Último: <span className="measured text-base">{ticker?.symbol === symbol ? ticker.price : '—'}</span>{' '}
-                ({age === null ? 'sin datos' : `${age} s`}){!livePrice && ' / Entrada bloqueada'}
-              </span>
-              {verified && currentPosition?.markPrice != null && (
-                <span className="text-xs text-muted">
-                  {snapshot.dry_run ? 'Ref.' : 'Mark'}: <span className="measured text-ink">{currentPosition.markPrice}</span>
-                </span>
-              )}
-              {layout.workspace === 'focus' && (
-                <div className="flex items-center gap-1" role="group" aria-label="Cambio rápido de símbolo">
-                  {quotesState.watchSymbols.slice(0, 5).map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      data-symbol={item}
-                      aria-pressed={item === symbol}
-                      onClick={() => applySymbol(item)}
-                      className={`px-2 py-0.5 rounded-chip text-[11px] measured border cursor-pointer ${
-                        item === symbol
-                          ? 'bg-cool-soft border-cool text-cool'
-                          : 'border-rule bg-paper-3 text-muted hover:text-ink'
-                      }`}
-                    >
-                      {item.replace(/USDT$/, '')}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={toggleChart}
-                aria-pressed={showChart}
-                aria-label={showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'}
-                className="btn-quiet min-h-7 px-2 text-xs"
-              >
-                <CandlestickChart size={14} aria-hidden="true" />
-                <span>{showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspace(layout.workspace === 'focus' ? 'standard' : 'focus')}
-                aria-pressed={layout.workspace === 'focus'}
-                aria-label="Alternar modo concentración"
-                className="hidden lg:inline-flex btn-quiet min-h-7 px-2 text-xs"
-                title="Atajo: tecla F"
-              >
-                <Maximize2 size={13} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {/* Chart Area or Compact Levels Fallback */}
+          {/* Área del Gráfico o Alternativa Compacta de Niveles */}
           {showChart ? (
             <div className="chart-slot">
               <PriceLadderChart
@@ -798,13 +847,13 @@ function TerminalContent() {
             </div>
           )}
 
-          {/* Horizontal Splitter */}
+          {/* Divisor Horizontal */}
           <div
             role="separator"
             aria-orientation="horizontal"
             aria-label="Redimensionar panel inferior"
-            aria-valuemin={180}
-            aria-valuemax={520}
+            aria-valuemin={150}
+            aria-valuemax={500}
             aria-valuenow={layout.dockHeight}
             tabIndex={0}
             onPointerDown={startDrag('dock')}
@@ -813,8 +862,8 @@ function TerminalContent() {
             title="Arrastra o usa flechas arriba/abajo (Inicio para restablecer)"
           />
 
-          {/* Bottom Tabbed Workbench */}
-          <div className="bottom-dock">
+          {/* Dock Inferior con Pestañas + Colapso Rápido (estilo Finandy / Binance) */}
+          <div className="bottom-dock" data-collapsed={layout.dockCollapsed ? 'true' : 'false'}>
             <div className="dock-tabs-bar">
               <div className="flex items-center gap-0.5" role="tablist" aria-label="Paneles operativos inferiores">
                 {dockTabs.map((t) => (
@@ -823,7 +872,10 @@ function TerminalContent() {
                     type="button"
                     role="tab"
                     aria-selected={activeDockTab === t.id}
-                    onClick={() => setDockTab(t.id)}
+                    onClick={() => {
+                      setDockTab(t.id);
+                      if (layout.dockCollapsed) updateLayout({ dockCollapsed: false });
+                    }}
                     className="dock-tab-btn"
                   >
                     <span>{t.label}</span>
@@ -833,9 +885,44 @@ function TerminalContent() {
                   </button>
                 ))}
               </div>
+
+              <div className="flex items-center gap-1 shrink-0 pl-2">
+                <button
+                  type="button"
+                  onClick={() => setWorkspace(layout.workspace === 'watchlist' ? 'standard' : 'watchlist')}
+                  aria-pressed={layout.workspace === 'watchlist'}
+                  title="Mostrar u ocultar panel de Watchlist (tecla F)"
+                  className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-chip border border-rule bg-paper-2 text-[11px] text-muted hover:text-ink cursor-pointer"
+                >
+                  <PanelLeft size={12} aria-hidden="true" />
+                  <span className="hidden xl:inline">Watchlist</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleChart}
+                  aria-pressed={showChart}
+                  aria-label={showChart ? 'Ocultar gráfico' : 'Mostrar gráfico'}
+                  title={showChart ? 'Ocultar gráfico (tecla G)' : 'Mostrar gráfico (tecla G)'}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-chip border border-rule bg-paper-2 text-[11px] text-muted hover:text-ink cursor-pointer"
+                >
+                  <CandlestickChart size={12} aria-hidden="true" />
+                  <span className="hidden xl:inline">{showChart ? 'Gráfico' : 'Mostrar'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateLayout((p) => ({ ...p, dockCollapsed: !p.dockCollapsed }))}
+                  aria-expanded={!layout.dockCollapsed}
+                  aria-label={layout.dockCollapsed ? 'Expandir panel inferior' : 'Contraer panel inferior'}
+                  title={layout.dockCollapsed ? 'Expandir panel inferior' : 'Contraer panel inferior'}
+                  className="hidden lg:inline-flex p-1 rounded-chip border border-rule bg-paper-2 text-muted hover:text-ink cursor-pointer"
+                >
+                  {layout.dockCollapsed ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                </button>
+              </div>
             </div>
 
-            <div className="dock-body" role="tabpanel">
+            {!layout.dockCollapsed && (
+            <div className="dock-body terminal-scroll" role="tabpanel">
               {activeDockTab === 'positions' && (
                 <div id="positions">
                   <LivePositionsPanel
@@ -932,6 +1019,7 @@ function TerminalContent() {
                 </div>
               )}
             </div>
+            )}
           </div>
         </section>
 
@@ -941,7 +1029,7 @@ function TerminalContent() {
           aria-orientation="vertical"
           aria-label="Redimensionar boleta de entrada"
           aria-valuemin={320}
-          aria-valuemax={460}
+          aria-valuemax={440}
           aria-valuenow={layout.rightWidth}
           tabIndex={0}
           onPointerDown={startDrag('right')}
