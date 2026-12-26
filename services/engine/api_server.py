@@ -678,16 +678,18 @@ async def get_klines(symbol: str, interval: str = "15m", limit: int = 200, sessi
     if interval not in exchange.INTERVAL_SECONDS:
         raise HTTPException(status_code=400, detail="Temporalidad no soportada.")
     safe_limit = min(500, max(10, limit))
+    cached_filters = binance_cache._symbols_info.get(sym) if hasattr(binance_cache, "_symbols_info") else None
+    tick_size = str(cached_filters["tickSize"]) if cached_filters and cached_filters.get("tickSize") else None
     try:
         if session_utc:
             data = await exchange.async_get_session_klines(
                 sym, interval=interval, limit=safe_limit,
                 session_start_ms=start_time, end_time_ms=end_time,
             )
-            return {"symbol": sym, "interval": interval, **data}
+            return {"symbol": sym, "interval": interval, **({"tick_size": tick_size} if tick_size else {}), **data}
         candles = await async_get_klines(sym, interval=interval, limit=safe_limit,
                                          start_time=start_time, end_time=end_time)
-        return {"symbol": sym, "interval": interval, "candles": candles}
+        return {"symbol": sym, "interval": interval, **({"tick_size": tick_size} if tick_size else {}), "candles": candles}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

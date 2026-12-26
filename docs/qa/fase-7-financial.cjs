@@ -207,6 +207,14 @@ for (const tf of ['1m', '5m', '15m', '1h', '4h']) {
   assert.equal(fmt.formatPrice(81200.5, { tickSize: '0.01', mode: 'es' }), '81.200,50');
   assert.equal(fmt.formatPrice(81200.5, { tickSize: '0.01', mode: 'intl' }), '81,200.50');
   assert.equal(fmt.formatPrice(0.49, { tickSize: '0.000001', mode: 'es' }), '0,490000');
+  assert.equal(fmt.formatPrice(0.0649, { mode: 'intl' }), '0.06490');
+  assert.equal(fmt.formatPrice(0.06494, { mode: 'es' }), '0,06494');
+  // Precisión de escala del gráfico: >=5 decimales para activos <1 y >=6 para <0.01
+  assert.deepEqual(fmt.computeChartPriceFormat([0.06494, 0.06512]), { precision: 5, minMove: 0.00001 });
+  assert.deepEqual(fmt.computeChartPriceFormat([0.49, 0.5]), { precision: 5, minMove: 0.00001 });
+  assert.deepEqual(fmt.computeChartPriceFormat([0.005353, 0.00541]), { precision: 6, minMove: 0.000001 });
+  assert.deepEqual(fmt.computeChartPriceFormat([81200.5, 81250.1], '0.10'), { precision: 1, minMove: 0.1 });
+  assert.deepEqual(fmt.computeChartPriceFormat([81200.5, 81250.1]), { precision: 2, minMove: 0.01 });
   // Valor positivo muy pequeño nunca debe mostrarse como 0 ni en notación científica
   const tiny = fmt.formatPrice(0.00000045, { maxDigits: 4, mode: 'intl' });
   assert(!/e-/i.test(tiny) && tiny !== '0' && tiny !== '0.0000', `Tiny mal formateado: ${tiny}`);

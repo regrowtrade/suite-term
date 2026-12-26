@@ -23,7 +23,7 @@ import {
   type OhlcCandle,
   type VwapStatus,
 } from '@/app/lib/chartIndicators';
-import { formatPercentage, formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
+import { computeChartPriceFormat, formatPercentage, formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
 import {
   Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff, SlidersHorizontal, AlertTriangle, Layers,
 } from 'lucide-react';
@@ -227,6 +227,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const candlesRef = useRef<CandleItem[]>([]);
   const vwapEngineRef = useRef<SessionVwapEngine>(new SessionVwapEngine('15m'));
   const paletteRef = useRef<ReturnType<typeof readChartPalette> | null>(null);
+  const pricePrecisionRef = useRef<number>(2);
   const onLastPriceRef = useRef(onLastPrice);
   const onSelectPriceRef = useRef(onSelectPrice);
 
@@ -256,6 +257,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const [vwapMethod, setVwapMethod] = useState<'quote_volume' | 'typical_price'>('typical_price');
   const [vwapRetryNonce, setVwapRetryNonce] = useState(0);
   const [candleBounds, setCandleBounds] = useState<{ min: number; max: number } | null>(null);
+  const [chartTickSize, setChartTickSize] = useState<string | null>(null);
 
   const toggleLevelGroup = (group: PriceLineGroup) => {
     setLevelGroups((prev) => {
@@ -306,8 +308,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: pal.rule, style: LineStyle.Dotted },
-        horzLines: { color: pal.rule, style: LineStyle.Dotted },
+        vertLines: { visible: false },
+        horzLines: { visible: false },
       },
       crosshair: {
         vertLine: { color: pal.cool, width: 1, style: LineStyle.Dashed },
@@ -336,6 +338,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     const volSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: '',
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
@@ -363,7 +367,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       if (!param.point || !onSelectPriceRef.current) return;
       const price = series.coordinateToPrice(param.point.y);
       if (price && Number.isFinite(price) && price > 0) {
-        const clean = Number(price.toPrecision(7));
+        const prec = Math.max(0, Math.min(8, pricePrecisionRef.current));
+        const clean = Number(price.toFixed(prec));
         onSelectPriceRef.current(clean);
         setPickedFlash(clean);
       }
@@ -397,8 +402,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           textColor: nextPal.muted,
         },
         grid: {
-          vertLines: { color: nextPal.rule, style: LineStyle.Dotted },
-          horzLines: { color: nextPal.rule, style: LineStyle.Dotted },
+          vertLines: { visible: false },
+          horzLines: { visible: false },
         },
         crosshair: {
           vertLine: { color: nextPal.cool, width: 1, style: LineStyle.Dashed },
@@ -507,6 +512,19 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           low: c.low,
           close: c.close,
         }));
+        const samplePrices: number[] = [];
+        for (const c of res.candles.slice(-40)) {
+          samplePrices.push(c.open, c.high, c.low, c.close);
+        }
+        const pf = computeChartPriceFormat(samplePrices, res.tick_size);
+        pricePrecisionRef.current = pf.precision;
+        setChartTickSize(res.tick_size ?? null);
+        const seriesPriceFormat = { type: 'price' as const, precision: pf.precision, minMove: pf.minMove };
+        seriesRef.current.applyOptions({ priceFormat: seriesPriceFormat });
+        emaSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        smaSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        vwapSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+
         const range = lastBar ? chartRef.current?.timeScale().getVisibleRange() : null;
         seriesRef.current.setData(formatted);
         if (range) chartRef.current?.timeScale().setVisibleRange(range);
@@ -705,8 +723,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   }, [livePrice, headerPrice]);
 
   const formattedLive = useMemo(
-    () => (livePrice !== null ? formatPrice(livePrice, { mode: localeMode }) : null),
-    [livePrice, localeMode]
+    () => (livePrice !== null ? formatPrice(livePrice, { tickSize: chartTickSize, mode: localeMode }) : null),
+    [livePrice, chartTickSize, localeMode]
   );
 
   const fitOperationalRange = () => {
@@ -844,7 +862,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           {pickedFlash !== null && (
             <span className="chip chip-accent">
               <Crosshair size={11} aria-hidden="true" />
-              Nivel: <span className="measured">{pickedFlash}</span>
+              Nivel: <span className="measured">{formatPrice(pickedFlash, { tickSize: chartTickSize, mode: localeMode })}</span>
             </span>
           )}
         </div>
@@ -1023,7 +1041,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                 {outOfRange && <span className="text-accent" aria-label="Fuera de rango visible">{outOfRange}</span>}
                 <span>{l.title}</span>
                 <span className="measured text-ink">
-                  {formatPrice(l.price, { mode: localeMode })}
+                  {formatPrice(l.price, { tickSize: chartTickSize, mode: localeMode })}
                 </span>
                 {distPct !== null && (
                   <span className="measured">

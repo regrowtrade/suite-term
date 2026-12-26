@@ -652,6 +652,7 @@ export interface CandleBar {
 export interface KlinesResponse {
   symbol: string;
   interval: string;
+  tick_size?: string | null;
   candles: CandleBar[];
   session_candles?: CandleBar[];
   session_start?: number;

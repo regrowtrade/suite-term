@@ -101,6 +101,54 @@ function formatPlainDecimal(
   });
 }
 
+function countDecimalPlaces(n: number): number {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const s = String(Math.abs(n)).toLowerCase();
+  const expIdx = s.indexOf('e-');
+  if (expIdx !== -1) {
+    const base = s.slice(0, expIdx);
+    const exp = Number(s.slice(expIdx + 2));
+    const dot = base.indexOf('.');
+    const fracLen = dot === -1 ? 0 : base.slice(dot + 1).replace(/0+$/, '').length;
+    return Math.min(8, exp + fracLen);
+  }
+  const dot = s.indexOf('.');
+  if (dot === -1) return 0;
+  return Math.min(8, s.slice(dot + 1).replace(/0+$/, '').length);
+}
+
+/**
+ * Calcula la precisión (decimales) y minMove reales para Lightweight Charts respetando tickSize
+ * y garantizando al menos 5 decimales para activos con precio inferior a 1 USDT (y 6+ si < 0.01).
+ */
+export function computeChartPriceFormat(
+  prices: number[],
+  tickSize?: string | number | null,
+): { precision: number; minMove: number } {
+  const valid = prices.filter((p) => Number.isFinite(p) && p > 0);
+  const refPrice = valid.length > 0 ? valid[valid.length - 1] : null;
+  let observed = 0;
+  for (const p of valid) {
+    const d = countDecimalPlaces(p);
+    if (d > observed) observed = d;
+  }
+  const stepPrec = precisionFromStep(tickSize);
+  let precision: number;
+  if (refPrice !== null && refPrice < 1) {
+    const floor = refPrice < 0.01 ? 6 : 5;
+    precision = Math.min(8, Math.max(stepPrec ?? 0, observed, floor));
+  } else if (stepPrec !== null) {
+    precision = Math.min(8, Math.max(stepPrec, observed));
+  } else if (refPrice !== null) {
+    const floor = refPrice < 10 ? 4 : 2;
+    precision = Math.min(8, Math.max(observed, floor));
+  } else {
+    precision = 2;
+  }
+  const minMove = Number((10 ** -precision).toFixed(precision));
+  return { precision, minMove };
+}
+
 export function formatPrice(
   value?: number | string | null,
   options?: { tickSize?: string | number | null; maxDigits?: number; mode?: NumberLocaleMode },
@@ -113,7 +161,7 @@ export function formatPrice(
   }
   const abs = Math.abs(n);
   const autoDigits = options?.maxDigits ?? (abs === 0 ? 2 : abs < 0.01 ? 6 : abs < 1 ? 5 : abs < 100 ? 4 : 2);
-  const minDigits = abs < 1 && abs > 0 ? Math.min(autoDigits, 4) : Math.min(autoDigits, 2);
+  const minDigits = abs < 1 && abs > 0 ? Math.min(autoDigits, 5) : Math.min(autoDigits, 2);
   return formatPlainDecimal(n, minDigits, autoDigits, options?.mode);
 }
 

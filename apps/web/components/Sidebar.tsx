@@ -2,7 +2,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { useState, useRef, useEffect } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { authClient } from '@/app/lib/auth';
@@ -25,6 +25,7 @@ import {
   Sliders,
   PanelLeftClose,
   PanelLeftOpen,
+  Loader2,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { CreateAccountModal } from './CreateAccountModal';
@@ -34,6 +35,20 @@ interface SidebarProps {
   onClose: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+}
+
+const PREFETCH_ROUTES = ['/terminal', '/radar', '/settings', '/dashboard', '/trades'] as const;
+
+function NavPendingSpinner({ collapsed }: { collapsed: boolean }) {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return (
+    <Loader2
+      size={12}
+      aria-label="Cargando"
+      className={`animate-spin text-cool shrink-0 ${collapsed ? 'absolute right-1 top-1' : 'ml-auto'}`}
+    />
+  );
 }
 
 export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: SidebarProps) {
@@ -70,9 +85,30 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
     { name: 'Motor y sistema', path: '/settings', icon: Sliders, badge: null, badgeClass: '' },
   ];
 
+  const prefetchedRef = useRef(false);
+
   useEffect(() => {
     onClose();
   }, [pathname, onClose]);
+
+  useEffect(() => {
+    if (prefetchedRef.current) return;
+    const targets = PREFETCH_ROUTES.filter((p) => p !== pathname);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const startTimer = setTimeout(() => {
+      prefetchedRef.current = true;
+      targets.forEach((routePath, idx) => {
+        const t = setTimeout(() => {
+          router.prefetch(routePath);
+        }, idx * 280);
+        timers.push(t);
+      });
+    }, 900);
+    return () => {
+      clearTimeout(startTimer);
+      timers.forEach((t) => clearTimeout(t));
+    };
+  }, [pathname, router]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -264,6 +300,9 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
               <Link
                 key={item.path}
                 href={item.path}
+                prefetch={true}
+                onMouseEnter={() => router.prefetch(item.path)}
+                onFocus={() => router.prefetch(item.path)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`flex items-center rounded-pill transition-colors relative border ${
                   collapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
@@ -284,6 +323,7 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
                     {item.badge}
                   </span>
                 )}
+                <NavPendingSpinner collapsed={collapsed} />
               </Link>
             );
 
@@ -382,7 +422,10 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
             <div className="space-y-1.5">
               <Link
                 href="/profile"
-                className={`flex items-center rounded-pill hover:bg-paper-2 transition-colors w-full text-left ${
+                prefetch={true}
+                onMouseEnter={() => router.prefetch('/profile')}
+                onFocus={() => router.prefetch('/profile')}
+                className={`flex items-center rounded-pill hover:bg-paper-2 transition-colors w-full text-left relative ${
                   collapsed ? 'justify-center p-1.5' : 'gap-2.5 p-2'
                 }`}
                 title={collapsed ? user.name || user.email || 'Perfil' : undefined}
