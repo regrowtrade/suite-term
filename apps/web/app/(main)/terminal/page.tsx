@@ -255,10 +255,18 @@ function TerminalContent() {
   if (snapshot?.dry_run && activeTab !== 'entry' && activeTab !== 'hedge') setActiveTab('entry');
   const [chartTicker, setTicker] = useState<{ symbol: string; price: number; time: number } | null>(null);
   const [clock, setClock] = useState(() => Date.now());
+  const clockRef = useRef(clock);
   useEffect(() => {
-    // Tick cada 5 s en el árbol raíz para evitar re-renders completos innecesarios;
-    // la caducidad de frescura (12 s) sigue vigilada cada 1 s dentro de EngineProvider y el modal Review tiene su propio contador de 1 s.
-    const timer = setInterval(() => setClock(Date.now()), 5000);
+    clockRef.current = clock;
+  }, [clock]);
+  useEffect(() => {
+    // Mantener el reloj local por debajo de la tolerancia futura (1500 ms) de quoteIsFresh y orderBookIsVerified
+    // para que las cotizaciones en tiempo real nunca se descarten falsamente como "futuras".
+    const timer = setInterval(() => {
+      const now = Date.now();
+      clockRef.current = now;
+      setClock(now);
+    }, 1000);
     return () => clearInterval(timer);
   }, []);
 
@@ -310,7 +318,23 @@ function TerminalContent() {
   const livePrice = verified ? tickerPrice : null;
   const plan = estimate?.symbol === symbol && activeTab === 'entry' && livePrice ? estimate : null;
 
+  useEffect(() => {
+    const now = Date.now();
+    if (now - clockRef.current >= 250) {
+      queueMicrotask(() => {
+        const current = Date.now();
+        clockRef.current = current;
+        setClock(current);
+      });
+    }
+  }, [quotesState.asOf, symbolOrderBook?.as_of]);
+
   const handleLastPrice = useCallback((sym: string, price: number, time: number) => {
+    const now = Date.now();
+    if (now - clockRef.current >= 250) {
+      clockRef.current = now;
+      setClock(now);
+    }
     setTicker((old) => (old?.symbol === sym && old.time > time ? old : { symbol: sym, price, time }));
   }, []);
 
