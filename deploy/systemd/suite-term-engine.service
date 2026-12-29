@@ -1,0 +1,29 @@
+[Unit]
+Description=Suite-Term Python Trading Engine (FastAPI, single worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=suiteterm
+Group=suiteterm
+WorkingDirectory=/opt/suite-term/services/engine
+EnvironmentFile=/opt/suite-term/services/engine/.env
+# Obligatorio: 1 solo worker para preservar bloqueos en memoria, tareas 24/7, tickets WS y SQLite.
+ExecStart=/opt/suite-term/services/engine/.venv/bin/uvicorn api_server:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --no-access-log
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+# Endurecimiento básico del proceso
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/suite-term /opt/suite-term/services/engine
+LimitNOFILE=65536
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

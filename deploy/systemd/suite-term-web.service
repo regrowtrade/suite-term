@@ -1,0 +1,29 @@
+[Unit]
+Description=Suite-Term Web Interface (Next.js 16 production)
+After=network-online.target suite-term-engine.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=suiteterm
+Group=suiteterm
+WorkingDirectory=/opt/suite-term/apps/web
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/suite-term/apps/web/.env.local
+# Escucha únicamente en loopback; Caddy publica HTTPS hacia internet.
+ExecStart=/usr/bin/npm run start -- --hostname 127.0.0.1 --port 3000
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+# Endurecimiento básico del proceso
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/suite-term/apps/web/.next
+LimitNOFILE=65536
+MemoryMax=1536M
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageVisible } from '@/app/hooks/usePanelRead';
 import {
   createChart,
+  createSeriesMarkers,
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
@@ -12,11 +13,15 @@ import {
   IChartApi,
   ISeriesApi,
   IPriceLine,
+  ISeriesMarkersPluginApi,
   UTCTimestamp,
+  Time,
 } from 'lightweight-charts';
 import { engineApi } from '@/app/lib/engineClient';
 import {
+  computeBollingerBands,
   computeEMA,
+  computeEmaCross,
   computeSMA,
   INTERVAL_SECONDS,
   SessionVwapEngine,
@@ -27,6 +32,14 @@ import { computeChartPriceFormat, formatPercentage, formatPrice, useNumberLocale
 import {
   Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff, SlidersHorizontal, AlertTriangle, Layers,
 } from 'lucide-react';
+import {
+  ChartDrawingOverlay,
+  ChartDrawingToolbar,
+  loadSymbolDrawings,
+  saveSymbolDrawings,
+  type ChartDrawing,
+  type DrawingTool,
+} from './ChartDrawingLayer';
 
 type CandleItem = OhlcCandle;
 
@@ -56,7 +69,8 @@ interface PriceLadderChartProps {
   fillContainer?: boolean;
 }
 
-const INTERVALS = ['1m', '5m', '15m', '1h', '4h'] as const;
+const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d', '1w', '1M'] as const;
+const INTRADAY_VWAP_MAX_SEC = 14400;
 const IND_STORAGE_KEY = 'regrow.terminal.indicators.v1';
 const TF_STORAGE_KEY = 'regrow.terminal.timeframe.v1';
 const GROUPS_STORAGE_KEY = 'regrow.terminal.levelGroups.v1';
@@ -129,6 +143,10 @@ interface IndicatorPrefs {
   emaPeriod: number;
   sma: boolean;
   smaPeriod: number;
+  emaCross: boolean;
+  boll: boolean;
+  bollPeriod: number;
+  bollStd: number;
   vwap: boolean;
   showLevels: boolean;
 }
@@ -139,6 +157,10 @@ const DEFAULT_IND: IndicatorPrefs = {
   emaPeriod: 20,
   sma: false,
   smaPeriod: 50,
+  emaCross: false,
+  boll: false,
+  bollPeriod: 20,
+  bollStd: 3,
   vwap: false,
   showLevels: true,
 };
@@ -155,6 +177,10 @@ function readIndicatorPrefs(): IndicatorPrefs {
       emaPeriod: typeof parsed.emaPeriod === 'number' && parsed.emaPeriod >= 2 && parsed.emaPeriod <= 200 ? parsed.emaPeriod : DEFAULT_IND.emaPeriod,
       sma: typeof parsed.sma === 'boolean' ? parsed.sma : DEFAULT_IND.sma,
       smaPeriod: typeof parsed.smaPeriod === 'number' && parsed.smaPeriod >= 2 && parsed.smaPeriod <= 200 ? parsed.smaPeriod : DEFAULT_IND.smaPeriod,
+      emaCross: typeof parsed.emaCross === 'boolean' ? parsed.emaCross : DEFAULT_IND.emaCross,
+      boll: typeof parsed.boll === 'boolean' ? parsed.boll : DEFAULT_IND.boll,
+      bollPeriod: typeof parsed.bollPeriod === 'number' && parsed.bollPeriod >= 5 && parsed.bollPeriod <= 100 ? parsed.bollPeriod : DEFAULT_IND.bollPeriod,
+      bollStd: typeof parsed.bollStd === 'number' && parsed.bollStd >= 1 && parsed.bollStd <= 5 ? parsed.bollStd : DEFAULT_IND.bollStd,
       vwap: typeof parsed.vwap === 'boolean' ? parsed.vwap : DEFAULT_IND.vwap,
       showLevels: typeof parsed.showLevels === 'boolean' ? parsed.showLevels : DEFAULT_IND.showLevels,
     };
@@ -222,6 +248,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const volSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const emaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const smaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const emaFastSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const emaSlowSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bollUpperSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bollMidSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bollLowerSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const lineRefs = useRef<IPriceLine[]>([]);
   const candlesRef = useRef<CandleItem[]>([]);
@@ -230,6 +262,10 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const pricePrecisionRef = useRef<number>(2);
   const onLastPriceRef = useRef(onLastPrice);
   const onSelectPriceRef = useRef(onSelectPrice);
+  const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
+  const activeToolRef = useRef<DrawingTool>('cursor');
+  const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
 
   const [localeMode] = useNumberLocale();
   const [interval, setIntervalState] = useState<(typeof INTERVALS)[number]>(() => readTimeframe());
@@ -291,6 +327,21 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     onSelectPriceRef.current = onSelectPrice;
   }, [onSelectPrice]);
 
+  useEffect(() => {
+    activeToolRef.current = activeTool;
+  }, [activeTool]);
+
+  useEffect(() => {
+    setDrawings(loadSymbolDrawings(symbol));
+    setSelectedDrawingId(null);
+    setActiveTool('cursor');
+  }, [symbol]);
+
+  const updateDrawings = (next: ChartDrawing[]) => {
+    setDrawings(next);
+    saveSymbolDrawings(symbol, next);
+  };
+
   // 1. Inicializar instancia de TradingView Lightweight Charts (nunca se recrea en cada tick)
   useEffect(() => {
     if (!containerRef.current) return;
@@ -317,11 +368,38 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       },
       rightPriceScale: {
         borderColor: pal.rule,
+        scaleMargins: { top: 0.08, bottom: 0.14 },
+        autoScale: true,
       },
       timeScale: {
         borderColor: pal.rule,
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: 8,
+        barSpacing: 7,
+        minBarSpacing: 1.5,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: {
+          time: true,
+          price: true,
+        },
+        axisDoubleClickReset: {
+          time: true,
+          price: true,
+        },
+      },
+      kineticScroll: {
+        touch: true,
+        mouse: true,
       },
       width: containerRef.current.clientWidth || 300,
       height: containerRef.current.clientHeight || 300,
@@ -362,8 +440,43 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       priceLineVisible: false,
       lastValueVisible: false,
     });
+    const emaFastSeries = chart.addSeries(LineSeries, {
+      color: '#f59e0b',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const emaSlowSeries = chart.addSeries(LineSeries, {
+      color: '#a855f7',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bollUpperSeries = chart.addSeries(LineSeries, {
+      color: pal.cool,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bollMidSeries = chart.addSeries(LineSeries, {
+      color: pal.muted,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bollLowerSeries = chart.addSeries(LineSeries, {
+      color: pal.cool,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    markersRef.current = createSeriesMarkers(series, []);
 
     chart.subscribeClick((param) => {
+      if (activeToolRef.current !== 'cursor') return;
       if (!param.point || !onSelectPriceRef.current) return;
       const price = series.coordinateToPrice(param.point.y);
       if (price && Number.isFinite(price) && price > 0) {
@@ -379,6 +492,11 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     volSeriesRef.current = volSeries;
     emaSeriesRef.current = emaSeries;
     smaSeriesRef.current = smaSeries;
+    emaFastSeriesRef.current = emaFastSeries;
+    emaSlowSeriesRef.current = emaSlowSeries;
+    bollUpperSeriesRef.current = bollUpperSeries;
+    bollMidSeriesRef.current = bollMidSeries;
+    bollLowerSeriesRef.current = bollLowerSeries;
     vwapSeriesRef.current = vwapSeries;
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -420,6 +538,9 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       });
       emaSeries.applyOptions({ color: nextPal.cool });
       smaSeries.applyOptions({ color: nextPal.accent });
+      bollUpperSeries.applyOptions({ color: nextPal.cool });
+      bollMidSeries.applyOptions({ color: nextPal.muted });
+      bollLowerSeries.applyOptions({ color: nextPal.cool });
       vwapSeries.applyOptions({ color: nextPal.ink2 });
       setThemeTick((t) => t + 1);
     });
@@ -438,6 +559,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       volSeriesRef.current = null;
       emaSeriesRef.current = null;
       smaSeriesRef.current = null;
+      emaFastSeriesRef.current = null;
+      emaSlowSeriesRef.current = null;
+      bollUpperSeriesRef.current = null;
+      bollMidSeriesRef.current = null;
+      bollLowerSeriesRef.current = null;
+      markersRef.current = null;
       vwapSeriesRef.current = null;
     };
   }, []);
@@ -460,6 +587,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     let lastExchangeTime = 0;
     let lastBar = 0;
     const barSeconds = INTERVAL_SECONDS[interval] ?? 900;
+    const allowVwapSession = ind.vwap && barSeconds <= INTRADAY_VWAP_MAX_SEC;
     const reconnect = () => {
       if (!active || retry) return;
       setStream('Reconectando');
@@ -481,10 +609,10 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         setLivePrice(null);
         setStream('Conectando');
       }
-      if (ind.vwap) setVwapStatus('syncing');
+      if (allowVwapSession) setVwapStatus('syncing');
       setError(null);
       try {
-        const res = await engineApi.getKlines(symbol, interval, 240, { sessionUtc: ind.vwap });
+        const res = await engineApi.getKlines(symbol, interval, 240, { sessionUtc: allowVwapSession });
         if (!active || !seriesRef.current) return;
         if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) {
           throw new Error('Histórico sin verificar');
@@ -523,6 +651,11 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         seriesRef.current.applyOptions({ priceFormat: seriesPriceFormat });
         emaSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
         smaSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        emaFastSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        emaSlowSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        bollUpperSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        bollMidSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
+        bollLowerSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
         vwapSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
 
         const range = lastBar ? chartRef.current?.timeScale().getVisibleRange() : null;
@@ -645,12 +778,44 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         ind.sma ? computeSMA(candles, ind.smaPeriod).map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []
       );
     }
+    if (emaFastSeriesRef.current && emaSlowSeriesRef.current) {
+      if (ind.emaCross) {
+        const cross = computeEmaCross(candles, 7, 25);
+        emaFastSeriesRef.current.setData(cross.fast.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+        emaSlowSeriesRef.current.setData(cross.slow.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+        markersRef.current?.setMarkers(
+          cross.crosses.slice(-40).map((sig) => ({
+            time: sig.time as UTCTimestamp,
+            position: sig.direction === 'bull' ? 'belowBar' : 'aboveBar',
+            color: sig.direction === 'bull' ? pal.ok : pal.bad,
+            shape: sig.direction === 'bull' ? 'arrowUp' : 'arrowDown',
+            text: sig.direction === 'bull' ? '7/25' : '7/25',
+          }))
+        );
+      } else {
+        emaFastSeriesRef.current.setData([]);
+        emaSlowSeriesRef.current.setData([]);
+        markersRef.current?.setMarkers([]);
+      }
+    }
+    if (bollUpperSeriesRef.current && bollMidSeriesRef.current && bollLowerSeriesRef.current) {
+      if (ind.boll) {
+        const bb = computeBollingerBands(candles, ind.bollPeriod, ind.bollStd);
+        bollUpperSeriesRef.current.setData(bb.upper.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+        bollMidSeriesRef.current.setData(bb.middle.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+        bollLowerSeriesRef.current.setData(bb.lower.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
+      } else {
+        bollUpperSeriesRef.current.setData([]);
+        bollMidSeriesRef.current.setData([]);
+        bollLowerSeriesRef.current.setData([]);
+      }
+    }
     if (vwapSeriesRef.current) {
       const firstVisualTime = candles.length ? candles[0].time : undefined;
-      // Solo dibujar el VWAP cuando la sesión UTC esté verificada; jamás mostrar un VWAP incompleto como confirmado.
+      const barSeconds = INTERVAL_SECONDS[interval] ?? 900;
       const vState = vwapEngineRef.current.getState();
       vwapSeriesRef.current.setData(
-        ind.vwap && vState.verified
+        ind.vwap && barSeconds <= INTRADAY_VWAP_MAX_SEC && vState.verified
           ? vwapEngineRef.current.getSeries(firstVisualTime).map((p) => ({ time: p.time as UTCTimestamp, value: p.value }))
           : []
       );
@@ -665,7 +830,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       }
       if (Number.isFinite(min) && Number.isFinite(max)) setCandleBounds({ min, max });
     }
-  }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.vwap, candlesRev, themeTick, vwapStatus]);
+  }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.emaCross, ind.boll, ind.bollPeriod, ind.bollStd, ind.vwap, interval, candlesRev, themeTick, vwapStatus]);
 
   const filteredPriceLines = useMemo(
     () => priceLines.filter((spec) => levelGroups[inferGroup(spec)]),
@@ -820,6 +985,39 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             )}
             <button
               type="button"
+              aria-pressed={ind.emaCross}
+              onClick={() => updateInd({ emaCross: !ind.emaCross })}
+              title="EMA Cross 7 (ámbar) y 25 (violeta) con señales de cruce"
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer whitespace-nowrap ${
+                ind.emaCross ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
+              }`}
+            >
+              EMA 7/25
+            </button>
+            <button
+              type="button"
+              aria-pressed={ind.boll}
+              onClick={() => updateInd({ boll: !ind.boll })}
+              title={`Bandas de Bollinger (${ind.bollPeriod}, σ=${ind.bollStd})`}
+              className={`px-1.5 py-0.5 rounded-chip cursor-pointer whitespace-nowrap ${
+                ind.boll ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
+              }`}
+            >
+              BB {ind.bollPeriod},{ind.bollStd}
+            </button>
+            {ind.boll && (
+              <select
+                aria-label="Desviación estándar Bollinger"
+                value={ind.bollStd}
+                onChange={(e) => updateInd({ bollStd: Number(e.target.value) })}
+                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
+                title="Desviación estándar de Bollinger"
+              >
+                {[1.5, 2, 2.5, 3, 3.5].map((s) => <option key={s} value={s}>σ{s}</option>)}
+              </select>
+            )}
+            <button
+              type="button"
               aria-pressed={ind.vwap}
               onClick={() => updateInd({ vwap: !ind.vwap })}
               title={
@@ -969,50 +1167,85 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         </div>
       </div>
 
-      {/* Canvas */}
+      {/* Canvas + barra vertical de dibujo */}
       <div
-        className={`relative w-full bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[170px]' : ''}`}
+        className={`relative flex w-full min-w-0 bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[170px]' : ''}`}
         style={fillContainer || maximized ? undefined : { height: '380px' }}
       >
-        <div ref={containerRef} className="w-full h-full" />
+        <ChartDrawingToolbar
+          activeTool={activeTool}
+          onSelectTool={setActiveTool}
+          selectedId={selectedDrawingId}
+          drawingCount={drawings.length}
+          onDeleteSelected={() => {
+            if (!selectedDrawingId) return;
+            updateDrawings(drawings.filter((d) => d.id !== selectedDrawingId));
+            setSelectedDrawingId(null);
+          }}
+          onClearAll={() => {
+            updateDrawings([]);
+            setSelectedDrawingId(null);
+          }}
+        />
 
-        {/* Aviso honesto cuando el flujo de velas está desconectado o difiere de cabecera */}
-        {!loading && !error && (stream !== 'En vivo' || priceDivergencePct !== null) && (
-          <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none text-[10px]">
-            {stream !== 'En vivo' && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-accent bg-paper-2/95 text-accent">
-                <AlertTriangle size={11} aria-hidden="true" />
-                Velas: {stream} (sin tiempo real)
-              </span>
-            )}
-            {priceDivergencePct !== null && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-rule-2 bg-paper-2/95 text-ink-2 measured">
-                <Layers size={11} aria-hidden="true" />
-                Velas {formattedLive} vs Cabecera {formatPrice(headerPrice, { mode: localeMode })} ({headerPriceAge != null ? `${headerPriceAge}s` : '—'})
-              </span>
-            )}
-          </div>
-        )}
+        <div className="relative flex-1 min-w-0 h-full">
+          <div ref={containerRef} className="w-full h-full" />
 
-        {loading && (
-          <div className="absolute inset-0 bg-paper-3/90 flex items-center justify-center gap-2 text-xs text-muted">
-            <Loader2 size={15} className="animate-spin text-cool" aria-hidden="true" />
-            <span>Cargando velas de {symbol}…</span>
-          </div>
-        )}
+          <ChartDrawingOverlay
+            chartRef={chartRef}
+            seriesRef={seriesRef}
+            candlesRef={candlesRef}
+            containerRef={containerRef}
+            interval={interval}
+            tickSize={chartTickSize}
+            localeMode={localeMode}
+            activeTool={activeTool}
+            onToolChange={setActiveTool}
+            drawings={drawings}
+            onDrawingsChange={updateDrawings}
+            selectedId={selectedDrawingId}
+            onSelectDrawing={setSelectedDrawingId}
+            redrawSignal={candlesRev + themeTick}
+          />
 
-        {error && !loading && (
-          <div className="absolute inset-0 bg-paper-3/95 flex flex-col items-center justify-center gap-3 p-6 text-center">
-            <p className="text-xs text-bad max-w-sm">{error}</p>
-            <button
-              type="button"
-              onClick={() => setReloadNonce((n) => n + 1)}
-              className="btn-quiet"
-            >
-              Reintentar
-            </button>
-          </div>
-        )}
+          {/* Aviso honesto cuando el flujo de velas está desconectado o difiere de cabecera */}
+          {!loading && !error && (stream !== 'En vivo' || priceDivergencePct !== null) && (
+            <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none text-[10px]">
+              {stream !== 'En vivo' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-accent bg-paper-2/95 text-accent">
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  Velas: {stream} (sin tiempo real)
+                </span>
+              )}
+              {priceDivergencePct !== null && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-rule-2 bg-paper-2/95 text-ink-2 measured">
+                  <Layers size={11} aria-hidden="true" />
+                  Velas {formattedLive} vs Cabecera {formatPrice(headerPrice, { mode: localeMode })} ({headerPriceAge != null ? `${headerPriceAge}s` : '—'})
+                </span>
+              )}
+            </div>
+          )}
+
+          {loading && (
+            <div className="absolute inset-0 bg-paper-3/90 flex items-center justify-center gap-2 text-xs text-muted z-20">
+              <Loader2 size={15} className="animate-spin text-cool" aria-hidden="true" />
+              <span>Cargando velas de {symbol}…</span>
+            </div>
+          )}
+
+          {error && !loading && (
+            <div className="absolute inset-0 bg-paper-3/95 flex flex-col items-center justify-center gap-3 p-6 text-center z-20">
+              <p className="text-xs text-bad max-w-sm">{error}</p>
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="btn-quiet"
+              >
+                Reintentar
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Escalera compacta de niveles activos (una sola línea desplazable con indicador de fuera de rango) */}

@@ -21,10 +21,16 @@ export type VwapStatus = 'idle' | 'syncing' | 'verified' | 'unverified';
 
 export const INTERVAL_SECONDS: Record<string, number> = {
   '1m': 60,
+  '3m': 180,
   '5m': 300,
   '15m': 900,
+  '30m': 1800,
   '1h': 3600,
+  '2h': 7200,
   '4h': 14400,
+  '1d': 86400,
+  '1w': 604800,
+  '1M': 2592000,
 };
 
 export function utcDayStart(epochSec: number): number {
@@ -72,6 +78,96 @@ export function computeEMA(candles: OhlcCandle[], period: number): LinePoint[] {
     out.push({ time: candles[i].time, value: ema });
   }
   return out;
+}
+
+export interface BollingerResult {
+  upper: LinePoint[];
+  middle: LinePoint[];
+  lower: LinePoint[];
+}
+
+export function computeBollingerBands(
+  candles: OhlcCandle[],
+  period = 20,
+  stdDev = 3,
+): BollingerResult {
+  const upper: LinePoint[] = [];
+  const middle: LinePoint[] = [];
+  const lower: LinePoint[] = [];
+  if (period < 2 || candles.length < period || stdDev <= 0) {
+    return { upper, middle, lower };
+  }
+
+  for (let i = period - 1; i < candles.length; i += 1) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j += 1) {
+      sum += candles[j].close;
+    }
+    const mean = sum / period;
+    let sqSum = 0;
+    for (let j = i - period + 1; j <= i; j += 1) {
+      const diff = candles[j].close - mean;
+      sqSum += diff * diff;
+    }
+    const sd = Math.sqrt(sqSum / period);
+    const t = candles[i].time;
+    middle.push({ time: t, value: mean });
+    upper.push({ time: t, value: mean + stdDev * sd });
+    lower.push({ time: t, value: mean - stdDev * sd });
+  }
+
+  return { upper, middle, lower };
+}
+
+export interface EmaCrossSignal {
+  time: number;
+  direction: 'bull' | 'bear';
+  price: number;
+}
+
+export interface EmaCrossResult {
+  fast: LinePoint[];
+  slow: LinePoint[];
+  crosses: EmaCrossSignal[];
+}
+
+export function computeEmaCross(
+  candles: OhlcCandle[],
+  fastPeriod = 7,
+  slowPeriod = 25,
+): EmaCrossResult {
+  const fast = computeEMA(candles, fastPeriod);
+  const slow = computeEMA(candles, slowPeriod);
+  const crosses: EmaCrossSignal[] = [];
+
+  if (!fast.length || !slow.length) {
+    return { fast, slow, crosses };
+  }
+
+  const fastByTime = new Map<number, number>();
+  for (const pt of fast) fastByTime.set(pt.time, pt.value);
+
+  const candleByTime = new Map<number, OhlcCandle>();
+  for (const c of candles) candleByTime.set(c.time, c);
+
+  let prevDiff: number | null = null;
+  for (const sPt of slow) {
+    const fVal = fastByTime.get(sPt.time);
+    if (fVal === undefined) continue;
+    const diff = fVal - sPt.value;
+    if (prevDiff !== null) {
+      if (prevDiff <= 0 && diff > 0) {
+        const c = candleByTime.get(sPt.time);
+        crosses.push({ time: sPt.time, direction: 'bull', price: c ? c.low : sPt.value });
+      } else if (prevDiff >= 0 && diff < 0) {
+        const c = candleByTime.get(sPt.time);
+        crosses.push({ time: sPt.time, direction: 'bear', price: c ? c.high : sPt.value });
+      }
+    }
+    prevDiff = diff;
+  }
+
+  return { fast, slow, crosses };
 }
 
 /**
