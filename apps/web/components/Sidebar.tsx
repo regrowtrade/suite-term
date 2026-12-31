@@ -31,6 +31,7 @@ import { Logo } from './Logo';
 import { CreateAccountModal } from './CreateAccountModal';
 
 interface SidebarProps {
+  drawer?: boolean;
   isOpen: boolean;
   onClose: () => void;
   collapsed: boolean;
@@ -51,7 +52,7 @@ function NavPendingSpinner({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: SidebarProps) {
+export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse, drawer }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { user } = useAuth();
@@ -130,16 +131,17 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-paper-3/80 z-[290] md:hidden"
+          className={`fixed inset-0 bg-paper-3/80 z-[290] ${drawer ? '' : 'md:hidden'}`}
         />
       )}
 
       <aside
+        inert={drawer && !isOpen}
         className={`
           fixed left-0 top-0 h-screen bg-paper-3 border-r border-rule flex flex-col z-[300]
           transition-transform duration-200 ease-out
           ${isOpen ? 'translate-x-0 w-64' : '-translate-x-full w-64'}
-          md:translate-x-0 ${collapsed ? 'md:w-[60px]' : 'md:w-64'}
+          ${drawer ? '' : 'md:translate-x-0'} ${collapsed ? 'md:w-[60px]' : 'md:w-64'}
         `}
       >
         {/* 1. BRAND HEADER */}
@@ -155,8 +157,8 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
           <button
             type="button"
             onClick={onToggleCollapse}
-            title={collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
-            aria-label={collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
+            title={drawer ? 'Cerrar navegación' : collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
+            aria-label={drawer ? 'Cerrar navegación' : collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
             className={`hidden md:flex p-1.5 rounded-pill text-muted hover:text-ink hover:bg-paper-2 transition-colors cursor-pointer ${
               collapsed ? 'absolute -right-3 top-2.5 bg-paper-2 border border-rule-2 z-10' : ''
             }`}

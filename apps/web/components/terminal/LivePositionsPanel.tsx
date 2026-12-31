@@ -155,7 +155,6 @@ export function LivePositionsPanel({
   const [sortBy, setSortBy] = useState<SortKey>('phase');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [cols, setCols] = useState<Record<ColumnKey, boolean>>(() => readColumns());
-  const [colsMenuOpen, setColsMenuOpen] = useState(false);
 
   const positions = useMemo(() => snapshot?.positions || [], [snapshot?.positions]);
   const ctx = snapshot?.safety.context;
@@ -243,16 +242,20 @@ export function LivePositionsPanel({
   return (
     <>
       <div className={embedded ? 'overflow-hidden' : 'console-panel overflow-hidden'}>
-        <div className={`${embedded ? 'px-1 pb-2' : 'px-3 py-2.5 bg-paper-2'} border-b border-rule flex flex-wrap items-center justify-between gap-2`}>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-medium text-ink">{simulated ? 'Posiciones simuladas' : 'Posiciones activas'}</h2>
-            <span className="chip measured">{fresh ? snapshot.active_counts.positions : '—'}</span>
-            {simulated && <span className="chip chip-accent">Cartera virtual</span>}
+        <div className={embedded ? 'position-tools' : 'px-3 py-2 bg-paper-2 border-b border-rule flex flex-wrap items-center justify-between gap-1.5'}>
+          <div className={embedded && !simulated ? 'sr-only' : 'flex items-center gap-1.5'}>
+            <h2 className="text-xs font-medium text-ink">{simulated ? 'Posiciones simuladas' : 'Posiciones activas'}</h2>
+            <span className="chip measured py-0 px-1.5 text-[10px]">{fresh ? snapshot.active_counts.positions : '—'}</span>
+            {simulated && <span className="chip chip-accent py-0 px-1.5 text-[10px]">Virtual</span>}
           </div>
 
           {positions.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <div className="flex items-center gap-0.5 rounded-pill border border-rule bg-paper-3 p-0.5" role="group" aria-label="Filtrar posiciones">
+            <div id="position-filters" popover={embedded ? 'auto' : undefined} className={embedded ? 'position-actions' : 'flex flex-wrap items-center gap-1 text-[11px]'}>
+              {embedded && <div className="flex justify-between text-xs">
+                <span>Filtrar posiciones</span>
+                <button type="button" className="cursor-pointer text-cool" popoverTarget="position-filters" popoverTargetAction="hide">Listo</button>
+              </div>}
+              <div className="flex flex-wrap items-center gap-0.5 rounded-pill border border-rule bg-paper-3 p-0.5" role="group" aria-label="Filtrar posiciones">
                 {(
                   [
                     ['all', 'Todas'],
@@ -267,7 +270,7 @@ export function LivePositionsPanel({
                     type="button"
                     aria-pressed={filter === id}
                     onClick={() => setFilter(id)}
-                    className={`px-2 py-0.5 rounded-chip text-[11px] font-medium cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded-chip text-[10px] font-medium cursor-pointer ${
                       filter === id ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
                     }`}
                   >
@@ -275,34 +278,33 @@ export function LivePositionsPanel({
                   </button>
                 ))}
               </div>
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-2 cursor-pointer px-1.5 select-none">
+              <label className="inline-flex items-center gap-1 text-xs text-ink-2 cursor-pointer px-1 select-none">
                 <input
                   type="checkbox"
                   checked={hideOtherSymbols}
                   onChange={(e) => setHideOtherSymbols(e.target.checked)}
                 />
-                <span>Ocultar otros símbolos</span>
+                <span>Solo par actual</span>
               </label>
               <input
                 type="search"
                 aria-label="Filtrar posiciones por símbolo"
-                placeholder="Filtrar par"
+                placeholder="Filtrar…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                className="console-input measured h-7 w-24 px-2 text-[11px]"
+                className="console-input measured h-6 w-32 px-1.5 text-xs"
               />
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setColsMenuOpen((v) => !v)}
-                  aria-expanded={colsMenuOpen}
+                  popoverTarget="position-columns"
                   aria-label="Configurar columnas de posiciones"
-                  className="btn-quiet min-h-7 px-2 text-[11px]"
+                  className="btn-quiet min-h-6 px-1.5 text-[10px]"
                 >
-                  <Columns3 size={12} aria-hidden="true" /> Columnas
+                  <Columns3 size={11} aria-hidden="true" /> Columnas
                 </button>
-                {colsMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1 z-30 w-44 rounded-pill border border-rule-2 bg-paper-2 p-2 space-y-1">
+                  <div id="position-columns" popover="auto" className="m-auto w-52 rounded-pill border border-rule-2 bg-paper-2 p-4 space-y-3 text-ink">
+                    <div className="text-xs text-ink">Columnas visibles</div>
                     {(Object.keys(COL_LABELS) as ColumnKey[]).map((key) => (
                       <label key={key} className="flex items-center gap-2 text-[11px] text-ink-2 cursor-pointer">
                         <input
@@ -314,9 +316,13 @@ export function LivePositionsPanel({
                       </label>
                     ))}
                   </div>
-                )}
               </div>
             </div>
+          )}
+          {embedded && (filter !== 'all' || query || hideOtherSymbols) && (
+            <button type="button" className="text-xs text-cool cursor-pointer" onClick={() => {
+              setFilter('all'); setQuery(''); setHideOtherSymbols(false);
+            }}>Filtros activos: {visiblePositions.length} de {positions.length} pares. Mostrar todos</button>
           )}
         </div>
 
@@ -363,32 +369,32 @@ export function LivePositionsPanel({
         ) : visiblePositions.length === 0 ? (
           <p className="p-4 text-xs text-muted">Ninguna posición coincide con el filtro activo.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs" aria-label="Tabla de posiciones abiertas">
-              <thead className="sticky top-0 z-10 bg-paper-3 border-b border-rule text-[11px] text-muted">
+          <div className="overflow-x-auto terminal-scroll">
+            <table className="w-full border-collapse text-[11px]" aria-label="Tabla de posiciones abiertas">
+              <thead className="sticky top-0 z-10 bg-paper-3 border-b border-rule text-[10px] text-muted">
                 <tr>
-                  <th className="py-1.5 px-2.5 text-left font-medium">
-                    <button type="button" onClick={() => toggleSort('symbol')} className="inline-flex items-center gap-1 cursor-pointer hover:text-ink">
-                      Símbolo / Fase <ArrowUpDown size={11} aria-hidden="true" />
+                  <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">
+                    <button type="button" onClick={() => toggleSort('symbol')} className="inline-flex items-center gap-0.5 cursor-pointer hover:text-ink">
+                      Símbolo <ArrowUpDown size={10} aria-hidden="true" />
                     </button>
                   </th>
-                  {cols.entry && <th className="py-1.5 px-2 text-left font-medium">Patas / Entrada</th>}
-                  {cols.mark && <th className="py-1.5 px-2 text-right font-medium">Mark</th>}
+                  {cols.entry && <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">Patas / Entrada</th>}
+                  {cols.mark && <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Mark</th>}
                   {cols.exposure && (
-                    <th className="py-1.5 px-2 text-right font-medium">
-                      <button type="button" onClick={() => toggleSort('notional')} className="inline-flex items-center gap-1 cursor-pointer hover:text-ink">
-                        Exposición B / N <ArrowUpDown size={11} aria-hidden="true" />
+                    <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">
+                      <button type="button" onClick={() => toggleSort('notional')} className="inline-flex items-center gap-0.5 cursor-pointer hover:text-ink">
+                        Exp. B/N <ArrowUpDown size={10} aria-hidden="true" />
                       </button>
                     </th>
                   )}
-                  {cols.liq && <th className="py-1.5 px-2 text-right font-medium">Liquidación</th>}
-                  <th className="py-1.5 px-2 text-right font-medium">
-                    <button type="button" onClick={() => toggleSort('pnl')} className="inline-flex items-center gap-1 cursor-pointer hover:text-ink">
-                      PnL flotante <ArrowUpDown size={11} aria-hidden="true" />
+                  {cols.liq && <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Liq.</th>}
+                  <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">
+                    <button type="button" onClick={() => toggleSort('pnl')} className="inline-flex items-center gap-0.5 cursor-pointer hover:text-ink">
+                      PnL <ArrowUpDown size={10} aria-hidden="true" />
                     </button>
                   </th>
-                  {cols.protection && <th className="py-1.5 px-2 text-left font-medium">Protección / TP</th>}
-                  <th className="py-1.5 px-2.5 text-right font-medium">Reducción y acciones</th>
+                  {cols.protection && <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">Estado / TP</th>}
+                  <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule">
@@ -413,83 +419,80 @@ export function LivePositionsPanel({
                       className={`cursor-pointer border-l-2 align-top transition-colors ${
                         isSelected
                           ? 'border-l-cool bg-cool-soft/25'
-                          : pnl > 0
-                            ? 'border-l-transparent row-ok hover:bg-paper'
-                            : pnl < 0
-                              ? 'border-l-transparent row-bad hover:bg-paper'
-                              : 'border-l-transparent bg-paper-2 hover:bg-paper'
+                          : 'border-l-transparent bg-paper-2 hover:bg-paper'
                       }`}
                     >
-                      <td className="py-2.5 px-2.5 whitespace-nowrap">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="measured text-sm text-ink font-medium">{pos.symbol}</span>
-                          {pos.leverage && <span className="chip measured">{formatLeverage(pos.leverage)}</span>}
+                      <td className="py-1.5 px-1.5 whitespace-nowrap">
+                        <div className="flex items-center gap-1">
+                          <button type="button" className="measured text-xs text-ink hover:text-cool cursor-pointer font-medium"
+                            aria-label={`Ver gráfico de ${pos.symbol}`}>{pos.symbol}</button>
+                          {pos.leverage && <span className="chip measured py-0 px-1 text-[9px]">{formatLeverage(pos.leverage)}</span>}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
-                          <span className={`chip ${fresh ? meta.chipClass : 'chip-accent'}`}>
-                            {fresh ? (simulated && pos.phase === 'PROTECTED' ? 'Cobertura simulada' : meta.label) : 'Último estado conocido'}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          <span className={`chip py-0 px-1.5 text-[10px] ${fresh ? meta.chipClass : 'chip-accent'}`}>
+                            {fresh ? (simulated && pos.phase === 'PROTECTED' ? 'Sim.' : meta.label) : 'Último estado'}
                           </span>
                           {twoLegs && hedgeSpread !== null && (
-                            <span className="chip measured" title="Diferencia entre entradas LONG y SHORT">
-                              Spread {formatPercentage(hedgeSpread, { digits: 2, mode: localeMode })}
+                            <span className="measured text-[10px] text-muted" title="Diferencia entre entradas LONG y SHORT">
+                              Δ {formatPercentage(hedgeSpread, { digits: 2, mode: localeMode })}
                             </span>
                           )}
                         </div>
                       </td>
 
                       {cols.entry && (
-                        <td className="py-2.5 px-2">
-                          <div className="space-y-1">
+                        <td className="py-1.5 px-1.5">
+                          <div className="space-y-0.5">
                             {pos.long && (
-                              <div className="flex items-center gap-2 whitespace-nowrap">
-                                <span className="chip chip-ok">LONG</span>
+                              <div className="flex items-center gap-1 whitespace-nowrap">
+                                <span className="chip chip-ok py-0 px-1 text-[9px]">L</span>
                                 <span className="measured text-ink">
                                   {formatQuantity(pos.long.amount, { mode: localeMode })} @ {formatPrice(pos.long.entryPrice, { mode: localeMode })}
                                 </span>
                                 {twoLegs && (
-                                  <span className={`measured text-[11px] ${pos.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
+                                  <span className={`measured text-[10px] ${pos.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
                                     ({formatPnL(pos.long.unrealizedProfit, { digits: 2, mode: localeMode })})
                                   </span>
                                 )}
                               </div>
                             )}
                             {pos.short && (
-                              <div className="flex items-center gap-2 whitespace-nowrap">
-                                <span className="chip chip-bad">SHORT</span>
+                              <div className="flex items-center gap-1 whitespace-nowrap">
+                                <span className="chip chip-bad py-0 px-1 text-[9px]">S</span>
                                 <span className="measured text-ink">
                                   {formatQuantity(pos.short.amount, { mode: localeMode })} @ {formatPrice(pos.short.entryPrice, { mode: localeMode })}
                                 </span>
                                 {twoLegs && (
-                                  <span className={`measured text-[11px] ${pos.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
+                                  <span className={`measured text-[10px] ${pos.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
                                     ({formatPnL(pos.short.unrealizedProfit, { digits: 2, mode: localeMode })})
                                   </span>
                                 )}
                               </div>
                             )}
-                            {!pos.long && !pos.short && <span className="text-muted">Sin posición abierta</span>}
+                            {!pos.long && !pos.short && <span className="text-muted">—</span>}
                           </div>
                         </td>
                       )}
 
                       {cols.mark && (
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap measured text-ink-2">
+                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap measured text-ink-2">
                           {fresh && pos.markPrice != null ? formatPrice(pos.markPrice, { mode: localeMode }) : '—'}
                         </td>
                       )}
 
                       {cols.exposure && (
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
                           <div className="measured text-ink">
                             {fresh && exp.gross != null ? `${amount(exp.gross, 2)}` : '—'}
                           </div>
-                          <div className="measured text-[11px] text-muted">
-                            Neta {fresh && exp.net != null ? `${exp.net > 0 ? '+' : ''}${amount(exp.net, 2)}` : '—'}
+                          <div className="measured text-[10px] text-muted">
+                            {fresh && exp.net != null ? `${exp.net > 0 ? '+' : ''}${amount(exp.net, 2)}` : '—'}
                           </div>
                         </td>
                       )}
 
                       {cols.liq && (
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap measured text-muted">
+                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap measured text-muted">
                           {[pos.long, pos.short].filter((l): l is PositionLeg => !!l).map((l) => (
                             <div key={l.side}>
                               {l.side[0]}: {l.liquidationPrice != null && l.liquidationPrice > 0 ? amount(l.liquidationPrice, 4) : '—'}
@@ -498,58 +501,69 @@ export function LivePositionsPanel({
                         </td>
                       )}
 
-                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
-                        <span className={`measured text-sm ${pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-muted'}`}>
+                      <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
+                        <span className={`measured text-xs font-medium ${pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-muted'}`}>
                           {fresh && (pos.long || pos.short) && Number.isFinite(pnl) ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '—'}
                         </span>
-                        {twoLegs && <div className="text-[10px] text-muted">Combinado L+S</div>}
+                        {twoLegs && <div className="text-[9px] text-muted">L+S</div>}
                       </td>
 
                       {cols.protection && (
-                        <td className="py-2.5 px-2 min-w-[160px]">
-                          <div className="space-y-1 text-[11px] text-muted">
+                        <td className="py-1.5 px-1.5 max-w-[175px]">
+                          <div className="space-y-0.5 text-[10px] text-muted leading-snug">
                             {pos.protection && (
-                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                                <span>Gatillo <strong className="measured font-normal text-accent">{pos.protection.trigger_price}</strong></span>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>Gat. <strong className="measured font-normal text-accent">{pos.protection.trigger_price}</strong></span>
                                 <span>Riesgo <strong className="measured font-normal text-ink">${pos.protection.risk_usd.toFixed(2)}</strong></span>
                                 <span>Rec. <strong className="measured font-normal text-ink">{pos.protection.recompra_order_ids.length}</strong></span>
                               </div>
                             )}
                             {pos.tp && (
-                              <span className="chip measured">
-                                {(!fresh || !pos.tp.confirmed) && 'Sin confirmar: '}
+                              <span className="chip measured py-0 px-1 text-[9px]">
+                                {(!fresh || !pos.tp.confirmed) && 'Sin conf.: '}
                                 TP {pos.tp.mode === 'clean' ? '1:1.5' : `${pos.tp.take_profit.toFixed(2)}%`}
                               </span>
                             )}
                             {pos.protection?.rearm_pending === 1 && (
                               <span className="text-accent inline-flex items-center gap-1">
-                                <Clock size={11} className="animate-spin" aria-hidden="true" /> Ajuste manual pendiente
+                                <Clock size={10} className="animate-spin" aria-hidden="true" /> Ajuste pend.
                               </span>
                             )}
                             {pos.protection?.exit_strategy && <ExitStatus state={pos.protection.exit_strategy} />}
                             {pos.protection && pos.protection.total_qty > (pos.long?.amount ?? pos.short?.amount ?? 0) && (
                               <p className="text-accent">
-                                Cobertura {fresh && pos.protection.confirmed ? 'confirmada' : 'sin verificar'} de {pos.protection.total_qty}: supera la cantidad ejecutada.
+                                Cobertura {fresh && pos.protection.confirmed ? 'conf.' : 'sin ver.'} {pos.protection.total_qty} &gt; ejecutada.
                               </p>
                             )}
                             {pos.hedge && (
                               <div className="text-ink-2">
-                                Cerrando <strong className="measured uppercase">{pos.hedge.lado}</strong> · Grilla <strong className="measured text-cool">{filledOrders}/{totalOrders}</strong> · SL <strong className={`measured ${fresh && pos.hedge.sl_confirmed ? 'text-ok' : 'text-accent'}`}>{pos.hedge.sl_price ?? 'N/A'}</strong>
+                                Cerrando <strong className="measured uppercase">{pos.hedge.lado}</strong> · <strong className="measured text-cool">{filledOrders}/{totalOrders}</strong> · SL <strong className={`measured ${fresh && pos.hedge.sl_confirmed ? 'text-ok' : 'text-accent'}`}>{pos.hedge.sl_price ?? 'N/A'}</strong>
                               </div>
                             )}
                           </div>
                         </td>
                       )}
 
-                      <td className="py-2.5 px-2.5 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex flex-col items-end gap-1.5">
+                      <td className="py-1.5 px-1.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <button type="button" className="text-xs cursor-pointer text-cool hover:underline py-1"
+                          popoverTarget={`manage-${pos.symbol}`}>Gestionar</button>
+                        <div id={`manage-${pos.symbol}`} popover="auto" className="position-actions"
+                          onClick={event => {
+                            if ((event.target as Element).closest('button')) event.currentTarget.hidePopover();
+                          }}>
+                          <div className="flex items-center justify-between gap-4 text-xs">
+                            <span className="measured text-ink">{pos.symbol}</span>
+                            <button type="button" className="text-muted cursor-pointer">Volver</button>
+                          </div>
                           {[pos.long, pos.short].map((leg) => leg && (
-                            <div key={leg.side} className="flex flex-wrap items-center justify-end gap-1">
-                              <span className="text-[11px] text-muted">Reducir {leg.side}</span>
+                            <div key={leg.side} className="flex items-center justify-end gap-0.5">
+                              <span className={`text-[11px] font-medium mr-auto ${leg.side === 'LONG' ? 'text-ok' : 'text-bad'}`}>
+                                {leg.side}
+                              </span>
                               {[25, 50, 75, 100].map((percent) => (
                                 <button
                                   type="button"
-                                  className={percent === 100 ? 'btn-danger min-h-7 px-2 text-[11px]' : 'btn-quiet min-h-7 px-2 text-[11px]'}
+                                  className={percent === 100 ? 'btn-danger min-h-5 px-1.5 text-[10px] leading-none' : 'btn-quiet min-h-5 px-1.5 text-[10px] leading-none'}
                                   key={percent}
                                   disabled={!engineOnline}
                                   aria-label={`Revisar cierre ${percent}% ${leg.side} ${pos.symbol}`}
@@ -560,94 +574,100 @@ export function LivePositionsPanel({
                               ))}
                               <button
                                 type="button"
-                                className="btn-quiet min-h-7 px-2 text-[11px]"
+                                className="btn-quiet min-h-5 px-1 text-[10px] leading-none"
                                 disabled={!engineOnline}
+                                title={`Otra cantidad ${leg.side}`}
+                                aria-label={`Otra cantidad ${leg.side} ${pos.symbol}`}
                                 onClick={() => onCloseTarget({ scope: 'LEG', symbol: pos.symbol, leg: leg.side })}
                               >
-                                Otra cantidad
+                                Otra
                               </button>
                             </div>
                           ))}
-                          {twoLegs && (
-                            <button
-                              type="button"
-                              className="btn-danger min-h-7 px-2 text-[11px]"
-                              disabled={!engineOnline}
-                              onClick={() => onCloseTarget({ scope: 'SYMBOL', symbol: pos.symbol })}
-                            >
-                              Revisar cierre de ambas patas
-                            </button>
-                          )}
 
-                          {!simulated ? (
-                            <fieldset disabled={!fresh} className="flex flex-wrap items-center justify-end gap-1 pt-1">
-                              {pos.phase === 'UNPROTECTED' && (
-                                <button type="button" onClick={() => onAction(pos.symbol, 'protect')} className="btn-quiet min-h-7 px-2 text-[11px]">
-                                  <Shield size={12} aria-hidden="true" /> Proteger ahora
-                                </button>
-                              )}
-                              {pos.phase === 'HEDGED' && (
-                                <button type="button" onClick={() => onAction(pos.symbol, 'hedge')} className="btn-quiet min-h-7 px-2 text-[11px]">
-                                  <Layers size={12} aria-hidden="true" /> Iniciar desmonte
-                                </button>
-                              )}
-                              {(pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
-                                <button type="button" onClick={() => onAction(pos.symbol, 'tp')} className="btn-quiet min-h-7 px-2 text-[11px]">
-                                  <Target size={12} className="text-cool" aria-hidden="true" /> Auto-TP
-                                </button>
-                              )}
-                              {pos.tp && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleCancelTp(pos.symbol)}
-                                  className="btn-quiet min-h-7 px-2 text-[11px] text-muted hover:text-bad"
-                                >
-                                  Quitar TP
-                                </button>
-                              )}
-                              {pos.phase === 'PENDING_ENTRY' && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setPendingConfirm({ type: 'cancel-protection', symbol: pos.symbol })}
-                                  className="btn-danger min-h-7 px-2 text-[11px]"
-                                >
-                                  {isBusy ? <Loader2 size={11} className="animate-spin" aria-hidden="true" /> : <Trash2 size={11} aria-hidden="true" />}
-                                  Cancelar protección
-                                </button>
-                              )}
-                              {pos.phase === 'DISMANTLING' && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setPendingConfirm({ type: 'abort-hedge', symbol: pos.symbol })}
-                                  className="btn-danger min-h-7 px-2 text-[11px]"
-                                >
-                                  {isBusy ? <Loader2 size={11} className="animate-spin" aria-hidden="true" /> : <StopCircle size={11} aria-hidden="true" />}
-                                  Abortar grilla
-                                </button>
-                              )}
-                            </fieldset>
-                          ) : (
-                            <fieldset disabled={!fresh} className="flex flex-wrap items-center justify-end gap-1 pt-1">
-                              {pos.phase === 'HEDGED' && (
-                                <button type="button" onClick={() => onAction(pos.symbol, 'hedge')} className="btn-quiet min-h-7 px-2 text-[11px]">
-                                  <Layers size={12} aria-hidden="true" /> Desmonte virtual
-                                </button>
-                              )}
-                              {pos.phase === 'DISMANTLING' && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setPendingConfirm({ type: 'abort-hedge', symbol: pos.symbol })}
-                                  className="btn-danger min-h-7 px-2 text-[11px]"
-                                >
-                                  <StopCircle size={11} aria-hidden="true" /> Abortar desmonte
-                                </button>
-                              )}
-                            </fieldset>
-                          )}
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            {twoLegs && (
+                              <button
+                                type="button"
+                                className="btn-danger min-h-5 px-1.5 text-[10px] leading-none"
+                                disabled={!engineOnline}
+                                title="Revisar cierre de ambas patas"
+                                onClick={() => onCloseTarget({ scope: 'SYMBOL', symbol: pos.symbol })}
+                              >
+                                Cerrar L+S
+                              </button>
+                            )}
+
+                            {!simulated ? (
+                              <fieldset disabled={!fresh} className="flex items-center justify-end gap-1">
+                                {pos.phase === 'UNPROTECTED' && (
+                                  <button type="button" onClick={() => onAction(pos.symbol, 'protect')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
+                                    <Shield size={10} aria-hidden="true" /> Proteger
+                                  </button>
+                                )}
+                                {pos.phase === 'HEDGED' && (
+                                  <button type="button" onClick={() => onAction(pos.symbol, 'hedge')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
+                                    <Layers size={10} aria-hidden="true" /> Desmonte
+                                  </button>
+                                )}
+                                {(pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
+                                  <button type="button" onClick={() => onAction(pos.symbol, 'tp')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
+                                    <Target size={10} className="text-cool" aria-hidden="true" /> TP
+                                  </button>
+                                )}
+                                {pos.tp && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleCancelTp(pos.symbol)}
+                                    className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none text-muted hover:text-bad"
+                                  >
+                                    Quitar TP
+                                  </button>
+                                )}
+                                {pos.phase === 'PENDING_ENTRY' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setPendingConfirm({ type: 'cancel-protection', symbol: pos.symbol })}
+                                    className="btn-danger min-h-5 px-1.5 text-[10px] leading-none"
+                                  >
+                                    {isBusy ? <Loader2 size={10} className="animate-spin" aria-hidden="true" /> : <Trash2 size={10} aria-hidden="true" />}
+                                    Cancelar
+                                  </button>
+                                )}
+                                {pos.phase === 'DISMANTLING' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setPendingConfirm({ type: 'abort-hedge', symbol: pos.symbol })}
+                                    className="btn-danger min-h-5 px-1.5 text-[10px] leading-none"
+                                  >
+                                    {isBusy ? <Loader2 size={10} className="animate-spin" aria-hidden="true" /> : <StopCircle size={10} aria-hidden="true" />}
+                                    Abortar
+                                  </button>
+                                )}
+                              </fieldset>
+                            ) : (
+                              <fieldset disabled={!fresh} className="flex items-center justify-end gap-1">
+                                {pos.phase === 'HEDGED' && (
+                                  <button type="button" onClick={() => onAction(pos.symbol, 'hedge')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
+                                    <Layers size={10} aria-hidden="true" /> Desmonte
+                                  </button>
+                                )}
+                                {pos.phase === 'DISMANTLING' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setPendingConfirm({ type: 'abort-hedge', symbol: pos.symbol })}
+                                    className="btn-danger min-h-5 px-1.5 text-[10px] leading-none"
+                                  >
+                                    <StopCircle size={10} aria-hidden="true" /> Abortar
+                                  </button>
+                                )}
+                              </fieldset>
+                            )}
+                          </div>
                         </div>
                       </td>
                     </tr>

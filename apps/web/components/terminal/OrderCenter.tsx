@@ -290,9 +290,9 @@ export function OrderCenter({
   return (
     <>
       <div className={embedded ? 'overflow-hidden' : 'console-panel overflow-hidden'}>
-        <div className={`${embedded ? 'px-1 pb-2.5' : 'px-4 py-3 bg-paper-2'} border-b border-rule flex flex-wrap items-center justify-between gap-2`}>
+        <div className={`${embedded ? 'px-1 pb-1' : 'px-4 py-3 bg-paper-2'} border-b border-rule flex flex-wrap items-center justify-between gap-2`}>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-medium text-ink">{sectionTitle}</h2>
+            <h2 className={embedded ? 'sr-only' : 'text-sm font-medium text-ink'}>{sectionTitle}</h2>
             <span className="measured text-xs text-cool">{symbol}</span>
             <span className={`chip ${dryRun ? 'chip-accent' : verified ? 'chip-ok' : stale ? 'chip-accent' : 'chip'}`}>
               {dryRun ? 'Simulación'
@@ -301,6 +301,9 @@ export function OrderCenter({
                 : stale ? 'Última lectura sin verificar'
                 : ordersLoading ? 'Consultando…' : 'Sin verificar'}
             </span>
+            {embedded && showOpenSections && verified && <span className="text-xs text-muted">
+              Binance: {ownOpen.length} propias / {externalOpen.length} externas
+            </span>}
           </div>
           <button
             type="button"
@@ -314,7 +317,7 @@ export function OrderCenter({
           </button>
         </div>
 
-        <div className="space-y-3 p-3 text-xs">
+        <div className={embedded ? 'compact-orders text-xs space-y-1' : 'space-y-3 p-3 text-xs'}>
           {feedback && (
             <div role="status" className="flex items-start gap-2 rounded-pill border border-ok bg-ok-soft px-3 py-2 text-ok">
               <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -364,7 +367,7 @@ export function OrderCenter({
             <>
               {showOpenSections && (
                 <>
-                  <p className={verified ? 'text-muted' : 'text-accent'}>
+                  <p className={verified && embedded ? 'sr-only' : verified ? 'text-muted' : 'text-accent'}>
                     {verified
                       ? view === 'conditional' ? 'Órdenes condicionales confirmadas en Binance' : 'Órdenes abiertas confirmadas en Binance'
                       : 'Última lectura conocida (sin verificar)'}
@@ -381,8 +384,8 @@ export function OrderCenter({
                   )}
 
                   {ownOpen.length > 0 && (
-                    <div className="overflow-hidden rounded-pill border border-rule">
-                      <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">Propias · gestionadas por el motor</p>
+                    <div className={embedded ? '' : 'overflow-hidden rounded-pill border border-rule'}>
+                      <p className={embedded ? 'sr-only' : 'border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted'}>Propias · gestionadas por el motor</p>
                       <div className="divide-y divide-rule">
                         {ownOpen.map((order) => (
                           <OrderRow key={`${order.kind}-${order.id}`} order={order} actionable={actionable}
@@ -393,8 +396,8 @@ export function OrderCenter({
                   )}
 
                   {externalOpen.length > 0 && (
-                    <div className="overflow-hidden rounded-pill border border-rule">
-                      <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
+                    <div className={embedded ? '' : 'overflow-hidden rounded-pill border border-rule'}>
+                      <p className={embedded ? 'sr-only' : 'border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted'}>
                         Externas · no gestionadas; se conservan
                       </p>
                       <div className="divide-y divide-rule">

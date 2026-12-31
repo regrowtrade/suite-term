@@ -300,7 +300,10 @@ def _reserved_plan(state, pos):
             qty += rem
             cost += rem * _d(order["price"])
     opposite = qty * _d(pos["trigger_price"]) if pos.get("trigger_price") else Decimal(0)
-    return (cost + opposite) / _d(pos["leverage"]), abs(cost - opposite)
+    loss = abs(cost - opposite)
+    if pos.get("manual_stop") and not _cfg(state)["hedge_mode"]:
+        loss = max(Decimal(0), _sign(pos["direction"]) * (cost - opposite))
+    return (cost + opposite) / _d(pos["leverage"]), loss
 
 
 def _reserved_pending_entry(order):
@@ -508,7 +511,7 @@ def _positions_snapshot(state):
                     "protection_order_id": int(coverage["id"]) if coverage else None,
                     "working_type": pos.get("working_type", "MARK_PRICE"),
                     "rearm_pending": 1 if pos.get("residual_review") else 0,
-                    "clean_tp_enabled": 1 if tp_order else 0,
+                    "clean_tp_enabled": int(bool(tp_order and not tp_order.get("manual"))),
                     "status": "ACTIVE",
                     "created_at": pos["opened_at"],
                     "updated_at": _iso(int(pos.get("updated_at", _now_ms()))),
@@ -523,7 +526,7 @@ def _positions_snapshot(state):
                     "take_profit": float(_q(pct)),
                     "order_id": int(tp_order["id"]),
                     "entry_price": float(avg),
-                    "mode": "clean",
+                    "mode": "manual" if tp_order.get("manual") else "clean",
                     "status": "ACTIVE",
                 }
             if pos.get("residual_review"):
@@ -718,6 +721,10 @@ def _resize_orders(state, pos, now_ms, *, keep_coverage=False):
             order["trigger_price"] = _fmt(_d(trigger)) if trigger else order["trigger_price"]
             order["updated_at"] = now_ms
     for order in _orders_for(state, symbol, "tp", open_only=True):
+        if order.get("manual"):
+            order["quantity"] = _fmt(qty)
+            order["updated_at"] = now_ms
+            continue
         if trigger:
             clean = calculate_clean_tp(pos["direction"], float(avg), float(_d(trigger)), rr=1.5)
         else:
@@ -1337,6 +1344,55 @@ async def open_entry(plan, req, client_id, account="Simulación"):
         )
         opened = next(item for item in _positions_snapshot(state) if item["symbol"] == symbol)
     return {"opened": True, "position": opened}
+
+
+async def adjust_exit(req, review, execute):
+    async with _transaction() as conn:
+        state = _load_or_create()
+        symbol = req.symbol
+        pos = _position(state, symbol, req.direction)
+        role = "coverage" if req.role == "sl" else req.role
+        orders = _orders_for(state, symbol, role, open_only=True)
+        if (not pos or pos.get("residual_review") or len(orders) != 1 or orders[0]["id"] != req.order_id
+                or orders[0]["status"] != "NEW" or req.role == "hedge_tp"):
+            raise ValueError("La salida simulada cambió o no está disponible.")
+        order = orders[0]
+        field = "price" if req.role == "tp" else "trigger_price"
+        if _d(order[field]) != req.previous or order["side"] != ("SELL" if req.direction == "LONG" else "BUY"):
+            raise ValueError("Cambió el precio o lado de la orden simulada.")
+        hedge = state.get("hedges", {}).get(symbol)
+        if role == "hedge_sl":
+            if not hedge or hedge["status"] != "ACTIVE" or hedge["sl_order_id"] != req.order_id:
+                raise ValueError("Desmonte sin verificar.")
+        elif len(_positions_for(state, symbol)) != 1 or (hedge and hedge["status"] == "ACTIVE"):
+            raise ValueError("Hay otra posición o desmonte en curso.")
+        if role == "coverage":
+            if (_cfg(state)["hedge_mode"] or pos.get("exit_strategy") or _d(pos["trigger_price"]) != req.previous):
+                raise ValueError("Salida automática o gatillo de cobertura. No es un SL manual.")
+        version = (pos["entry_client_id"], order["updated_at"], pos.get("trigger_price"),
+                   tuple((leg["direction"], leg["qty"], leg["avg_price"]) for leg in _positions_for(state, symbol)))
+        plan = review(req, _fresh_mark(state, pos), pos["avg_price"], pos["qty"], version)
+        if not execute:
+            return plan
+        now = _now_ms()
+        order[field] = _fmt(req.price)
+        order["updated_at"] = now
+        if role == "coverage":
+            pos["trigger_price"] = order[field]
+            pos["manual_stop"] = True
+            # El ajuste manual deja el objetivo visible en su precio actual.
+            for tp in _orders_for(state, symbol, "tp", open_only=True):
+                tp["manual"] = True
+        elif role == "hedge_sl":
+            hedge["sl_price"] = float(req.price)
+            hedge["updated_at"] = _iso(now)
+        else:
+            order["manual"] = True
+        _save_state(state, conn)
+        journal.record("Simulación", "SIMULATION", "info", "Salida ajustada",
+                       f"{symbol} {req.role}: {req.previous} → {req.price}", symbol=symbol,
+                       payload={"event": "SIM_EXIT_MOVED", "order_id": req.order_id}, connection=conn)
+        return req.order_id
 
 
 async def cancel_pending_order(order_id: int, account="Simulación"):

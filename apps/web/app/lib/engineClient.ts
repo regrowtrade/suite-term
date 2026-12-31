@@ -157,6 +157,24 @@ export interface SymbolOrder {
   role_label: string;
 }
 
+export interface ExitMove {
+  symbol: string;
+  order_id: number;
+  role: 'tp' | 'sl' | 'hedge_tp' | 'hedge_sl';
+  direction: 'LONG' | 'SHORT';
+  previous: string;
+  price: string;
+  dry_run: boolean;
+}
+
+export interface ExitPreview extends ExitMove {
+  plan_id: string;
+  expires_at: number;
+  entry: string;
+  quantity: string;
+  pnl: string;
+}
+
 export interface EntryOperationSummary {
   client_id: string | null;
   status: string | null;
@@ -703,6 +721,11 @@ export const engineApi = {
     request<MarketQuotesResponse>(`api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`, { signal }),
   getSymbolOrders: (symbol: string, signal?: AbortSignal) =>
     request<SymbolOrdersResponse>(`api/orders/${encodeURIComponent(symbol)}`, { signal }),
+  previewExit: (payload: ExitMove, ctx: string) =>
+    request<ExitPreview>('api/exits/preview', write(ctx, payload)),
+  executeExit: (payload: ExitMove & {plan_id: string}, ctx: string) =>
+    request<{ok: boolean; symbol: string; order_id: number; price: string; dry_run: boolean}>(
+      'api/exits/execute', write(ctx, payload)),
 
   saveProfiles: (profiles: EntryProfiles, ctx: string) =>
     request<EntryProfiles>('api/entry/profiles', write(ctx, profiles, 'PUT')),

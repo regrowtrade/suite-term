@@ -11,7 +11,10 @@ import {
   SlidersHorizontal,
   Trash2,
   Eraser,
+  ArrowUpRight, ArrowDownRight, Equal, Magnet, Lock, LockOpen, Eye, EyeOff, Undo2, Redo2,
 } from 'lucide-react';
+import { movePosition, positionError, positionScenario, positionStats, roundLevel, type PositionDrawing } from './chartPosition';
+import { shortcutBlocked } from './shortcuts';
 import { formatPercentage, formatPrice, type NumberLocaleMode } from '@/app/lib/financialFormatters';
 import { INTERVAL_SECONDS, type OhlcCandle } from '@/app/lib/chartIndicators';
 
@@ -20,6 +23,9 @@ export type DrawingTool =
   | 'ruler'
   | 'hline'
   | 'trendline'
+  | 'channel'
+  | 'long'
+  | 'short'
   | 'rect'
   | 'fib';
 
@@ -28,36 +34,26 @@ export interface DrawingPoint {
   price: number;
 }
 
-export type ChartDrawing =
-  | {
-      id: string;
-      kind: 'hline';
-      price: number;
-      color?: string;
-    }
-  | {
-      id: string;
-      kind: 'trendline';
-      p1: DrawingPoint;
-      p2: DrawingPoint;
-      color?: string;
-    }
-  | {
-      id: string;
-      kind: 'rect';
-      p1: DrawingPoint;
-      p2: DrawingPoint;
-      color?: string;
-    }
-  | {
-      id: string;
-      kind: 'fib';
-      p1: DrawingPoint;
-      p2: DrawingPoint;
-      color?: string;
-    };
+type DrawingStyle = {
+  id: string;
+  color?: string;
+  locked?: boolean;
+  width?: number;
+  dash?: string;
+  opacity?: number;
+  left?: boolean;
+  right?: boolean;
+  reverse?: boolean;
+  ratios?: number[];
+};
+export type ChartDrawing = DrawingStyle & (
+  | { kind: 'hline'; price: number }
+  | { kind: 'trendline' | 'rect' | 'fib'; p1: DrawingPoint; p2: DrawingPoint }
+  | { kind: 'channel'; p1: DrawingPoint; p2: DrawingPoint; offset: number }
+  | PositionDrawing
+);
 
-type DragHandle = 'p1' | 'p2' | 'hline' | 'body';
+type DragHandle = 'p1' | 'p2' | 'hline' | 'body' | 'offset' | 'entry' | 'stop' | 'target' | 'end';
 
 interface DragState {
   id: string;
@@ -66,14 +62,17 @@ interface DragState {
   originDrawing: ChartDrawing;
 }
 
-const FIB_LEVELS = [
+export const FIB_LEVELS = [
   { ratio: 0, color: 'var(--color-muted)' },
   { ratio: 0.236, color: 'var(--color-bad)' },
   { ratio: 0.382, color: 'var(--color-accent)' },
   { ratio: 0.5, color: 'var(--color-ok)' },
   { ratio: 0.618, color: 'var(--color-cool)' },
+  { ratio: 0.705, color: 'var(--color-cool)' },
   { ratio: 0.786, color: 'var(--color-accent)' },
   { ratio: 1, color: 'var(--color-muted)' },
+  { ratio: 1.272, color: 'var(--color-accent)' },
+  { ratio: 1.618, color: 'var(--color-ok)' },
 ];
 
 const STORAGE_KEY = 'regrow.terminal.drawings.v1';
@@ -96,7 +95,14 @@ export function loadSymbolDrawings(symbol: string): ChartDrawing[] {
   if (!Array.isArray(list)) return [];
   return list.filter(
     (d): d is ChartDrawing =>
-      !!d && (d.kind === 'hline' || d.kind === 'trendline' || d.kind === 'rect' || d.kind === 'fib')
+      !!d && typeof d.id === 'string' && (
+        d.kind === 'long' || d.kind === 'short' ? !positionError(d)
+          : d.kind === 'hline' ? Number.isFinite(d.price)
+          : 'p1' in d && ['trendline', 'rect', 'fib', 'channel'].includes(d.kind) && !!d.p1 && !!d.p2
+            && [d.p1.price,d.p1.time,d.p2.price,d.p2.time].every(Number.isFinite)
+            && (d.kind !== 'channel' || Number.isFinite(d.offset))
+            && (d.ratios == null || (Array.isArray(d.ratios) && d.ratios.every(Number.isFinite)))
+      )
   );
 }
 
@@ -126,7 +132,7 @@ function formatDuration(seconds: number): string {
   return `${mins}m`;
 }
 
-function makeId(prefix: string): string {
+export function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
@@ -137,13 +143,22 @@ interface ChartDrawingToolbarProps {
   drawingCount: number;
   onDeleteSelected: () => void;
   onClearAll: () => void;
+  magnet: boolean;
+  hidden: boolean;
+  locked: boolean;
+  toggle: (key: 'magnet' | 'hidden' | 'locked') => void;
+  undo?: () => void;
+  redo?: () => void;
 }
 
 const TOOLS: { id: DrawingTool; label: string; hint: string; icon: typeof MousePointer2 }[] = [
   { id: 'cursor', label: 'Cursor', hint: 'Modo normal / editar dibujos (Esc)', icon: MousePointer2 },
+  { id: 'long', label: 'Posición Long', hint: 'Entrada y stop. Ajusta el objetivo arrastrando', icon: ArrowUpRight },
+  { id: 'short', label: 'Posición Short', hint: 'Entrada y stop. Ajusta el objetivo arrastrando', icon: ArrowDownRight },
   { id: 'ruler', label: 'Regla', hint: 'Medir Δ precio, %, velas y tiempo', icon: Ruler },
   { id: 'hline', label: 'Línea H', hint: 'Línea horizontal de nivel', icon: Minus },
   { id: 'trendline', label: 'Tendencia', hint: 'Línea de tendencia (2 puntos)', icon: TrendingUp },
+  { id: 'channel', label: 'Canal paralelo', hint: 'Origen, inclinación y anchura', icon: Equal },
   { id: 'rect', label: 'Rectángulo', hint: 'Zona / rango (2 puntos)', icon: Square },
   { id: 'fib', label: 'Fibonacci', hint: 'Retroceso de Fibonacci (2 puntos)', icon: SlidersHorizontal },
 ];
@@ -155,10 +170,11 @@ export function ChartDrawingToolbar({
   drawingCount,
   onDeleteSelected,
   onClearAll,
+  magnet, hidden, locked, toggle, undo, redo,
 }: ChartDrawingToolbarProps) {
   return (
     <div
-      className="flex flex-col items-center gap-1 py-1.5 px-1 border-r border-rule bg-paper-2 shrink-0 select-none z-20 overflow-y-auto"
+      className="drawing-rail flex flex-col items-center gap-0.5 py-1 px-0.5 border-r border-rule bg-paper-2 shrink-0 select-none z-20 overflow-y-auto terminal-scroll"
       role="toolbar"
       aria-label="Herramientas de dibujo del gráfico"
       aria-orientation="vertical"
@@ -172,20 +188,32 @@ export function ChartDrawingToolbar({
             type="button"
             aria-pressed={active}
             aria-label={tool.label}
+            data-tool={tool.id}
             title={`${tool.label} — ${tool.hint}`}
             onClick={() => onSelectTool(tool.id)}
-            className={`w-7 h-7 flex items-center justify-center rounded-chip border transition-colors cursor-pointer shrink-0 ${
+            className={`w-6 h-6 flex items-center justify-center rounded-chip border transition-colors cursor-pointer shrink-0 ${
               active
                 ? 'bg-cool-soft border-cool text-cool'
                 : 'border-transparent text-muted hover:text-ink hover:bg-paper-3'
             }`}
           >
-            <Icon size={14} aria-hidden="true" />
+            <Icon size={16} aria-hidden="true" />
           </button>
         );
       })}
 
       <div className="w-4 h-px bg-rule my-0.5 shrink-0" aria-hidden="true" />
+      {([
+        ['magnet', 'Imán a precios de vela', magnet, Magnet],
+        ['locked', 'Bloquear todos los dibujos', locked, locked ? Lock : LockOpen],
+        ['hidden', 'Ocultar dibujos', hidden, hidden ? EyeOff : Eye],
+      ] as const).map(([key, label, value, Icon]) => (
+        <button key={key} type="button" aria-label={label} title={label} aria-pressed={value} onClick={() => toggle(key)}>
+          <Icon size={15}/>
+        </button>
+      ))}
+      <button type="button" disabled={!undo} title="Deshacer (Ctrl+Z)" aria-label="Deshacer" onClick={undo}><Undo2 size={15}/></button>
+      <button type="button" disabled={!redo} title="Rehacer (Ctrl+Y)" aria-label="Rehacer" onClick={redo}><Redo2 size={15}/></button>
 
       <button
         type="button"
@@ -193,9 +221,9 @@ export function ChartDrawingToolbar({
         aria-label="Eliminar dibujo seleccionado"
         title="Eliminar dibujo seleccionado (Supr)"
         onClick={onDeleteSelected}
-        className="w-7 h-7 flex items-center justify-center rounded-chip border border-transparent text-muted hover:text-bad hover:bg-bad-soft/50 disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors shrink-0"
+        className="w-6 h-6 flex items-center justify-center rounded-chip border border-transparent text-muted hover:text-bad hover:bg-bad-soft/50 disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors shrink-0"
       >
-        <Trash2 size={13} aria-hidden="true" />
+        <Trash2 size={12} aria-hidden="true" />
       </button>
 
       <button
@@ -204,9 +232,9 @@ export function ChartDrawingToolbar({
         aria-label="Limpiar todos los dibujos"
         title={`Limpiar dibujos (${drawingCount})`}
         onClick={onClearAll}
-        className="relative w-7 h-7 flex items-center justify-center rounded-chip border border-transparent text-muted hover:text-bad hover:bg-bad-soft/50 disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors shrink-0"
+        className="relative w-6 h-6 flex items-center justify-center rounded-chip border border-transparent text-muted hover:text-bad hover:bg-bad-soft/50 disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors shrink-0"
       >
-        <Eraser size={13} aria-hidden="true" />
+        <Eraser size={12} aria-hidden="true" />
         {drawingCount > 0 && (
           <span className="measured absolute -top-0.5 -right-0.5 min-w-[13px] h-[13px] px-0.5 rounded-full bg-paper-3 border border-rule text-[8px] leading-[11px] text-ink-2 text-center">
             {drawingCount}
@@ -231,7 +259,12 @@ interface ChartDrawingOverlayProps {
   onDrawingsChange: (next: ChartDrawing[]) => void;
   selectedId: string | null;
   onSelectDrawing: (id: string | null) => void;
+  onEdit: () => void;
   redrawSignal: number;
+  magnet: boolean;
+  locked: boolean;
+  wallet: number | null;
+  riskPct: number;
 }
 
 export function ChartDrawingOverlay({
@@ -248,16 +281,28 @@ export function ChartDrawingOverlay({
   onDrawingsChange,
   selectedId,
   onSelectDrawing,
+  onEdit,
   redrawSignal,
+  magnet, locked, wallet, riskPct,
 }: ChartDrawingOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  const [, setTick] = useState(0);
+  const [size, setSize] = useState<{
+    width: number;
+    height: number;
+    chart: IChartApi | null;
+    series: ISeriesApi<'Candlestick'> | null;
+    lastTime: number;
+    lastIndex: number;
+  }>({ width: 0, height: 0, chart: null, series: null, lastTime: 0, lastIndex: -1 });
 
   const [draftStart, setDraftStart] = useState<DrawingPoint | null>(null);
   const [hoverPoint, setHoverPoint] = useState<DrawingPoint | null>(null);
   const [rulerPoints, setRulerPoints] = useState<{ p1: DrawingPoint; p2: DrawingPoint } | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [moving, setMoving] = useState<ChartDrawing | null>(null);
+  const dragResult = useRef<ChartDrawing | null>(null);
+  const [channelEnd, setChannelEnd] = useState<DrawingPoint | null>(null);
+  const [quickMeasure, setQuickMeasure] = useState(false);
   const drawingsRef = useRef(drawings);
 
   useEffect(() => {
@@ -266,16 +311,32 @@ export function ChartDrawingOverlay({
 
   const barSeconds = INTERVAL_SECONDS[interval] ?? 900;
 
-  const scheduleRedraw = useCallback(() => {
-    setTick((t) => (t + 1) % 1_000_000);
-  }, []);
-
+  // La capa SVG es hermana del gráfico y recibe la rueda encima de los dibujos.
   useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const zoom = (event: WheelEvent) => {
+      const chart = chartRef.current;
+      if (!chart || event.ctrlKey || event.metaKey) return;
+      const wheel = new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, clientX: event.clientX, clientY: event.clientY,
+        deltaMode: event.deltaMode, deltaX: event.deltaX, deltaY: event.deltaY, shiftKey: event.shiftKey,
+      });
+      if (!chart.chartElement().dispatchEvent(wheel)) event.preventDefault();
+    };
+    svg.addEventListener('wheel', zoom, { passive: false });
+    return () => svg.removeEventListener('wheel', zoom);
+  }, [chartRef, size.width, size.height]);
+
+  const [previousTool, setPreviousTool] = useState(activeTool);
+  if (previousTool !== activeTool) {
+    setPreviousTool(activeTool);
     setDraftStart(null);
+    setChannelEnd(null);
     setHoverPoint(null);
-    if (activeTool !== 'ruler') {
-      setRulerPoints(null);
-    }
+    setRulerPoints(null);
+  }
+  useEffect(() => {
     if (activeTool !== 'cursor') {
       onSelectDrawing(null);
     }
@@ -283,15 +344,15 @@ export function ChartDrawingOverlay({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
-      if (inInput) return;
+      if (shortcutBlocked(e)) return;
 
       if (e.key === 'Escape') {
         if (dragState) {
           setDragState(null);
+          setMoving(null);
         } else if (draftStart) {
           setDraftStart(null);
+          setChannelEnd(null);
         } else if (rulerPoints) {
           setRulerPoints(null);
         } else if (activeTool !== 'cursor') {
@@ -299,7 +360,7 @@ export function ChartDrawingOverlay({
         } else if (selectedId) {
           onSelectDrawing(null);
         }
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId && !locked && !drawings.find(d => d.id === selectedId)?.locked) {
         e.preventDefault();
         onDrawingsChange(drawings.filter((d) => d.id !== selectedId));
         onSelectDrawing(null);
@@ -307,16 +368,20 @@ export function ChartDrawingOverlay({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTool, draftStart, dragState, drawings, onDrawingsChange, onSelectDrawing, onToolChange, rulerPoints, selectedId]);
+  }, [activeTool, draftStart, dragState, drawings, onDrawingsChange, onSelectDrawing, onToolChange, rulerPoints, selectedId, locked]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const updateSize = () => {
-      setSize({ width: el.clientWidth, height: el.clientHeight });
+      const candles = candlesRef.current;
+      setSize({
+        width: el.clientWidth, height: el.clientHeight,
+        chart: chartRef.current, series: seriesRef.current,
+        lastIndex: candles.length - 1, lastTime: candles.at(-1)?.time ?? 0,
+      });
     };
-    updateSize();
 
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
@@ -326,10 +391,11 @@ export function ChartDrawingOverlay({
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
-        scheduleRedraw();
+        updateSize();
       });
     };
 
+    trigger();
     const chart = chartRef.current;
     const timeScale = chart?.timeScale();
     if (timeScale) {
@@ -352,7 +418,7 @@ export function ChartDrawingOverlay({
       el.removeEventListener('wheel', trigger);
       el.removeEventListener('pointerup', trigger);
     };
-  }, [chartRef, containerRef, scheduleRedraw, redrawSignal]);
+  }, [chartRef, seriesRef, candlesRef, containerRef, redrawSignal]);
 
   const coordToPoint = useCallback(
     (clientX: number, clientY: number): DrawingPoint | null => {
@@ -384,15 +450,18 @@ export function ChartDrawingOverlay({
       }
 
       if (time === null || !Number.isFinite(time)) return null;
-      return { time, price };
+      const candle = magnet ? candlesRef.current.find(c => c.time === time) : null;
+      const nearest = candle ? [candle.open, candle.high, candle.low, candle.close].reduce((a,b) =>
+        Math.abs(a-price) < Math.abs(b-price) ? a : b) : price;
+      const rounded = roundLevel(nearest, tickSize);
+      return rounded > 0 ? { time, price: rounded } : null;
     },
-    [barSeconds, candlesRef, chartRef, seriesRef]
+    [barSeconds, candlesRef, chartRef, seriesRef, magnet, tickSize]
   );
 
   const pointToCoord = useCallback(
     (pt: DrawingPoint): { x: number; y: number } | null => {
-      const chart = chartRef.current;
-      const series = seriesRef.current;
+      const { chart, series } = size;
       if (!chart || !series) return null;
 
       const y = series.priceToCoordinate(pt.price);
@@ -401,32 +470,63 @@ export function ChartDrawingOverlay({
       const ts = chart.timeScale();
       let x = ts.timeToCoordinate(pt.time as UTCTimestamp);
       if (x === null || !Number.isFinite(x)) {
-        const candles = candlesRef.current;
-        if (candles.length > 0) {
-          const lastIdx = candles.length - 1;
-          const lastCandleTime = candles[lastIdx].time;
-          const deltaBars = (pt.time - lastCandleTime) / barSeconds;
-          const logical = lastIdx + deltaBars;
+        if (size.lastIndex >= 0) {
+          const deltaBars = (pt.time - size.lastTime) / barSeconds;
+          const logical = size.lastIndex + deltaBars;
           x = ts.logicalToCoordinate(logical as unknown as Parameters<typeof ts.logicalToCoordinate>[0]);
         }
       }
       if (x === null || !Number.isFinite(x)) return null;
       return { x, y };
     },
-    [barSeconds, candlesRef, chartRef, seriesRef]
+    [barSeconds, size]
   );
 
   const priceToY = useCallback(
     (price: number): number | null => {
-      const series = seriesRef.current;
+      const series = size.series;
       if (!series) return null;
       const y = series.priceToCoordinate(price);
       return y !== null && Number.isFinite(y) ? y : null;
     },
-    [seriesRef]
+    [size.series]
   );
 
-  // Global drag listeners for silky smooth editing of handles & shapes
+  useEffect(() => {
+    const surface = svgRef.current?.parentElement;
+    if (!surface || activeTool !== 'cursor') return;
+    let origin: DrawingPoint | null = null;
+    const down = (e: PointerEvent) => {
+      if (!e.shiftKey || e.button !== 0 || (e.target as Element).closest('button, input, select')) return;
+      origin = coordToPoint(e.clientX, e.clientY);
+      if (!origin) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setQuickMeasure(true);
+      setRulerPoints({p1: origin, p2: origin});
+    };
+    const move = (e: PointerEvent) => {
+      if (!origin) return;
+      const pt = coordToPoint(e.clientX, e.clientY);
+      if (pt) setRulerPoints({p1: origin, p2: pt});
+    };
+    const up = () => {
+      if (origin) setQuickMeasure(false);
+      origin = null;
+    };
+    surface.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      surface.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+  }, [activeTool, coordToPoint, size.width, size.height]);
+
+  // Una sola operación de historial y almacenamiento por arrastre.
   useEffect(() => {
     if (!dragState) return;
     const onMove = (e: PointerEvent) => {
@@ -435,32 +535,45 @@ export function ChartDrawingOverlay({
       const dTime = pt.time - dragState.originPoint.time;
       const dPrice = pt.price - dragState.originPoint.price;
       const orig = dragState.originDrawing;
-      const next = drawingsRef.current.map((item) => {
-        if (item.id !== dragState.id) return item;
-        if (orig.kind === 'hline') {
-          return { ...orig, price: Math.max(0, pt.price) };
-        }
-        if (orig.kind === 'trendline' || orig.kind === 'rect' || orig.kind === 'fib') {
-          if (dragState.handle === 'p1') return { ...orig, p1: pt };
-          if (dragState.handle === 'p2') return { ...orig, p2: pt };
-          return {
-            ...orig,
-            p1: { time: orig.p1.time + dTime, price: orig.p1.price + dPrice },
-            p2: { time: orig.p2.time + dTime, price: orig.p2.price + dPrice },
-          };
-        }
-        return item;
-      });
-      onDrawingsChange(next);
+      const handle = dragState.handle;
+      const shift = (price: number) => roundLevel(price + dPrice, tickSize);
+      let next: ChartDrawing;
+      if (orig.kind === 'hline') next = { ...orig, price: pt.price };
+      else if ('entry' in orig) {
+        if (handle === 'end') next = { ...orig, end: pt.time };
+        else if (handle === 'body') next = { ...orig, start: orig.start+dTime, end: orig.end+dTime,
+          entry: shift(orig.entry), stop: shift(orig.stop), target: shift(orig.target),
+          initialStop: orig.initialStop == null ? undefined : shift(orig.initialStop) };
+        else if (handle==='entry' || handle==='stop' || handle==='target') {
+          next = movePosition(orig, { [handle]: magnet ? pt.price : shift(orig[handle]) });
+        } else return;
+        if (positionError(next)) return;
+      } else {
+        if (handle === 'p1' || handle === 'p2') next = { ...orig, [handle]: pt };
+        else if (orig.kind === 'channel' && handle === 'offset') next = { ...orig, offset: pt.price - orig.p2.price };
+        else next = { ...orig, p1: { time: orig.p1.time + dTime, price: shift(orig.p1.price) },
+          p2: { time: orig.p2.time + dTime, price: shift(orig.p2.price) } };
+        const low = Math.min(next.p1.price, next.p2.price);
+        if (low <= 0 || (next.kind === 'channel' && (next.p1.time === next.p2.time || !next.offset || low + next.offset <= 0))) return;
+      }
+      dragResult.current = next;
+      setMoving(next);
     };
-    const onUp = () => setDragState(null);
+    const cancel = () => { setMoving(null); setDragState(null); };
+    const onUp = () => {
+      const last = dragResult.current;
+      if (last) onDrawingsChange(drawingsRef.current.map(item => item.id === last.id ? last : item));
+      cancel();
+    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cancel);
     };
-  }, [coordToPoint, dragState, onDrawingsChange]);
+  }, [coordToPoint, dragState, onDrawingsChange, tickSize, magnet]);
 
   const startDrag = (e: React.PointerEvent, drawing: ChartDrawing, handle: DragHandle) => {
     if (activeTool !== 'cursor') return;
@@ -469,6 +582,8 @@ export function ChartDrawingOverlay({
     const pt = coordToPoint(e.clientX, e.clientY);
     if (!pt) return;
     onSelectDrawing(drawing.id);
+    if (drawing.locked || locked) return;
+    dragResult.current = null;
     setDragState({
       id: drawing.id,
       handle,
@@ -477,7 +592,7 @@ export function ChartDrawingOverlay({
     });
   };
 
-  const priceScaleWidth = chartRef.current?.priceScale('right').width() ?? 0;
+  const priceScaleWidth = size.chart?.priceScale('right').width() ?? 0;
   const plotWidth = Math.max(0, size.width - priceScaleWidth);
   const plotHeight = Math.max(0, size.height - 24);
 
@@ -491,11 +606,45 @@ export function ChartDrawingOverlay({
     if (activeTool !== 'cursor') setHoverPoint(null);
   };
 
+  const channelOffset = (start: DrawingPoint, end: DrawingPoint, third: DrawingPoint) =>
+    third.price - start.price - (end.price - start.price) * (third.time - start.time) / (end.time - start.time);
+
+  const positionAt = (start: DrawingPoint, stop: DrawingPoint): ChartDrawing & PositionDrawing => {
+    const dist = Math.abs(start.price - stop.price) * (activeTool === 'long' ? 1 : -1);
+    return {
+      id: 'preview', kind: activeTool === 'long' ? 'long' : 'short', start: start.time,
+      end: stop.time > start.time ? stop.time : start.time + 18 * barSeconds,
+      entry: start.price, stop: stop.price, target: roundLevel(start.price + dist * 2, tickSize),
+      riskPct, leverage: 1, mode: 'stop', rebuys: 0, distance: 1,
+    };
+  };
+
   const handleClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (activeTool === 'cursor') return;
     e.stopPropagation();
     const pt = coordToPoint(e.clientX, e.clientY);
-    if (!pt) return;
+    if (!pt || e.nativeEvent.offsetX > plotWidth || e.nativeEvent.offsetY > plotHeight) return;
+
+    if (activeTool === 'channel' || activeTool === 'long' || activeTool === 'short') {
+      if (!draftStart) { setDraftStart(pt); return; }
+      if (activeTool === 'channel' && !channelEnd) {
+        if (pt.time !== draftStart.time) setChannelEnd(pt);
+        return;
+      }
+      const id = makeId(activeTool);
+      if (activeTool === 'channel' && channelEnd) {
+        const offset = channelOffset(draftStart, channelEnd, pt);
+        if (!offset || Math.min(channelEnd.price, draftStart.price) + offset <= 0) return;
+        onDrawingsChange([...drawings, {id, kind:'channel', p1:draftStart, p2:channelEnd, offset}]);
+      } else {
+        const position = positionAt(draftStart, pt);
+        if (positionError(position)) return;
+        onDrawingsChange([...drawings, {...position, id}]);
+      }
+      onSelectDrawing(id);
+      onToolChange('cursor');
+      return;
+    }
 
     if (activeTool === 'hline') {
       const next: ChartDrawing = { id: makeId('hl'), kind: 'hline', price: pt.price };
@@ -544,7 +693,7 @@ export function ChartDrawingOverlay({
     const deltaPrice = p2.price - p1.price;
     const deltaPct = p1.price !== 0 ? (deltaPrice / p1.price) * 100 : 0;
     const deltaSec = Math.abs(p2.time - p1.time);
-    const bars = Math.round(deltaSec / barSeconds);
+    const bars = Math.abs(Math.round(deltaSec / barSeconds));
     const isUp = deltaPrice >= 0;
 
     const rx = Math.min(c1.x, c2.x);
@@ -555,8 +704,8 @@ export function ChartDrawingOverlay({
     const tone = isUp ? 'var(--color-ok)' : 'var(--color-bad)';
     const fill = isUp ? 'var(--color-ok-soft)' : 'var(--color-bad-soft)';
 
-    const boxWidth = 152;
-    const boxHeight = 46;
+    const boxWidth = 192;
+    const boxHeight = 60;
     const rawBoxX = (c1.x + c2.x) / 2 - boxWidth / 2;
     const boxX = Math.max(6, Math.min(plotWidth - boxWidth - 6, rawBoxX));
     const boxY = isUp
@@ -582,6 +731,7 @@ export function ChartDrawingOverlay({
               <span>{bars} {bars === 1 ? 'vela' : 'velas'}</span>
               <span>{formatDuration(deltaSec)}</span>
             </div>
+            <span className="measured text-[10px] text-ink">{fmtPrice(p1.price)} → {fmtPrice(p2.price)}</span>
           </div>
         </foreignObject>
       </g>
@@ -596,8 +746,9 @@ export function ChartDrawingOverlay({
     const c1 = pointToCoord(p1);
     const c2 = pointToCoord(p2);
     if (!c1 || !c2) return null;
-    const xLeft = Math.min(c1.x, c2.x);
-    const xRight = Math.max(c1.x, c2.x);
+    const d = opts?.drawing;
+    const xLeft = d?.left ? 0 : Math.min(c1.x, c2.x);
+    const xRight = d?.right ? plotWidth : Math.max(c1.x, c2.x);
     const width = Math.max(40, xRight - xLeft);
     const range = p2.price - p1.price;
     const interactive = !opts?.isPreview && !isDrawingMode && opts?.drawing;
@@ -618,20 +769,22 @@ export function ChartDrawingOverlay({
             onPointerDown={(e) => startDrag(e, opts.drawing!, 'body')}
           />
         )}
-        {FIB_LEVELS.map((lvl) => {
-          const price = p2.price - range * lvl.ratio;
+        {(d?.ratios ?? FIB_LEVELS.map(l => l.ratio)).map(ratio => {
+          const price = d?.reverse ? p1.price + range * ratio : p2.price - range * ratio;
+          const color = d?.color ?? FIB_LEVELS.find(l => l.ratio === ratio)?.color ?? 'var(--color-cool)';
           const y = priceToY(price);
           if (y === null) return null;
           return (
-            <g key={lvl.ratio} className="pointer-events-none">
-              <line x1={xLeft} y1={y} x2={xLeft + width} y2={y} stroke={lvl.color} strokeWidth={lvl.ratio === 0 || lvl.ratio === 1 || lvl.ratio === 0.618 ? 1.25 : 0.9} opacity={opts?.isPreview ? 0.75 : 0.95} />
-              <text x={xLeft + 4} y={y - 3} fontSize={9} fill={lvl.color} className="measured">
-                {lvl.ratio.toFixed(3)} ({fmtPrice(price)})
+            <g key={ratio} className="pointer-events-none">
+              <line x1={xLeft} y1={y} x2={xLeft + width} y2={y} stroke={color} strokeDasharray={d?.dash}
+                strokeWidth={d?.width ?? 1} opacity={opts?.isPreview ? 0.75 : d?.opacity ?? 0.95} />
+              <text x={Math.max(xLeft + 4, 4)} y={y - 3} fontSize={10} fill={color} className="measured">
+                {Number((ratio * 100).toFixed(3))}% ({fmtPrice(price)})
               </text>
             </g>
           );
         })}
-        {opts?.isSelected && interactive && (
+        {opts?.isSelected && interactive && !d?.locked && !locked && (
           <>
             <circle cx={c1.x} cy={c1.y} r={5} fill="var(--color-paper-2)" stroke="var(--color-accent)" strokeWidth={1.75} className="pointer-events-all cursor-nwse-resize" onPointerDown={(e) => startDrag(e, opts.drawing!, 'p1')} />
             <circle cx={c2.x} cy={c2.y} r={5} fill="var(--color-paper-2)" stroke="var(--color-accent)" strokeWidth={1.75} className="pointer-events-all cursor-nwse-resize" onPointerDown={(e) => startDrag(e, opts.drawing!, 'p2')} />
@@ -641,9 +794,88 @@ export function ChartDrawingOverlay({
     );
   };
 
+  const handle = (drawing: ChartDrawing, name: DragHandle, x: number, y: number) =>
+    !locked && !drawing.locked && selectedId === drawing.id && !isDrawingMode && (
+      <circle data-handle={name} cx={x} cy={y} r={5} fill="var(--color-paper-2)" stroke="var(--color-cool)"
+        strokeWidth={1.7} className="pointer-events-all cursor-grab" onPointerDown={e => startDrag(e, drawing, name)} />
+    );
+
+  const renderTrend = (d: ChartDrawing & {p1:DrawingPoint; p2:DrawingPoint}, preview = false) => {
+    const a = pointToCoord(d.p1), b = pointToCoord(d.p2);
+    if (!a || !b) return null;
+    const offset = d.kind === 'channel' ? (priceToY(d.p2.price + d.offset) ?? b.y) - b.y : 0;
+    const slope = a.x === b.x ? 0 : (b.y-a.y)/(b.x-a.x);
+    const left = a.x < b.x ? a : b, right = left === a ? b : a;
+    const x1 = d.left && a.x !== b.x ? 0 : left.x;
+    const x2 = d.right && a.x !== b.x ? plotWidth : right.x;
+    const y1 = left.y + slope*(x1-left.x), y2 = right.y + slope*(x2-right.x);
+    const color = d.color ?? 'var(--color-cool)';
+    const movable = !preview && !isDrawingMode;
+    return <g key={d.id} data-drawing={d.kind}>
+      {offset !== 0 && <polygon points={`${x1},${y1} ${x2},${y2} ${x2},${y2+offset} ${x1},${y1+offset}`}
+        fill={color} fillOpacity={d.opacity ?? 0.1} className={movable ? 'pointer-events-all cursor-move' : 'pointer-events-none'}
+        onPointerDown={e => startDrag(e,d,'body')}/>}
+      {(d.kind === 'channel' ? [0,0.5,1] : [0]).map(t =>
+        <g key={t}>
+          <line x1={x1} y1={y1+t*offset} x2={x2} y2={y2+t*offset} stroke={color}
+            strokeWidth={d.width ?? 1.4} strokeDasharray={preview || t === 0.5 ? '5 4' : d.dash} className="pointer-events-none"/>
+          {movable && <line x1={x1} y1={y1+t*offset} x2={x2} y2={y2+t*offset} stroke="transparent" strokeWidth={10}
+            className="pointer-events-stroke cursor-move" onPointerDown={e => startDrag(e,d,'body')}/>}
+        </g>)}
+      {handle(d,'p1',a.x,a.y)}{handle(d,'p2',b.x,b.y)}
+      {d.kind === 'channel' && handle(d,'offset',b.x,b.y+offset)}
+    </g>;
+  };
+
+  const renderPosition = (d: ChartDrawing & PositionDrawing, preview = false) => {
+    const a = pointToCoord({time:d.start, price:d.entry}), b = pointToCoord({time:d.end, price:d.stop});
+    const target = priceToY(d.target);
+    if (!a || !b || target == null) return null;
+    const stats = positionStats(d, wallet);
+    const x = Math.min(a.x,b.x), w = Math.abs(b.x-a.x);
+    if (x > plotWidth || x + w < 0) return null;
+    const labelX = Math.max(2, Math.min(plotWidth-264, x+7));
+    const good = 'var(--color-ok)', bad = 'var(--color-bad)';
+    const movable = !isDrawingMode && !preview && !locked;
+    const editable = movable && !d.locked;
+    const stopColor = d.initialStop != null ? good : bad;
+    const pct = (v: number) => `${(Math.abs(v-d.entry)/d.entry*100).toFixed(2)}%`;
+    const {rr,levels} = stats ?? positionScenario(d);
+    const text = (y:number, value:string, color:string, name: 'target'|'stop'|'entry') =>
+      <g className={movable?'pointer-events-all cursor-ns-resize':'pointer-events-none'} data-level={name}
+        onPointerDown={e=>startDrag(e,d,name)}>
+        <title>Arrastra para ajustar · Doble clic para editar el riesgo</title>
+        <rect x={labelX} y={y-9} width={Math.min(265,value.length*6.35+12)} height={18} rx={3} fill="var(--color-paper-2)" stroke={color} strokeWidth={0.7}/>
+        <text x={labelX+5} y={y+3.5} className="measured" fontSize={10} fill={color}>{value}</text>
+      </g>;
+    return <g key={d.id} data-drawing={d.kind} onDoubleClick={editable ? onEdit : undefined}>
+      {[target, b.y].map((y,i) => <rect key={i} x={x} width={w} y={Math.min(a.y,y)} height={Math.abs(a.y-y)}
+        fill={i ? stopColor : good} fillOpacity={d.opacity ?? 0.21} stroke={i ? stopColor : good} strokeWidth={d.width ?? 1} strokeDasharray={d.dash}
+        className={movable ? 'pointer-events-all cursor-move' : 'pointer-events-none'} onPointerDown={e=>startDrag(e,d,'body')}/>)}
+      <line x1={x} x2={x+w} y1={a.y} y2={a.y} stroke={d.color ?? 'var(--color-ink-2)'} strokeWidth={1.5}/>
+      {levels.map((price,i) => {
+        const y = priceToY(price);
+        return y == null ? null : <line key={i} x1={x} x2={x+w} y1={y} y2={y} stroke="var(--color-accent)" strokeDasharray="4 3"/>;
+      })}
+      {movable && ([['entry',a.y],['target',target],['stop',b.y]] as const).map(([name,y])=>
+        <line key={name} x1={x} x2={x+w} y1={y} y2={y} stroke="transparent" strokeWidth="10"
+          className="pointer-events-stroke cursor-ns-resize" onPointerDown={e=>startDrag(e,d,name)}/>)}
+      {text(target + Math.sign(target-a.y)*11,`TP ${fmtPrice(d.target)}  ${pct(d.target)}${stats ? `  +${stats.reward.toFixed(2)} USDT` : ''}`,good,'target')}
+      {text(a.y,`Plan ${d.kind.toUpperCase()} ${fmtPrice(d.entry)}  1:${rr.toFixed(2)}${stats ? `  Cant. ${Number(stats.qty.toPrecision(5))}` : ''}`,'var(--color-ink)','entry')}
+      {text(d.initialStop != null && Math.abs(b.y-a.y)>22 ? b.y :
+        d.kind==='long'?Math.max(b.y+11,a.y+20):Math.min(b.y-11,a.y-20),`${d.mode==='stop'?'SL':'Gatillo'} ${fmtPrice(d.stop)}  ${pct(d.stop)}${stats ? `  ${stats.stopPnl>0?'+':''}${stats.stopPnl.toFixed(2)} USDT` : ''}`,stopColor,'stop')}
+      {handle(d,'entry',a.x,a.y)}{handle(d,'target',a.x,target)}
+      {handle(d,'stop',Math.abs(b.y-a.y)<14 ? x+w/2 : a.x,b.y)}{handle(d,'end',b.x,a.y)}
+    </g>;
+  };
+
   if (size.width <= 0 || size.height <= 0) return null;
 
-  const isDrawingMode = activeTool !== 'cursor';
+  const isDrawingMode = activeTool !== 'cursor' || quickMeasure;
+  const projection = (activeTool === 'long' || activeTool === 'short') && draftStart && hoverPoint ? positionAt(draftStart, hoverPoint) : null;
+  const hint = activeTool === 'long' || activeTool === 'short'
+    ? !draftStart ? 'Marca la entrada' : `Marca el stop ${activeTool === 'long' ? 'debajo' : 'encima'} de la entrada`
+    : activeTool === 'channel' ? !draftStart ? 'Marca el origen' : !channelEnd ? 'Define la inclinación' : 'Ajusta la anchura' : '';
   const activeRuler =
     activeTool === 'ruler' && draftStart && hoverPoint
       ? { p1: draftStart, p2: hoverPoint }
@@ -657,6 +889,7 @@ export function ChartDrawingOverlay({
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onClick={handleClick}
+      style={{touchAction:isDrawingMode ? 'none' : undefined}}
       className={`absolute inset-0 z-10 ${
         isDrawingMode ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
       }`}
@@ -668,9 +901,10 @@ export function ChartDrawingOverlay({
         </clipPath>
       </defs>
 
-      <g clipPath="url(#regrow-chart-plot-clip)">
-        {drawings.map((d) => {
-          const isSelected = d.id === selectedId;
+      <g clipPath="url(#regrow-chart-plot-clip)" className={locked ? 'drawing-locked' : undefined}>
+        {drawings.map((item) => {
+          const d = moving?.id === item.id ? moving : item;
+          const isSelected = d.id === selectedId && !d.locked && !locked;
           const stroke = d.color ? d.color : isSelected ? 'var(--color-accent)' : 'var(--color-cool)';
 
           if (d.kind === 'hline') {
@@ -695,8 +929,8 @@ export function ChartDrawingOverlay({
                   x2={plotWidth}
                   y2={y}
                   stroke={stroke}
-                  strokeWidth={isSelected ? 2 : 1.25}
-                  strokeDasharray={isSelected ? '4 2' : undefined}
+                  strokeWidth={d.width ?? (isSelected ? 2 : 1.25)}
+                  strokeDasharray={d.dash}
                   className="pointer-events-none"
                 />
                 <g className="pointer-events-none">
@@ -709,40 +943,16 @@ export function ChartDrawingOverlay({
             );
           }
 
-          if (d.kind === 'trendline') {
-            const c1 = pointToCoord(d.p1);
-            const c2 = pointToCoord(d.p2);
-            if (!c1 || !c2) return null;
-            return (
-              <g key={d.id}>
-                <line
-                  x1={c1.x}
-                  y1={c1.y}
-                  x2={c2.x}
-                  y2={c2.y}
-                  stroke="transparent"
-                  strokeWidth={12}
-                  className={isDrawingMode ? 'pointer-events-none' : 'pointer-events-stroke cursor-move'}
-                  onPointerDown={(e) => startDrag(e, d, 'body')}
-                />
-                <line x1={c1.x} y1={c1.y} x2={c2.x} y2={c2.y} stroke={stroke} strokeWidth={isSelected ? 2.25 : 1.5} className="pointer-events-none" />
-                {isSelected && !isDrawingMode && (
-                  <>
-                    <circle cx={c1.x} cy={c1.y} r={5} fill="var(--color-paper-2)" stroke={stroke} strokeWidth={1.75} className="pointer-events-all cursor-grab" onPointerDown={(e) => startDrag(e, d, 'p1')} />
-                    <circle cx={c2.x} cy={c2.y} r={5} fill="var(--color-paper-2)" stroke={stroke} strokeWidth={1.75} className="pointer-events-all cursor-grab" onPointerDown={(e) => startDrag(e, d, 'p2')} />
-                  </>
-                )}
-              </g>
-            );
-          }
+          if (d.kind === 'trendline' || d.kind === 'channel') return renderTrend(d);
+          if ('entry' in d) return renderPosition(d);
 
           if (d.kind === 'rect') {
             const c1 = pointToCoord(d.p1);
             const c2 = pointToCoord(d.p2);
             if (!c1 || !c2) return null;
-            const rx = Math.min(c1.x, c2.x);
+            const rx = d.left ? 0 : Math.min(c1.x, c2.x);
             const ry = Math.min(c1.y, c2.y);
-            const rw = Math.max(4, Math.abs(c2.x - c1.x));
+            const rw = Math.max(4, (d.right ? plotWidth : Math.max(c1.x,c2.x))-rx);
             const rh = Math.max(4, Math.abs(c2.y - c1.y));
             return (
               <g key={d.id}>
@@ -751,10 +961,11 @@ export function ChartDrawingOverlay({
                   y={ry}
                   width={rw}
                   height={rh}
-                  fill={isSelected ? 'var(--color-accent-soft)' : 'var(--color-cool-soft)'}
-                  fillOpacity={0.35}
+                  fill={stroke}
+                  fillOpacity={d.opacity ?? 0.12}
                   stroke={stroke}
-                  strokeWidth={isSelected ? 1.75 : 1.15}
+                  strokeWidth={d.width ?? (isSelected ? 1.75 : 1.15)}
+                  strokeDasharray={d.dash}
                   className={isDrawingMode ? 'pointer-events-none' : 'pointer-events-all cursor-move'}
                   onPointerDown={(e) => startDrag(e, d, 'body')}
                 />
@@ -817,7 +1028,11 @@ export function ChartDrawingOverlay({
           );
         })()}
 
-        {/* Vista previa Fibonacci */}
+        {/* Vistas previas de posición, canal y Fibonacci */}
+        {projection && !positionError(projection) && renderPosition(projection,true)}
+        {activeTool === 'channel' && draftStart && hoverPoint && renderTrend({id:'preview',kind:'channel',
+          p1:draftStart, p2:channelEnd ?? hoverPoint, offset:channelEnd ? channelOffset(draftStart,channelEnd,hoverPoint) : 0},true)}
+        {hint && <text x={10} y={plotHeight-12} fill="var(--color-ink)" fontSize={12} stroke="var(--color-paper-3)" strokeWidth={3} paintOrder="stroke">{hint}</text>}
         {activeTool === 'fib' && draftStart && hoverPoint && renderFib(draftStart, hoverPoint, { isPreview: true })}
 
         {/* Regla de medir (en vivo o congelada) */}

@@ -651,6 +651,12 @@ async def async_cancel_sl_order(symbol: str, order_id: int):
     return await _trade(binance_client.futures_cancel_algo_order, symbol=symbol, algoId=order_id)
 
 
+async def async_amend_limit(symbol, order_id, side, quantity, price):
+    """Modificar el precio conservando ID, lado y cantidad de la orden límite."""
+    return await _trade(binance_client.futures_modify_order, symbol=symbol, orderId=order_id,
+                        side=side, quantity=quantity, price=price)
+
+
 async def _trade(action, *args, **kwargs):
     import config as cfg
     from database import is_dry_run_mode

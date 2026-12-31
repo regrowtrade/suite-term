@@ -33,6 +33,7 @@ import journal as journal_log
 import simulator
 import display_reads
 import market_tolerance
+import exit_adjustment
 
 from config import (
     ENGINE_API_SECRET,
@@ -1616,6 +1617,28 @@ async def api_simulation_reset(req: SimulationResetRequest):
         "ok": True, "simulation": snap["simulation"],
         "session": risk.session_status(snap["account"]["walletBalance"]),
     }
+
+
+async def _adjust_exit(req):
+    try:
+        return await exit_adjustment.adjust(req)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("No se confirmó el ajuste de salida %s", req.symbol)
+        raise HTTPException(503, "Ajuste sin confirmar. Verifica la posición y las órdenes antes de repetir.") from exc
+
+
+@app.post("/api/exits/preview", dependencies=write)
+async def preview_exit(req: exit_adjustment.ExitMove):
+    return await _adjust_exit(req)
+
+
+@app.post("/api/exits/execute", dependencies=write)
+async def execute_exit(req: exit_adjustment.ConfirmMove):
+    return await _adjust_exit(req)
 
 
 # ─── Auto-TP ──────────────────────────────────────────────────────────────────

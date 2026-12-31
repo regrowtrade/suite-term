@@ -179,6 +179,11 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
       <header className="hidden md:flex sticky top-0 z-[200] h-11 bg-paper border-b border-rule px-4 items-center justify-between gap-3">
         {/* Izquierda: Ruta + Comando rápido */}
         <div className="flex items-center gap-3 min-w-0">
+          {isTerminal && (
+            <button type="button" onClick={onOpenMobileMenu} aria-label="Abrir navegación" className="text-muted hover:text-ink cursor-pointer p-1">
+              <Menu size={18} aria-hidden="true" />
+            </button>
+          )}
           <span className="text-sm font-medium text-ink truncate">{getPageTitle()}</span>
 
           <button

@@ -26,12 +26,15 @@ import {
 import { Switch } from '@/components/ui/Switch';
 import { TicketProfiles } from './TicketProfiles';
 import { amount, planIssue, PlanRows, Totals } from './EntrySummary';
+import { positionStats, type ChartDraft } from './chartPosition';
 
 type Props = {
   symbol: string;
   livePrice: number | null;
   priceTime: number | null;
   pickedChartPrice: number | null;
+  chartDraft: ChartDraft | null;
+  clearChartDraft: () => void;
   occupied: boolean;
   active: boolean;
   clock: number;
@@ -99,7 +102,7 @@ function validatePlan(plan: EntryEstimate, inputs: EntryInputs) {
 type Submit = (plan: EntryPlanPreview, now: number) => Promise<void>;
 
 export function EntryTicket({
-  symbol, livePrice, priceTime, pickedChartPrice, occupied, active, snapshot, clock, position, onSwitchTab, onCloseTarget, publish,
+  symbol, livePrice, priceTime, pickedChartPrice, chartDraft, clearChartDraft, occupied, active, snapshot, clock, position, onSwitchTab, onCloseTarget, publish,
 }: Props) {
   const { engineOnline, refreshSnapshot } = useEngine();
   const [localeMode] = useNumberLocale();
@@ -142,6 +145,12 @@ export function EntryTicket({
   const [submitState, setSubmitState] = useState<'idle' | 'confirmed' | 'uncertain'>('idle');
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const [lastDraft,setLastDraft] = useState<ChartDraft | null>(null);
+  const [draftRejected,setDraftRejected] = useState(false);
+  const fields = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if (chartDraft) fields.current?.scrollTo({top:0});
+  },[chartDraft]);
 
   // Al cambiar de símbolo: conservar parámetros operativos (incluida unidad USDT/%), limpiar precios, gatillos, propuestas y confirmaciones.
   if (lastSymbol !== symbol) {
@@ -160,9 +169,38 @@ export function EntryTicket({
   }
   if (lastPick !== pickedChartPrice) {
     setLastPick(pickedChartPrice);
-    if (active && pickedChartPrice) {
+    if (active && pickedChartPrice && !chartDraft) {
       if (sizing === 'by_trigger') setTrigger(String(pickedChartPrice));
       else if (type === 'LIMIT') setEntry(String(pickedChartPrice));
+    }
+  }
+
+  if (chartDraft !== lastDraft) {
+    setLastDraft(chartDraft);
+    const rejected = !!chartDraft && (busy || submitState === 'uncertain' || chartDraft.context!==safety.context || chartDraft.symbol!==symbol);
+    setDraftRejected(rejected);
+    if (chartDraft && !rejected && chartDraft.drawing.mode==='coverage') {
+      const d = chartDraft.drawing;
+      const decimal = (n:number) => n.toLocaleString(localeMode==='es'?'es-ES':'en-US',{useGrouping:false,maximumFractionDigits:14});
+      setSeeded(true);
+      setSide(d.kind==='long'?'LONG':'SHORT');
+      setType('LIMIT');
+      setSizing('by_trigger');
+      setEntry(decimal(d.entry));
+      setTrigger(decimal(d.stop));
+      setRiskUnit('usdt');
+      setRiskUsdt(decimal(chartDraft.riskUsdt));
+      setLeverage(String(d.leverage));
+      setCount(d.rebuys);
+      setDistance(decimal(d.distance));
+      setProtect(true);
+      setTrailing(false);
+      setUnload(false);
+      setWorking(cfg.working_type);
+      setAppliedProfileId(null);
+      setCycle(n=>n+1);
+      setFeedback('');
+      setSubmitState('idle');
     }
   }
 
@@ -336,6 +374,35 @@ export function EntryTicket({
   const hasOpenLeg = Boolean(position && (position.long || position.short));
   const singleLeg = hasOpenLeg && !(position?.long && position?.short) ? (position?.long ?? position?.short) : null;
 
+  if (active && chartDraft && draftRejected) {
+    return <div role="alert" className="ticket-scroll-body text-xs space-y-3">
+      <p className="text-accent">No se importó el dibujo. Comprueba el estado de la operación anterior y la cuenta antes de volver a intentarlo.</p>
+      {feedback && <p>{feedback}</p>}
+      <button className="btn-quiet" type="button" onClick={clearChartDraft}>Volver a la boleta</button>
+    </div>;
+  }
+  if (active && chartDraft && !busy && chartDraft.drawing.mode==='stop') {
+    const d=chartDraft.drawing;
+    const stats=positionStats(d,chartDraft.riskUsdt*100/d.riskPct);
+    return <div className="ticket-scroll-body text-xs space-y-3">
+      <h3 className="text-sm">Simulación {d.kind==='long'?'Long':'Short'} / {symbol}</h3>
+      <p className="text-accent">Solo análisis. El motor de entrada no admite un stop loss convencional. No se enviará ninguna orden.</p>
+      <dl className="ticket-totals">
+        <div><dt>Entrada</dt><dd>{amount(d.entry,12)}</dd></div>
+        <div><dt>Stop loss</dt><dd className="text-bad">{amount(d.stop,12)}</dd></div>
+        <div><dt>Objetivo</dt><dd className="text-ok">{amount(d.target,12)}</dd></div>
+        <div><dt>Cantidad estimada</dt><dd>{amount(stats?.qty,10)}</dd></div>
+        <div><dt>Apalancamiento</dt><dd>{d.leverage}×</dd></div>
+        <div><dt>Margen inicial</dt><dd>{amount(stats?.margin,2)} USDT</dd></div>
+        <div><dt>Riesgo inicial</dt><dd>{amount(chartDraft.riskUsdt,4)} USDT</dd></div>
+        <div><dt>PnL bruto al SL</dt><dd>{amount(stats?.stopPnl,4)} USDT</dd></div>
+        <div><dt>Ganancia potencial</dt><dd>{amount(stats?.reward,4)} USDT</dd></div>
+      </dl>
+      <p className="text-muted">Valores teóricos sin comisiones. Para preparar una entrada con cobertura, edita el dibujo y elige «Cobertura reGrow».</p>
+      <button type="button" className="btn-quiet w-full" onClick={clearChartDraft}>Volver a la boleta anterior</button>
+    </div>;
+  }
+
   return (
     <fieldset
       hidden={!active}
@@ -346,15 +413,20 @@ export function EntryTicket({
         setSubmitState('idle');
       }}
     >
-      <div className="ticket-entry-fields terminal-scroll space-y-2.5">
+      <div ref={fields} className="ticket-entry-fields terminal-scroll space-y-2.5">
+        {chartDraft?.drawing.mode==='coverage' && <div className="text-xs space-y-1 border-b border-rule pb-2">
+          <p className="text-cool">Borrador del gráfico / Cobertura</p>
+          <p>Valores copiados una vez. El objetivo gráfico ({amount(chartDraft.drawing.target,12)}) es visual. Comprueba el TP y las cantidades en la revisión.</p>
+          <button type="button" className="cursor-pointer text-muted underline" onClick={clearChartDraft}>Cerrar aviso y conservar campos</button>
+        </div>}
         {/* Cabecera estilo Binance / Finandy: par + saldo disponible + perfiles */}
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex items-baseline gap-2 min-w-0">
             <h2 className="text-sm font-medium text-ink shrink-0">
-              Boleta <span className="measured ml-0.5">{symbol}</span>
+              <span className="measured">{symbol}</span>
             </h2>
             <span className="text-[11px] text-muted truncate" title="Saldo disponible para nuevas órdenes">
-              Disp. <b className="measured font-normal text-ink">{amount(available, 2)}</b>
+              Disp. <b className="measured font-normal text-ink">{amount(available, 2)} USDT</b>
             </span>
           </div>
           <TicketProfiles
@@ -391,15 +463,15 @@ export function EntryTicket({
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="ticket-methods">
           <div className="ticket-options" role="group" aria-label="Tipo de orden">
             <button type="button" aria-pressed={type === 'LIMIT'} onClick={() => setType('LIMIT')}>Límite</button>
             <button type="button" aria-pressed={type === 'MARKET'} onClick={() => setType('MARKET')}>Mercado</button>
           </div>
-          <div className="ticket-options" role="group" aria-label="Calcular por">
-            <button type="button" aria-pressed={byTrigger} onClick={() => setSizing('by_trigger')}>Por gatillo</button>
-            <button type="button" aria-pressed={!byTrigger} onClick={() => setSizing('by_size')}>Por margen</button>
-          </div>
+          <select aria-label="Calcular por" value={sizing} onChange={(event) => setSizing(event.target.value === 'by_size' ? 'by_size' : 'by_trigger')}>
+            <option value="by_trigger">Por gatillo</option>
+            <option value="by_size">Por margen</option>
+          </select>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -425,7 +497,7 @@ export function EntryTicket({
               </button>
             )}
           </div>
-          {byTrigger && (
+          {byTrigger ? (
             <div className="flex gap-1">
               {[4, 6, 8, 10].map((n) => (
                 <button
@@ -438,6 +510,20 @@ export function EntryTicket({
                   {side === 'LONG' ? '−' : '+'}{n}%
                 </button>
               ))}
+            </div>
+          ) : (
+            <div className="flex gap-1" role="group" aria-label="Margen inicial como porcentaje del disponible">
+              {[25, 50, 75, 100].map(percent => {
+                const value = Math.floor((available ?? 0) * percent) / 100;
+                return (
+                  <button key={percent} type="button" disabled={!!unavailable || !Number.isFinite(value) || value <= 0}
+                    title={`${percent}% del saldo disponible como margen inicial`}
+                    onClick={() => setMargin(value.toFixed(2))}
+                    className="flex-1 rounded-chip border border-rule py-0.5 text-[10px] text-ink-2 cursor-pointer hover:border-muted">
+                    {percent}%
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -585,7 +671,7 @@ export function EntryTicket({
           {protect && (
             <details className="rounded-pill border border-rule bg-paper-3 px-2.5 py-1.5">
               <summary className="cursor-pointer text-ink-2 flex items-center justify-between gap-2 text-[11px]">
-                <span>Avanzado (distancia, ref., salidas{type === 'MARKET' ? ', tol.' : ''})</span>
+                <span>Avanzado ▾</span>
                 <span className="measured text-cool">
                   {count ? `${distance}%` : '0 rec.'} · {snapshot.dry_run ? 'Last' : working === 'MARK_PRICE' ? 'Mark' : 'Last'}
                   {tolEnabled && type === 'MARKET' ? ` · ${tolBps} bps` : ''}
@@ -705,12 +791,9 @@ export function EntryTicket({
               setSubmitState('idle');
             }}
           />
-        ) : (
+        ) : hasOpenLeg && !unavailable ? null : (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="chip">{unavailable ? 'Esperando datos' : 'Revisión necesaria'}</span>
-              <span className="text-muted truncate">{unavailable || issue}</span>
-            </div>
+            <p className="text-muted text-xs">{unavailable || issue}</p>
             {blocked && !hasOpenLeg && <p className="text-[11px] text-accent leading-snug">{blocked}</p>}
             <button type="button" className="btn-primary w-full" disabled>Revisar {side}</button>
           </div>

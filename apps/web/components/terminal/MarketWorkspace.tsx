@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Star, ArrowUp, ArrowDown, Radar, RefreshCw, Plus, Zap, TrendingUp, TrendingDown } from 'lucide-react';
+import { Search, Star, ArrowUp, ArrowDown, Radar, RefreshCw, Plus } from 'lucide-react';
 import { engineApi, EngineSnapshot, MarketAlertItem, SymbolInfo } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { quoteAgeSeconds, quoteIsFresh, type useMarketQuotes } from '@/app/hooks/useMarketQuotes';
@@ -52,6 +52,7 @@ function readLists(): CustomList[] {
 }
 
 interface MarketWorkspaceProps {
+  initialView?: 'radar' | 'list';
   symbol: string;
   engineOnline: boolean;
   snapshot: EngineSnapshot | null;
@@ -95,7 +96,7 @@ function formatAlertTime(alert: MarketAlertItem): string {
 }
 
 export function MarketWorkspace({
-  symbol, engineOnline, snapshot, clock, quotesState, onApplySymbol, onCustomSymbolsChange,
+  symbol, engineOnline, snapshot, clock, quotesState, onApplySymbol, onCustomSymbolsChange, initialView = 'list',
 }: MarketWorkspaceProps) {
   useNumberLocale();
   const { radarAlerts, refreshRadar } = useEngine();
@@ -103,7 +104,9 @@ export function MarketWorkspace({
   const [catalog, setCatalog] = useState<SymbolInfo[] | null>(null);
   const [catalogError, setCatalogError] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'favorites' | 'radar'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'favorites' | 'radar'>(initialView);
+  const [radarSort, setRadarSort] = useState<'recent' | 'var_2m' | 'var_30m' | 'quote_volume'>('recent');
+  const [radarQuery, setRadarQuery] = useState('');
   const [radarFilter, setRadarFilter] = useState<'ALL' | 'PUMP' | 'DUMP' | 'FAST'>('ALL');
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
   const [lists, setLists] = useState<CustomList[]>(() => readLists());
@@ -154,14 +157,15 @@ export function MarketWorkspace({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || shortcutBlocked(event)) return;
+      if (initialView === 'radar' || event.key !== '/' || shortcutBlocked(event)) return;
       event.preventDefault();
       inputRef.current?.focus();
       inputRef.current?.select();
     };
+    if (initialView === 'list') inputRef.current?.focus();
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [initialView]);
 
   const persistFavorites = (next: string[]) => {
     setFavorites(next);
@@ -314,8 +318,13 @@ export function MarketWorkspace({
       }
     }
 
-    return Array.from(bySymbol.values()).sort((a, b) => b.ts - a.ts);
-  }, [radarAlerts, radarFilter]);
+    const query = radarQuery.trim().toUpperCase();
+    return Array.from(bySymbol.values()).filter(({alert}) => alert.symbol.includes(query)).sort((a, b) => {
+      if (radarSort === 'recent') return b.ts - a.ts;
+      const x = a.alert[radarSort], y = b.alert[radarSort];
+      return (y == null ? -1 : Math.abs(y)) - (x == null ? -1 : Math.abs(x)) || b.ts - a.ts;
+    });
+  }, [radarAlerts, radarFilter, radarSort, radarQuery]);
 
   const anyFreshQuote = !quotesState.error
     && quotesState.watchSymbols.some((item) => quoteIsFresh(quotesState.quotes[item], clock));
@@ -347,7 +356,7 @@ export function MarketWorkspace({
               viewMode === 'favorites' ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
             }`}
           >
-            Fav ({favorites.length})
+            Fav
           </button>
           <button
             type="button"
@@ -377,6 +386,19 @@ export function MarketWorkspace({
       </div>
 
       {viewMode === 'radar' ? (
+        <>
+        <div className="flex items-center gap-1.5 px-2 py-1 border-b border-rule text-xs">
+          <Search size={12} className="text-muted shrink-0" />
+          <input ref={inputRef} type="search" className="min-w-0 flex-1 py-1" placeholder="Filtrar par" aria-label="Filtrar alertas por par"
+            value={radarQuery} onChange={event => setRadarQuery(event.target.value)} />
+          <select className="bg-paper-2 text-ink-2 cursor-pointer" aria-label="Ordenar radar" value={radarSort}
+            onChange={event => setRadarSort(event.target.value as typeof radarSort)}>
+            <option value="recent">Recientes</option>
+            <option value="var_2m">Mov. 2m</option>
+            <option value="var_30m">Mov. 30m</option>
+            <option value="quote_volume">Volumen</option>
+          </select>
+        </div>
         <div className="px-2 py-1.5 border-b border-rule flex items-center justify-between gap-1 shrink-0 bg-paper-2">
           <div className="flex items-center gap-1 min-w-0" role="group" aria-label="Filtrar alertas del radar">
             {([
@@ -406,10 +428,11 @@ export function MarketWorkspace({
               </button>
             ))}
           </div>
-          <span className="measured text-[10px] text-muted shrink-0">
-            {groupedRadarAlerts.length}
-          </span>
         </div>
+        <div className="radar-columns text-muted text-[10px]" title="Precios y variación al momento de la alerta">
+          <span>Par / Hora</span><span>Alerta / Vol.</span><span>{radarSort === 'var_2m' ? '2m / 30m' : '30m / 2m'}</span>
+        </div>
+        </>
       ) : (
         <div className="p-2 border-b border-rule space-y-1.5 shrink-0">
           <form onSubmit={submit} className="flex items-center gap-1" noValidate>
@@ -503,11 +526,12 @@ export function MarketWorkspace({
             </p>
           ) : (
             groupedRadarAlerts.slice(0, 50).map(({ alert, count }) => {
-              const { label, isPump, isFast } = formatAlertBadge(alert.alert_type);
-              const magnitude = Math.min(100, Math.max(10, Math.abs(alert.var_30m ?? alert.var_2m ?? 0) * 8));
+              const { label } = formatAlertBadge(alert.alert_type);
               const volText = formatCompactVol(alert.quote_volume);
               const timeText = formatAlertTime(alert);
               const selected = alert.symbol === symbol;
+              const position = snapshot?.positions.find(p => p.symbol === alert.symbol);
+              const changes = radarSort === 'var_2m' ? [alert.var_2m, alert.var_30m] : [alert.var_30m, alert.var_2m];
 
               return (
                 <button
@@ -516,92 +540,21 @@ export function MarketWorkspace({
                   data-symbol={alert.symbol}
                   aria-pressed={selected}
                   onClick={() => onApplySymbol(alert.symbol)}
-                  title={`${alert.symbol} · ${alert.alert_type}${count > 1 ? ` · ${count} alertas agrupadas` : ''} · Franja ${alert.vet_bucket}`}
-                  className={`w-full px-2.5 py-2 text-left flex flex-col gap-1 cursor-pointer border-l-2 transition-colors ${
-                    selected
-                      ? 'bg-cool-soft/60 border-l-cool'
-                      : isPump
-                        ? 'bg-paper-2 border-l-ok/40 hover:bg-ok-soft/40'
-                        : 'bg-paper-2 border-l-bad/40 hover:bg-bad-soft/40'
-                  }`}
+                  title={`${alert.symbol}: ${label} (${count}). Precio de alerta: ${formatQuotePrice(alert.price)}. ${alert.created_at}`}
+                  className="radar-columns radar-row"
                 >
-                  {/* Fila 1: Símbolo, contador si está agrupado y precio */}
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="measured text-xs font-medium text-ink truncate whitespace-nowrap">
-                        {alert.symbol}
+                  <span className="measured">
+                    <span className="block truncate">{alert.symbol.replace(/USDT$/, '')}</span>
+                    <small>{timeText} {verifiedTelemetry && position && <span className="text-cool">{position.long && position.short ? 'L+S' : position.long ? 'L' : position.short ? 'S' : ''}</span>}</small>
+                  </span>
+                  <span className="measured">{formatQuotePrice(alert.price)}<small>{volText || '—'}</small></span>
+                  <span className="measured">
+                    {changes.map((v, index) => (
+                      <span key={index} className={`block ${v == null ? 'text-muted' : v >= 0 ? 'text-ok' : 'text-bad'}`}>
+                        {v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`}
                       </span>
-                      {count > 1 && (
-                        <span
-                          className="measured text-[10px] leading-none px-1 py-[2px] rounded-chip bg-paper-3 border border-rule text-muted shrink-0"
-                          title={`${count} alertas para ${alert.symbol}`}
-                        >
-                          ×{count}
-                        </span>
-                      )}
-                    </div>
-                    <span className="measured text-xs font-medium text-ink shrink-0">
-                      {formatQuotePrice(alert.price)}
-                    </span>
-                  </div>
-
-                  {/* Fila 2: Badge semántico + hora compacta */}
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-[1px] rounded-chip border text-[10px] font-medium leading-tight whitespace-nowrap ${
-                        isPump
-                          ? 'bg-ok-soft border-ok/60 text-ok'
-                          : 'bg-bad-soft border-bad/60 text-bad'
-                      }`}
-                    >
-                      {isFast ? (
-                        <Zap size={9} aria-hidden="true" className="shrink-0" />
-                      ) : isPump ? (
-                        <TrendingUp size={9} aria-hidden="true" className="shrink-0" />
-                      ) : (
-                        <TrendingDown size={9} aria-hidden="true" className="shrink-0" />
-                      )}
-                      {label}
-                    </span>
-                    <span className="measured text-[10px] text-muted shrink-0 whitespace-nowrap">
-                      {timeText}
-                    </span>
-                  </div>
-
-                  {/* Fila 3: Variaciones 30m / 2m y volumen 24h */}
-                  <div className="flex items-center justify-between gap-1.5 text-[10px] min-w-0">
-                    <div className="flex items-center gap-2 min-w-0 truncate">
-                      {alert.var_30m != null && (
-                        <span className="whitespace-nowrap text-muted">
-                          30m{' '}
-                          <span className={`measured font-medium ${alert.var_30m >= 0 ? 'text-ok' : 'text-bad'}`}>
-                            {alert.var_30m >= 0 ? '+' : ''}{alert.var_30m.toFixed(2)}%
-                          </span>
-                        </span>
-                      )}
-                      {alert.var_2m != null && (
-                        <span className="whitespace-nowrap text-muted">
-                          2m{' '}
-                          <span className={`measured font-medium ${alert.var_2m >= 0 ? 'text-ok' : 'text-bad'}`}>
-                            {alert.var_2m >= 0 ? '+' : ''}{alert.var_2m.toFixed(2)}%
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                    {volText && (
-                      <span className="measured text-[10px] text-muted shrink-0 whitespace-nowrap">
-                        {volText}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Barra de magnitud */}
-                  <div className="h-[2px] w-full bg-paper-3 rounded-full overflow-hidden mt-0.5">
-                    <div
-                      className={`h-full rounded-full ${isPump ? 'bg-ok/80' : 'bg-bad/80'}`}
-                      style={{ width: `${magnitude}%` }}
-                    />
-                  </div>
+                    ))}
+                  </span>
                 </button>
               );
             })
@@ -696,7 +649,7 @@ export function MarketWorkspace({
       </div>
 
       {/* FOOTER */}
-      <div className="px-2.5 py-1.5 border-t border-rule bg-paper-3 text-[11px] text-muted shrink-0 space-y-0.5">
+      {(viewMode !== 'radar' || quotesState.error || !engineOnline) && <div className="px-2.5 py-1.5 border-t border-rule bg-paper-3 text-[11px] text-muted shrink-0 space-y-0.5">
         <p className="truncate">
           {quotesState.error
             ? 'Cotizaciones del mercado sin verificar. Entrada bloqueada.'
@@ -706,7 +659,7 @@ export function MarketWorkspace({
           {catalog ? `${catalog.length} pares USDT` : catalogError ? 'Catálogo sin verificar' : 'Cargando catálogo…'}
           {' · '}Sin lectura: <span className="measured">—</span>
         </p>
-      </div>
+      </div>}
     </section>
   );
 }

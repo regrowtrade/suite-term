@@ -1,6 +1,9 @@
 'use client';
 
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DrawingEditor } from './DrawingEditor';
+import { roundLevel, type PositionDrawing } from './chartPosition';
+import { ChartExitReview, type ExitLevel } from './ChartExitReview';
 import { usePageVisible } from '@/app/hooks/usePanelRead';
 import {
   createChart,
@@ -28,9 +31,9 @@ import {
   type OhlcCandle,
   type VwapStatus,
 } from '@/app/lib/chartIndicators';
-import { computeChartPriceFormat, formatPercentage, formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
+import { computeChartPriceFormat, formatPercentage, formatPnL, formatPrice, useNumberLocale } from '@/app/lib/financialFormatters';
 import {
-  Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff, SlidersHorizontal, AlertTriangle, Layers,
+  Loader2, RefreshCw, Maximize2, Minimize2, Crosshair, RotateCcw, Eye, EyeOff, SlidersHorizontal, AlertTriangle, Layers, GripVertical,
 } from 'lucide-react';
 import {
   ChartDrawingOverlay,
@@ -45,7 +48,8 @@ type CandleItem = OhlcCandle;
 
 export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool' | 'muted';
 export type PriceLineBasis = 'confirmed' | 'planned' | 'unverified';
-export type PriceLineGroup = 'position' | 'rebuy' | 'coverage' | 'tp' | 'liquidation' | 'plan' | 'external';
+export type PriceLineGroup = 'position' | 'order' | 'rebuy' | 'coverage' | 'tp' | 'liquidation' | 'plan' | 'external';
+type LevelPanel = 'positions' | 'open' | 'conditional' | 'simulation';
 
 export interface ChartPriceLineSpec {
   price: number;
@@ -55,6 +59,9 @@ export interface ChartPriceLineSpec {
   group?: PriceLineGroup;
   dashed?: boolean;
   lineWidth?: 1 | 2;
+  panel?: LevelPanel;
+  pnl?: number;
+  exit?: ExitLevel;
 }
 
 interface PriceLadderChartProps {
@@ -66,6 +73,11 @@ interface PriceLadderChartProps {
   confirmedLabel?: string;
   onLastPrice?: (symbol: string, price: number, time: number) => void;
   onSelectPrice?: (price: number) => void;
+  onInspect?: (panel: LevelPanel) => void;
+  onExitRefresh?: () => void;
+  wallet?: number | null;
+  riskPct?: number;
+  onPrepare?: (drawing: PositionDrawing, risk: number) => void;
   fillContainer?: boolean;
 }
 
@@ -77,6 +89,7 @@ const GROUPS_STORAGE_KEY = 'regrow.terminal.levelGroups.v1';
 
 const GROUP_LABELS: Record<PriceLineGroup, string> = {
   position: 'Posiciones',
+  order: 'Órdenes de entrada',
   rebuy: 'Recompras',
   coverage: 'Coberturas',
   tp: 'Take Profit',
@@ -87,6 +100,7 @@ const GROUP_LABELS: Record<PriceLineGroup, string> = {
 
 const DEFAULT_GROUPS: Record<PriceLineGroup, boolean> = {
   position: true,
+  order: true,
   rebuy: true,
   coverage: true,
   tp: true,
@@ -103,6 +117,7 @@ function readLevelGroups(): Record<PriceLineGroup, boolean> {
     const parsed = JSON.parse(raw);
     return {
       position: typeof parsed.position === 'boolean' ? parsed.position : true,
+      order: parsed.order !== false,
       rebuy: typeof parsed.rebuy === 'boolean' ? parsed.rebuy : true,
       coverage: typeof parsed.coverage === 'boolean' ? parsed.coverage : true,
       tp: typeof parsed.tp === 'boolean' ? parsed.tp : true,
@@ -240,9 +255,16 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   confirmedLabel = 'Binance',
   onLastPrice,
   onSelectPrice,
+  onInspect,
+  onExitRefresh,
+  wallet = null,
+  riskPct = 1,
+  onPrepare,
   fillContainer = false,
 }: PriceLadderChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
@@ -264,12 +286,22 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const onSelectPriceRef = useRef(onSelectPrice);
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
   const activeToolRef = useRef<DrawingTool>('cursor');
-  const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
+  const [history,setHistory] = useState(() => ({
+    past: [] as ChartDrawing[][], drawings: loadSymbolDrawings(symbol), future: [] as ChartDrawing[][],
+  }));
+  const {drawings,past,future} = history;
+  const [tools,setTools] = useState({magnet:false,hidden:false,locked:false});
+  const editDrawing = useRef<(() => void) | null>(null);
+  const [ohlc,setOhlc] = useState<number[] | null>(null);
+  const [remaining,setRemaining] = useState('');
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const selected = drawings.find(d=>d.id===selectedDrawingId);
 
   const [localeMode] = useNumberLocale();
   const [interval, setIntervalState] = useState<(typeof INTERVALS)[number]>(() => readTimeframe());
   const setInterval = (tf: (typeof INTERVALS)[number]) => {
+    setSelectedDrawingId(null);
+    setActiveTool('cursor');
     setIntervalState(tf);
     try {
       window.localStorage.setItem(TF_STORAGE_KEY, tf);
@@ -285,15 +317,87 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const [pickedFlash, setPickedFlash] = useState<number | null>(null);
   const [themeTick, setThemeTick] = useState(0);
   const [stream, setStream] = useState('Conectando');
+  const visible = usePageVisible();
   const [candlesRev, setCandlesRev] = useState(0);
   const [ind, setInd] = useState<IndicatorPrefs>(() => readIndicatorPrefs());
   const [levelGroups, setLevelGroups] = useState<Record<PriceLineGroup, boolean>>(() => readLevelGroups());
-  const [groupsMenuOpen, setGroupsMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<'indicators' | 'levels' | null>(null);
+  useEffect(() => {
+    if (!menu && !maximized) return;
+    const close = (event: PointerEvent) => {
+      if (!controlsRef.current?.contains(event.target as Node) && !(event.target as Element).closest('.chart-level-list')) setMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (menu) setMenu(null);
+      else setMaximized(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menu, maximized]);
   const [vwapStatus, setVwapStatus] = useState<VwapStatus>('idle');
   const [vwapMethod, setVwapMethod] = useState<'quote_volume' | 'typical_price'>('typical_price');
   const [vwapRetryNonce, setVwapRetryNonce] = useState(0);
   const [candleBounds, setCandleBounds] = useState<{ min: number; max: number } | null>(null);
   const [chartTickSize, setChartTickSize] = useState<string | null>(null);
+  const [exitReview,setExitReview] = useState<{level:ExitLevel; price:number} | null>(null);
+  const [exitGhost,setExitGhost] = useState<{y:number; price:number; label:string; pnl:number} | null>(null);
+  const exitDrag = useRef<{level:ExitLevel; pointer:number; start:number; offset:number; price?:number} | null>(null);
+  const movedExit = useRef(false);
+  const cancelExitDrag = () => {
+    exitDrag.current=null;
+    setExitGhost(null);
+  };
+  function startExitDrag(event:React.PointerEvent<HTMLButtonElement>, level?:ExitLevel) {
+    movedExit.current=false;
+    if (!level || event.button!==0 || !event.isPrimary || !chartTickSize || activeTool!=='cursor' || event.shiftKey) return;
+    const y=seriesRef.current?.priceToCoordinate(Number(level.previous));
+    const box=containerRef.current?.getBoundingClientRect();
+    if (y==null || !box) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    exitDrag.current={level,pointer:event.pointerId,start:event.clientY,offset:event.clientY-box.top-y};
+  }
+  function moveExit(event:React.PointerEvent<HTMLButtonElement>) {
+    const drag=exitDrag.current;
+    const series=seriesRef.current;
+    const box=containerRef.current?.getBoundingClientRect();
+    if (!drag || drag.pointer!==event.pointerId || !series || !box || Math.abs(event.clientY-drag.start)<4 && !movedExit.current) return;
+    movedExit.current=true;
+    const y=Math.min(box.height-25,Math.max(0,event.clientY-box.top-drag.offset));
+    const price=roundLevel(series.coordinateToPrice(y) ?? 0,chartTickSize);
+    if (price<=0) { cancelExitDrag(); return; }
+    drag.price=price;
+    const pnl=(price-drag.level.entry)*drag.level.quantity*(drag.level.direction==='LONG'?1:-1);
+    setExitGhost({y:series.priceToCoordinate(price) ?? y,price,label:drag.level.role.endsWith('sl')?'SL':'TP',pnl});
+  }
+  useEffect(()=>{
+    const escape=(e:KeyboardEvent)=>{
+      if (e.key==='Escape' && exitDrag.current) { e.preventDefault(); cancelExitDrag(); }
+    };
+    window.addEventListener('keydown',escape,true);
+    window.addEventListener('blur',cancelExitDrag);
+    return ()=>{
+      window.removeEventListener('keydown',escape,true);
+      window.removeEventListener('blur',cancelExitDrag);
+    };
+  },[]);
+
+  useEffect(()=>{
+    const tags=labelsRef.current;
+    if (!tags) return;
+    const wheel=(event:WheelEvent)=>{
+      if (event.ctrlKey || event.metaKey || !chartRef.current) return;
+      const forwarded=new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:event.clientX,
+        clientY:event.clientY,deltaX:event.deltaX,deltaY:event.deltaY,deltaMode:event.deltaMode,shiftKey:event.shiftKey});
+      if (!chartRef.current.chartElement().dispatchEvent(forwarded)) event.preventDefault();
+    };
+    tags.addEventListener('wheel',wheel,{passive:false});
+    return ()=>tags.removeEventListener('wheel',wheel);
+  },[ind.showLevels]);
 
   const toggleLevelGroup = (group: PriceLineGroup) => {
     setLevelGroups((prev) => {
@@ -331,16 +435,49 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     activeToolRef.current = activeTool;
   }, [activeTool]);
 
-  useEffect(() => {
-    setDrawings(loadSymbolDrawings(symbol));
+  const updateDrawings = useCallback((next: ChartDrawing[]) => {
+    setHistory(prev=>({past:[...prev.past.slice(-49),prev.drawings],drawings:next,future:[]}));
+  }, []);
+  useEffect(()=>{ saveSymbolDrawings(symbol,drawings); },[symbol,drawings]);
+  const travel = useCallback((undo:boolean)=>{
     setSelectedDrawingId(null);
     setActiveTool('cursor');
-  }, [symbol]);
+    setHistory(prev=>{
+      const list=undo?prev.past:prev.future;
+      const next=list.at(-1);
+      if (!next) return prev;
+      return {drawings:next,past:undo ? list.slice(0,-1) : [...prev.past,prev.drawings],
+        future:undo ? [...prev.future,prev.drawings] : list.slice(0,-1)};
+    });
+  },[]);
+  useEffect(()=>{
+    const keydown=(e:KeyboardEvent)=>{
+      if (e.defaultPrevented || e.altKey || (!e.ctrlKey && !e.metaKey) || tools.locked || tools.hidden ||
+        (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable]')) ||
+        document.querySelector('dialog[open],[aria-modal="true"],:popover-open') || !containerRef.current?.offsetWidth) return;
+      const key=e.key.toLowerCase();
+      if (key!=='z' && key!=='y') return;
+      e.preventDefault();
+      travel(key==='z' && !e.shiftKey);
+    };
+    window.addEventListener('keydown',keydown);
+    return ()=>window.removeEventListener('keydown',keydown);
+  },[tools,travel]);
 
-  const updateDrawings = (next: ChartDrawing[]) => {
-    setDrawings(next);
-    saveSymbolDrawings(symbol, next);
-  };
+  useEffect(()=>{
+    if (stream!=='En vivo' || !visible) return;
+    const update=()=>{
+      const last=candlesRef.current.at(-1);
+      if (!last) return;
+      const date = new Date(last.time*1000);
+      const end = interval==='1M' ? date.setUTCMonth(date.getUTCMonth()+1)/1000 : last.time + INTERVAL_SECONDS[interval];
+      const secs = Math.max(0,Math.ceil(end-Date.now()/1000));
+      const pad = (n:number)=>String(n).padStart(2,'0');
+      setRemaining(`${secs>=3600?`${Math.floor(secs/3600)}:`:''}${pad(Math.floor(secs/60)%60)}:${pad(secs%60)}`);
+    };
+    const timer=window.setInterval(update,1000);
+    return ()=>window.clearInterval(timer);
+  },[interval,stream,visible]);
 
   // 1. Inicializar instancia de TradingView Lightweight Charts (nunca se recrea en cada tick)
   useEffect(() => {
@@ -375,7 +512,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         borderColor: pal.rule,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
+        rightOffset: 13,
         barSpacing: 7,
         minBarSpacing: 1.5,
       },
@@ -419,7 +556,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.89, bottom: 0 } });
 
     const emaSeries = chart.addSeries(LineSeries, {
       color: pal.cool,
@@ -475,8 +612,14 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     });
     markersRef.current = createSeriesMarkers(series, []);
 
+    chart.subscribeCrosshairMove(param=>{
+      const bar=param.seriesData.get(series);
+      setOhlc(bar && 'open' in bar ? [bar.open,bar.high,bar.low,bar.close] : null);
+    });
     chart.subscribeClick((param) => {
       if (activeToolRef.current !== 'cursor') return;
+      if (param.sourceEvent?.shiftKey) return;
+      setSelectedDrawingId(null);
       if (!param.point || !onSelectPriceRef.current) return;
       const price = series.coordinateToPrice(param.point.y);
       if (price && Number.isFinite(price) && price > 0) {
@@ -576,7 +719,6 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   }, [pickedFlash]);
 
   // 2. Cargar velas históricas + WebSocket público de Binance Futures
-  const visible = usePageVisible();
   useEffect(() => {
     if (!visible) return;
     let active = true;
@@ -661,7 +803,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         const range = lastBar ? chartRef.current?.timeScale().getVisibleRange() : null;
         seriesRef.current.setData(formatted);
         if (range) chartRef.current?.timeScale().setVisibleRange(range);
-        else chartRef.current?.timeScale().fitContent();
+        else chartRef.current?.timeScale().scrollToRealTime();
         setCandlesRev((r) => r + 1);
 
         if (formatted.length > 0) {
@@ -763,7 +905,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           ? candles.map((c) => ({
               time: c.time as UTCTimestamp,
               value: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
-              color: c.close >= c.open ? pal.ok : pal.bad,
+              color: (c.close >= c.open ? pal.ok : pal.bad).replace('rgb(', 'rgba(').replace(')', ',0.42)'),
             }))
           : []
       );
@@ -833,11 +975,11 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   }, [ind.volume, ind.ema, ind.emaPeriod, ind.sma, ind.smaPeriod, ind.emaCross, ind.boll, ind.bollPeriod, ind.bollStd, ind.vwap, interval, candlesRev, themeTick, vwapStatus]);
 
   const filteredPriceLines = useMemo(
-    () => priceLines.filter((spec) => levelGroups[inferGroup(spec)]),
+    () => priceLines.filter((spec) => Number.isFinite(spec.price) && spec.price > 0 && levelGroups[inferGroup(spec)]),
     [priceLines, levelGroups],
   );
 
-  // 4. Sincronizar líneas horizontales de escalera de precios (agrupando etiquetas coincidentes para evitar solapamiento)
+  // Cada orden conserva su precio. Solo se desplazan las etiquetas cuando se solapan.
   useEffect(() => {
     const series = seriesRef.current;
     const pal = paletteRef.current;
@@ -854,31 +996,55 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
     if (!ind.showLevels) return;
 
-    const valid = filteredPriceLines.filter((s) => Number.isFinite(s.price) && s.price > 0);
-    const clusters: { lead: ChartPriceLineSpec; titles: string[] }[] = [];
-    for (const spec of valid) {
-      const match = clusters.find((cl) => Math.abs(cl.lead.price - spec.price) / cl.lead.price < 0.0005);
-      if (match) {
-        if (!match.titles.includes(spec.title)) match.titles.push(spec.title);
-      } else {
-        clusters.push({ lead: spec, titles: [spec.title] });
-      }
-    }
-
-    for (const cl of clusters) {
-      const spec = cl.lead;
+    for (const spec of filteredPriceLines) {
       const lineColor = pal[spec.role];
-      const mergedTitle = cl.titles.length > 1 ? `${cl.titles[0]} (+${cl.titles.length - 1})` : spec.title;
       const line = series.createPriceLine({
         price: spec.price,
         color: lineColor,
         lineWidth: spec.lineWidth ?? 1,
-        lineStyle: (spec.dashed ?? spec.basis !== 'confirmed') ? LineStyle.Dashed : LineStyle.Solid,
+        lineStyle: spec.basis !== 'confirmed' ? LineStyle.Dotted : spec.dashed ? LineStyle.Dashed : LineStyle.Solid,
         axisLabelVisible: true,
-        title: mergedTitle,
+        title: '',
       });
       lineRefs.current.push(line);
     }
+    const chart = chartRef.current;
+    const labels = labelsRef.current;
+    if (!chart || !labels || !filteredPriceLines.length) return;
+    // Lightweight Charts avisa de los cambios de escala, zoom y tamaño sin sondear el DOM.
+    const primitive = {
+      updateAllViews() {
+        const height = chart.panes()[0]?.getHeight() ?? 0;
+        labels.style.setProperty('--exit-width', `${Math.max(0, chart.timeScale().width()-16)}px`);
+        const visible: { element: HTMLElement; y: number; priority: number }[] = [];
+        filteredPriceLines.forEach((level, index) => {
+          const element = labels.children[index] as HTMLElement | undefined;
+          if (!element) return;
+          const y = series.priceToCoordinate(level.price);
+          if (y !== null && y >= 0 && y <= height) {
+            visible.push({ element, y, priority: level.panel ? 0 : level.basis === 'confirmed' ? 1 : 2 });
+          } else element.hidden = true;
+        });
+        const step = 23;
+        visible.sort((a, b) => a.priority - b.priority);
+        const capacity = Math.floor(height / step);
+        for (const { element } of visible.slice(capacity)) element.hidden = true;
+        const slots = visible.slice(0, capacity).sort((a, b) => a.y - b.y);
+        let next = 1;
+        slots.forEach(({ element, y }, index) => {
+          const top = Math.min(height - (slots.length - index) * step, Math.max(next, Math.round(y) - 10));
+          element.style.transform = `translateY(${top}px)`;
+          element.style.setProperty('--offset', `${Math.round(y - top - 10)}px`);
+          element.hidden = false;
+          next = top + step;
+        });
+      },
+    };
+    series.attachPrimitive(primitive);
+    primitive.updateAllViews();
+    return () => {
+      if (seriesRef.current === series) series.detachPrimitive(primitive);
+    };
   }, [filteredPriceLines, symbol, interval, themeTick, ind.showLevels]);
 
   const priceDivergencePct = useMemo(() => {
@@ -897,6 +1063,13 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     if (!chart) return;
     chart.priceScale('right').applyOptions({ autoScale: true });
     chart.timeScale().fitContent();
+    if (candleBounds && ind.showLevels && filteredPriceLines.length) {
+      const prices = filteredPriceLines.map(level => level.price);
+      const min = Math.min(candleBounds.min, ...prices);
+      const max = Math.max(candleBounds.max, ...prices);
+      const pad = (max - min) * 0.08;
+      if (pad > 0) chart.priceScale('right').setVisibleRange({ from: min - pad, to: max + pad });
+    }
   };
 
   const centerLivePrice = () => {
@@ -913,15 +1086,16 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       : 'console-panel overflow-hidden';
 
   return (
-    <div className={wrapperClass}>
+    <div className={`${wrapperClass} chart-frame`}>
       {/* Toolbar compacta de 1 sola fila (estilo Binance / Finandy) */}
-      <div className="min-h-[34px] px-2.5 py-1 border-b border-rule bg-paper-2 flex items-center justify-between gap-2 overflow-x-auto shrink-0 text-[11px]">
+      <div ref={controlsRef} className="chart-controls relative px-2 border-b border-rule bg-paper-2 flex items-center justify-between gap-1 shrink-0 text-xs">
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Temporalidades */}
           <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule" role="group" aria-label="Temporalidad">
-            {INTERVALS.map((tf) => (
+            {INTERVALS.filter(tf => ['1m','5m','15m','1h','4h','1d'].includes(tf)).map((tf) => (
               <button
                 key={tf}
+                aria-pressed={interval === tf}
                 type="button"
                 onClick={() => setInterval(tf)}
                 className={`px-1.5 py-0.5 rounded-chip text-[11px] measured cursor-pointer border ${
@@ -933,12 +1107,23 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                 {tf}
               </button>
             ))}
+            <label className="interval-picker">
+              <span aria-hidden="true">Más</span>
+              <select aria-label="Todas las temporalidades" value={interval}
+                onChange={event => setInterval(event.target.value as typeof interval)}>
+                {INTERVALS.map(tf => <option key={tf}>{tf}</option>)}
+              </select>
+            </label>
           </div>
 
           <span className="h-3.5 w-px bg-rule shrink-0" aria-hidden="true" />
 
           {/* Indicadores */}
-          <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule" role="group" aria-label="Indicadores del gráfico">
+          <button type="button" className="chart-trigger" aria-expanded={menu === 'indicators'} aria-label="Indicadores"
+            onClick={() => setMenu(menu === 'indicators' ? null : 'indicators')}>
+            <Layers size={14} /><span>Indicadores</span>
+          </button>
+          {menu === 'indicators' && <div className="chart-flyout chart-indicators" role="group" aria-label="Indicadores del gráfico">
             <button
               type="button"
               aria-pressed={ind.volume}
@@ -1055,10 +1240,10 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                 Reintentar
               </button>
             )}
-          </div>
+          </div>}
 
           {pickedFlash !== null && (
-            <span className="chip chip-accent">
+            <span className="chip chip-accent absolute top-full left-1/2 z-20 pointer-events-none">
               <Crosshair size={11} aria-hidden="true" />
               Nivel: <span className="measured">{formatPrice(pickedFlash, { tickSize: chartTickSize, mode: localeMode })}</span>
             </span>
@@ -1066,35 +1251,31 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {onSelectPrice && pickedFlash === null && (
-            <span className="hidden 2xl:inline text-[10px] text-muted">
-              Clic fija nivel (sin enviar)
-            </span>
-          )}
           <span
-            className={`measured text-[10px] px-1.5 py-0.5 rounded-chip border ${
+            className={`chart-stream text-[11px] px-1.5 py-0.5 rounded-chip border ${
               stream === 'En vivo'
                 ? 'border-rule bg-paper-3 text-cool'
                 : 'border-accent bg-accent-soft text-accent'
             }`}
             title={formattedLive ? `Última vela: $${formattedLive}${markPrice ? ` · Mark: ${markPrice}` : ''}` : undefined}
           >
-            {stream === 'En vivo' ? '● En vivo' : stream}
+            {stream==='En vivo' && remaining ? remaining : stream}
           </span>
 
-          <div className="relative">
+          <div>
             <button
               type="button"
-              onClick={() => setGroupsMenuOpen((v) => !v)}
-              aria-expanded={groupsMenuOpen}
+              onClick={() => setMenu(menu === 'levels' ? null : 'levels')}
+              aria-expanded={menu === 'levels'}
               aria-label="Filtrar grupos de niveles"
               title="Mostrar u ocultar grupos de niveles"
-              className="p-1 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
+              className="chart-trigger"
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
+              <span>Niveles</span> {filteredPriceLines.length}
             </button>
-            {groupsMenuOpen && (
-              <div className="absolute right-0 top-full mt-1 z-40 w-44 rounded-card border border-rule-2 bg-paper-2 p-2 space-y-1 text-[11px]">
+            {menu === 'levels' && (
+              <div className="chart-flyout chart-groups">
                 <p className="text-[10px] text-muted pb-1 border-b border-rule">Grupos de niveles</p>
                 {(Object.keys(GROUP_LABELS) as PriceLineGroup[]).map((g) => (
                   <label key={g} className="flex items-center gap-2 text-ink-2 cursor-pointer">
@@ -1174,8 +1355,19 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       >
         <ChartDrawingToolbar
           activeTool={activeTool}
-          onSelectTool={setActiveTool}
-          selectedId={selectedDrawingId}
+          onSelectTool={tool=>{
+            setActiveTool(activeTool===tool?'cursor':tool);
+            setSelectedDrawingId(null);
+            if (tool!=='cursor') setTools(prev=>({...prev,hidden:false}));
+          }}
+          {...tools}
+          toggle={key=>{
+            setTools(prev=>({...prev,[key]:!prev[key]}));
+            if (key!=='magnet') { setSelectedDrawingId(null); setActiveTool('cursor'); }
+          }}
+          undo={!tools.locked && !tools.hidden && past.length ? ()=>travel(true) : undefined}
+          redo={!tools.locked && !tools.hidden && future.length ? ()=>travel(false) : undefined}
+          selectedId={selected?.locked || tools.locked ? null : selectedDrawingId}
           drawingCount={drawings.length}
           onDeleteSelected={() => {
             if (!selectedDrawingId) return;
@@ -1183,15 +1375,87 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             setSelectedDrawingId(null);
           }}
           onClearAll={() => {
-            updateDrawings([]);
+            if (tools.locked || tools.hidden || !window.confirm('¿Borrar todos los dibujos desbloqueados de este par?')) return;
+            updateDrawings(drawings.filter(d=>d.locked));
             setSelectedDrawingId(null);
           }}
         />
 
         <div className="relative flex-1 min-w-0 h-full">
           <div ref={containerRef} className="w-full h-full" />
+          {ohlc && !selected && activeTool==='cursor' && <div className="drawing-ohlc">
+            {ohlc.map((v,i)=><span key={i}>{'OHLC'[i]} <b className="measured">{formatPrice(v,{tickSize:chartTickSize,mode:localeMode})}</b></span>)}
+          </div>}
+          {selected && !tools.locked && !tools.hidden && activeTool==='cursor' && (
+            <DrawingEditor key={selected.id} drawing={selected} wallet={wallet} tickSize={chartTickSize} symbol={symbol}
+              editRef={editDrawing}
+              onSave={drawing=>updateDrawings(drawings.map(item=>item.id===drawing.id?drawing:item))}
+              onClose={()=>setSelectedDrawingId(null)}
+              onCopy={copy=>{updateDrawings([...drawings,copy]);setSelectedDrawingId(copy.id);}}
+              onDelete={()=>{updateDrawings(drawings.filter(item=>item.id!==selected.id));setSelectedDrawingId(null);}}
+              onPrepare={onPrepare ? (drawing,risk)=>{
+                setMaximized(false);
+                setSelectedDrawingId(null);
+                onPrepare(drawing,risk);
+              } : undefined}
+            />
+          )}
+          {ind.showLevels && (
+            <div ref={labelsRef} className="price-tags" data-editable={activeTool==='cursor'} aria-label="Niveles operativos">
+              {filteredPriceLines.map((level, index) => {
+                const price = formatPrice(level.price, { tickSize: chartTickSize, mode: localeMode });
+                const panel = level.panel;
+                const exit = chartTickSize && activeTool==='cursor' ? level.exit : undefined;
+                return (
+                  <button key={exit ? `${exit.role}-${exit.order_id}` : index} type="button" hidden className={ROLE_CHIP[level.role]}
+                    data-basis={level.basis} data-tone={level.role} disabled={!panel || !onInspect}
+                    data-exit={exit?.role}
+                    title={`${level.title} @ ${price}${exit?' — Arrastra para mover · Clic para editar':panel?' — Ver detalle':''}`}
+                    onPointerDown={e=>startExitDrag(e,exit)}
+                    onPointerMove={moveExit}
+                    onPointerCancel={cancelExitDrag}
+                    onLostPointerCapture={cancelExitDrag}
+                    onPointerUp={e=>{
+                      const drag=exitDrag.current;
+                      if (!drag || e.pointerId!==drag.pointer) return;
+                      if (drag.price && drag.price!==Number(drag.level.previous)) setExitReview({level:drag.level,price:drag.price});
+                      cancelExitDrag();
+                    }}
+                    onClick={() => {
+                      if (movedExit.current) { movedExit.current=false; return; }
+                      if (exit) { setExitReview({level:exit,price:level.price}); return; }
+                      if (!panel) return;
+                      setMaximized(false);
+                      onInspect?.(panel);
+                    }}>
+                    {exit && <GripVertical size={13} aria-hidden="true"/>}
+                    <span>{level.title}</span>
+                    {level.pnl != null && <span className={`measured ${level.pnl < 0 ? 'text-bad' : level.pnl > 0 ? 'text-ok' : 'text-ink'}`}>
+                      {formatPnL(level.pnl, { digits: 2, mode: localeMode, unit: 'USDT' })}
+                    </span>}
+                    <span className="measured">{price}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {exitGhost && <div className="exit-ghost" style={{top:exitGhost.y}}>
+            <span>{exitGhost.label} → {formatPrice(exitGhost.price,{tickSize:chartTickSize,mode:localeMode})} · Bruto {formatPnL(exitGhost.pnl,{unit:'USDT',mode:localeMode,digits:3})}</span>
+          </div>}
+          {exitReview && chartTickSize && <ChartExitReview level={exitReview.level} proposed={exitReview.price} tick={chartTickSize}
+            current={filteredPriceLines.some(({exit})=>exit && exit.context===exitReview.level.context &&
+              exit.order_id===exitReview.level.order_id && exit.role===exitReview.level.role &&
+              exit.direction===exitReview.level.direction && exit.previous===exitReview.level.previous &&
+              exit.entry===exitReview.level.entry && exit.quantity===exitReview.level.quantity && exit.dry_run===exitReview.level.dry_run)}
+            close={()=>setExitReview(null)} refresh={()=>onExitRefresh?.()}/>}
 
           <ChartDrawingOverlay
+            key={interval}
+            onEdit={()=>editDrawing.current?.()}
+            wallet={wallet}
+            riskPct={riskPct}
+            magnet={tools.magnet}
+            locked={tools.locked}
             chartRef={chartRef}
             seriesRef={seriesRef}
             candlesRef={candlesRef}
@@ -1201,7 +1465,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             localeMode={localeMode}
             activeTool={activeTool}
             onToolChange={setActiveTool}
-            drawings={drawings}
+            drawings={tools.hidden ? [] : drawings}
             onDrawingsChange={updateDrawings}
             selectedId={selectedDrawingId}
             onSelectDrawing={setSelectedDrawingId}
@@ -1249,12 +1513,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       </div>
 
       {/* Escalera compacta de niveles activos (una sola línea desplazable con indicador de fuera de rango) */}
-      {filteredPriceLines.length > 0 && ind.showLevels && (
-        <div className="px-2.5 py-1 border-t border-rule bg-paper-2 flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0">
-          <span className="text-muted shrink-0" title={`Continua: ${confirmedLabel} · Discontinua: plan/sin verificar`}>
-            Niveles:
+      {filteredPriceLines.length > 0 && ind.showLevels && menu === 'levels' && (
+        <div className="chart-flyout chart-level-list terminal-scroll">
+          <span className="text-muted">
+            Niveles de {symbol} ({confirmedLabel})
           </span>
-          {filteredPriceLines.slice(0, 8).map((l, idx) => {
+          {filteredPriceLines.map((l, idx) => {
             const distPct =
               livePrice && livePrice > 0 ? ((l.price - livePrice) / livePrice) * 100 : null;
             const outOfRange = candleBounds
@@ -1265,7 +1529,13 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                   : null
               : null;
             return (
-              <div
+              <button type="button" disabled={!l.panel}
+                onClick={() => {
+                  if (!l.panel) return;
+                  setMenu(null);
+                  setMaximized(false);
+                  onInspect?.(l.panel);
+                }}
                 key={`${l.basis}-${l.title}-${idx}`}
                 data-basis={l.basis}
                 className={`chip shrink-0 ${ROLE_CHIP[l.role]} ${l.basis === 'confirmed' ? '' : 'border-dashed'}`}
@@ -1281,7 +1551,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                     ({formatPercentage(distPct, { digits: 2, signed: true, mode: localeMode })})
                   </span>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>

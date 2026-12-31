@@ -286,6 +286,18 @@ def mark_hedge_status(symbol: str, status: str):
         conn.commit()
 
 
+def confirm_stop_move(symbol, previous_id, new_id, price, key):
+    with get_connection() as conn:
+        changed = conn.execute("""
+            UPDATE active_hedges SET sl_order_id=?, sl_price=?, updated_at=?
+            WHERE symbol=? AND status='ACTIVE' AND sl_order_id=?
+        """, (new_id, float(price), datetime.now(timezone.utc).isoformat(), symbol, previous_id))
+        if changed.rowcount != 1:
+            raise RuntimeError("El desmonte cambió durante el ajuste del SL.")
+        _confirm_hedge_intent(conn, symbol, key)
+        conn.commit()
+
+
 def update_grid_orders(symbol: str, order_ids: list, *, intent_key=None):
     with get_connection() as conn:
         conn.execute(
@@ -354,6 +366,18 @@ def update_tp_monitor(symbol: str, order_id: int | None, entry_price: float | No
 def update_tp_percentage(symbol: str, take_profit: float):
     with get_connection() as conn:
         conn.execute("UPDATE tp_monitors SET take_profit=? WHERE symbol=?", (take_profit, symbol))
+        conn.commit()
+
+
+def confirm_manual_tp(symbol, order_id, pct):
+    with get_connection() as conn:
+        changed = conn.execute("""
+            UPDATE tp_monitors SET take_profit=?, mode='manual', updated_at=?
+            WHERE symbol=? AND status='ACTIVE' AND order_id=? AND pending_client_id IS NULL
+        """, (float(pct), datetime.now(timezone.utc).isoformat(), symbol, order_id))
+        if changed.rowcount != 1:
+            raise RuntimeError("El monitor de TP cambió durante la modificación.")
+        conn.execute("UPDATE protections SET clean_tp_enabled=0 WHERE symbol=? AND status='ACTIVE'", (symbol,))
         conn.commit()
 
 

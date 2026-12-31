@@ -50,6 +50,8 @@ SHUTTING_DOWN = False
 
 
 async def monitor_ticks(symbol):
+    from exit_adjustment import reconcile_stop
+    warned = False
     while not SHUTTING_DOWN:
         async with position_order_locks[symbol]:
             hedge = get_hedge(symbol)
@@ -57,7 +59,17 @@ async def monitor_ticks(symbol):
                 MONITORING_TASKS.pop(symbol, None)
                 return
             if not risk.held(symbol):
-                yield
+                try:
+                    hedge = await reconcile_stop(hedge)
+                    warned = False
+                except Exception as exc:
+                    logger.error("SL pendiente de verificar en %s: %s", symbol, exc)
+                    if not warned:
+                        warned = True
+                        await event_bus.emit("HEDGE", "error", f"Revisar SL en {symbol}",
+                                             "Cambio de SL sin confirmar. Comprueba ambas órdenes en Binance.",
+                                             symbol=symbol)
+                yield hedge
         await asyncio.sleep(1)
 
 
@@ -83,9 +95,14 @@ async def monitorear_async(
 
     logger.info(f"[Hedge] Iniciando monitoreo de desmonte para {symbol} (SL: {sl_str})")
 
-    async for _ in monitor_ticks(symbol):
+    async for tracked in monitor_ticks(symbol):
         if SHUTTING_DOWN:
             break
+        sl_order_id = tracked["sl_order_id"]
+        sl_price = tracked["sl_price"]
+        sl_str = f"{sl_price:.6f}" if sl_price else "N/A"
+        if symbol in MONITORING_TASKS:
+            MONITORING_TASKS[symbol]["sl_order_id"] = sl_order_id
 
         nuevas = False
         pendientes = 0

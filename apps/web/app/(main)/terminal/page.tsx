@@ -21,7 +21,7 @@ import {
   LayoutGrid,
   List,
   MoreHorizontal,
-  PanelLeft,
+  Radar,
   RotateCcw,
   SlidersHorizontal,
   TrendingUp,
@@ -35,6 +35,7 @@ import {
 } from '@/components/terminal/PriceLadderChart';
 import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePositionsPanel';
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
+import type { ChartDraft } from '@/components/terminal/chartPosition';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { SafetyCenter } from '@/components/terminal/SafetyCenter';
@@ -64,7 +65,7 @@ import { orderBookIsVerified, useSymbolOrders } from '@/app/hooks/useSymbolOrder
 import './terminal.css';
 
 const CHART_STORAGE_KEY = 'regrow.terminal.showChart';
-const LAYOUT_STORAGE_KEY = 'regrow.terminal.layout.v2';
+const LAYOUT_STORAGE_KEY = 'regrow.terminal.layout.v3';
 const chartListeners = new Set<() => void>();
 
 function subscribeChartPref(listener: () => void) {
@@ -83,7 +84,7 @@ function getChartPrefSnapshot() {
   }
 }
 
-type WorkspacePreset = 'standard' | 'watchlist' | 'manage';
+type WorkspacePreset = 'trading' | 'analysis' | 'focus';
 type DensityMode = 'auto' | 'compact' | 'comfortable';
 type DockTab =
   | 'positions'
@@ -102,15 +103,17 @@ interface LayoutPrefs {
   rightWidth: number;
   dockHeight: number;
   workspace: WorkspacePreset;
+  radar: boolean;
   dockCollapsed: boolean;
   density: DensityMode;
 }
 
 const DEFAULT_LAYOUT: LayoutPrefs = {
-  leftWidth: 248,
-  rightWidth: 356,
-  dockHeight: 220,
-  workspace: 'standard',
+  leftWidth: 232,
+  rightWidth: 320,
+  dockHeight: 174,
+  workspace: 'trading',
+  radar: true,
   dockCollapsed: false,
   density: 'auto',
 };
@@ -128,8 +131,9 @@ function readLayout(): LayoutPrefs {
     return {
       leftWidth: typeof parsed.leftWidth === 'number' ? clamp(parsed.leftWidth, 216, 360) : DEFAULT_LAYOUT.leftWidth,
       rightWidth: typeof parsed.rightWidth === 'number' ? clamp(parsed.rightWidth, 320, 440) : DEFAULT_LAYOUT.rightWidth,
-      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 120, 500) : DEFAULT_LAYOUT.dockHeight,
-      workspace: parsed.workspace === 'watchlist' || parsed.workspace === 'manage' ? parsed.workspace : 'standard',
+      dockHeight: typeof parsed.dockHeight === 'number' ? clamp(parsed.dockHeight, 150, 500) : DEFAULT_LAYOUT.dockHeight,
+      workspace: parsed.workspace === 'analysis' || parsed.workspace === 'focus' ? parsed.workspace : 'trading',
+      radar: parsed.radar !== false,
       dockCollapsed: typeof parsed.dockCollapsed === 'boolean' ? parsed.dockCollapsed : false,
       density: parsed.density === 'compact' || parsed.density === 'comfortable' ? parsed.density : 'auto',
     };
@@ -148,7 +152,7 @@ const ROLE_CHIP: Record<PriceLineRole, string> = {
 
 function TerminalContent() {
   const searchParams = useSearchParams();
-  const { snapshot, engineOnline, refreshSnapshot } = useEngine();
+  const { snapshot, engineOnline, refreshSnapshot, radarAlerts } = useEngine();
   const [localeMode, setLocaleMode] = useNumberLocale();
   const [entryToReview, setEntryToReview] = useState<{ client_id: string; symbol: string; context: string } | null>(null);
   if (entryToReview && (!engineOnline || snapshot?.safety.context !== entryToReview.context ||
@@ -184,13 +188,10 @@ function TerminalContent() {
     updateLayout(DEFAULT_LAYOUT);
   }, [updateLayout]);
 
-  const setWorkspace = useCallback((workspace: WorkspacePreset) => {
-    updateLayout((prev) => ({
-      ...prev,
-      workspace,
-      dockCollapsed: false,
-      dockHeight: workspace === 'manage' ? 370 : 235,
-    }));
+  const toggleRadar = useCallback(() => {
+    updateLayout((prev) => prev.workspace === 'focus'
+      ? { ...prev, workspace: 'analysis', radar: true }
+      : { ...prev, radar: !prev.radar });
   }, [updateLayout]);
 
   useEffect(() => {
@@ -227,11 +228,12 @@ function TerminalContent() {
     }
   }
 
-  const showChart = useSyncExternalStore(
+  const chartPreferred = useSyncExternalStore(
     subscribeChartPref,
     getChartPrefSnapshot,
     () => true
   );
+  const showChart = chartPreferred || layout.workspace !== 'trading';
 
   const toggleChart = useCallback(() => {
     const next = !getChartPrefSnapshot();
@@ -280,6 +282,8 @@ function TerminalContent() {
     ? chartTicker : quote ?? null;
   const tickerPrice = ticker && !quotesState.error && quoteIsFresh(ticker, clock) ? ticker.price : null;
   const [pickedChartPrice, setPickedChartPrice] = useState<number | null>(null);
+  const [chartDraft,setChartDraft] = useState<ChartDraft | null>(null);
+  if (chartDraft && (chartDraft.symbol !== symbol || chartDraft.context !== snapshot?.safety.context)) setChartDraft(null);
   const [preview, setPreview] = useState<{ symbol: string; lines: ChartPriceLineSpec[] } | null>(null);
   const [estimate, setEstimate] = useState<EntryEstimate | null>(null);
   const updatePreviewLines = useCallback((lines: ChartPriceLineSpec[]) => {
@@ -344,7 +348,10 @@ function TerminalContent() {
     if (currentPosition?.long) {
       lines.push({
         price: currentPosition.long.entryPrice,
-        title: `${verified ? `${sourceLabel} · ` : 'Sin verificar · '}Posición LONG (${currentPosition.long.amount})`,
+        title: `${verified ? snapshot.dry_run ? 'Sim. ' : '' : 'Sin verificar '}LONG ${currentPosition.long.amount}`,
+        pnl: verified ? currentPosition.long.unrealizedProfit : undefined,
+        group: 'position',
+        panel: 'positions',
         role: 'ok',
         basis: verified ? 'confirmed' : 'unverified',
         lineWidth: 2,
@@ -362,7 +369,10 @@ function TerminalContent() {
     if (currentPosition?.short) {
       lines.push({
         price: currentPosition.short.entryPrice,
-        title: `${verified ? `${sourceLabel} · ` : 'Sin verificar · '}Posición SHORT (${currentPosition.short.amount})`,
+        title: `${verified ? snapshot.dry_run ? 'Sim. ' : '' : 'Sin verificar '}SHORT ${currentPosition.short.amount}`,
+        pnl: verified ? currentPosition.short.unrealizedProfit : undefined,
+        group: 'position',
+        panel: 'positions',
         role: 'bad',
         basis: verified ? 'confirmed' : 'unverified',
         lineWidth: 2,
@@ -378,19 +388,21 @@ function TerminalContent() {
       }
     }
 
-    const actualOrders = ordersVerified && symbolOrderBook
+    const actualOrders = verified && snapshot.dry_run
+      ? snapshot.simulation?.open_orders?.filter(order => order.symbol === symbol) ?? []
+      : ordersVerified && symbolOrderBook
       ? [...symbolOrderBook.open_orders, ...symbolOrderBook.open_algos]
       : [];
 
     if (currentPosition?.protection) {
       const exits = currentPosition.protection.exit_strategy;
-      if (!ordersVerified) {
+      if (!ordersVerified && !actualOrders.some(o => o.role === 'coverage')) {
         const confirmed = verified && currentPosition.protection.confirmed;
         lines.push({
           price: currentPosition.protection.trigger_price,
           title: `${confirmed ? `${sourceLabel} · ` : 'Sin verificar · '}Cobertura`,
           basis: confirmed ? 'confirmed' : 'unverified',
-          role: 'accent',
+          role: 'cool',
           lineWidth: 2,
         });
       }
@@ -414,7 +426,7 @@ function TerminalContent() {
         });
       }
     }
-    if (currentPosition?.hedge?.sl_price && !ordersVerified) {
+    if (currentPosition?.hedge?.sl_price && !ordersVerified && !actualOrders.some(o => o.role === 'hedge_sl')) {
       const confirmed = verified && currentPosition.hedge.sl_confirmed;
       lines.push({
         price: currentPosition.hedge.sl_price,
@@ -433,7 +445,7 @@ function TerminalContent() {
         ? 'TP 1:1.5'
         : `TP ${currentPosition.tp.take_profit.toFixed(1)}%`;
       const hasTpOrder = actualOrders.some((order) => order.role === 'tp');
-      if (!ordersVerified) {
+      if (!ordersVerified && !hasTpOrder) {
         const confirmed = verified && currentPosition.tp.confirmed;
         lines.push({
           price: currentPosition.tp.entry_price * offset,
@@ -457,17 +469,37 @@ function TerminalContent() {
         : order.price && Number(order.price) > 0 ? order.price : null;
       const price = rawPrice === null ? null : Number(rawPrice);
       if (price === null || !Number.isFinite(price) || price <= 0) continue;
-      const own = order.owner === 'own';
-      const role: PriceLineRole = order.role === 'coverage' ? 'accent'
+      const own = !('owner' in order) || order.owner === 'own';
+      const simulatedStop = snapshot?.dry_run && snapshot.simulation?.config?.hedge_mode === false &&
+        order.role === 'coverage' && !currentPosition?.protection?.exit_strategy;
+      const direction = order.side === 'SELL' ? 'LONG' : order.side === 'BUY' ? 'SHORT' : null;
+      const leg = direction === 'LONG' ? currentPosition?.long : currentPosition?.short;
+      const exitRole = simulatedStop ? 'sl'
+        : order.role === 'hedge_sl' && currentPosition?.hedge?.sl_confirmed &&
+          currentPosition.hedge.sl_order_id === order.id ? 'hedge_sl'
+        : order.role === 'hedge_tp' && currentPosition?.hedge?.tp_order_id === order.id ? 'hedge_tp'
+        : order.role === 'tp' && currentPosition?.tp?.confirmed && currentPosition.tp.order_id === order.id ? 'tp' : null;
+      const role: PriceLineRole = simulatedStop ? 'bad' : order.role === 'coverage' ? 'cool'
         : order.role === 'hedge_sl' ? 'bad'
         : order.role === 'tp' || order.role === 'hedge_tp' ? 'ok'
-        : order.role === 'external' ? 'muted'
-        : order.role === 'unknown' ? 'accent'
-        : 'cool';
-      const label = own ? order.role_label : `Externa ${order.type ?? ''}`.trim();
+        : 'accent';
+      const label = simulatedStop ? 'SL' : own ? order.role_label : `Externa ${order.type ?? ''}`.trim();
       lines.push({
         price,
-        title: `Binance · ${label}${order.side ? ` ${order.side}` : ''}`,
+        exit: verified && own && order.status==='NEW' && exitRole && direction && leg && rawPrice &&
+          (exitRole.endsWith('sl') || Number(order.quantity)>0) &&
+          currentPosition?.phase !== 'REVIEW' && !snapshot.safety.automation && Number.isSafeInteger(order.id) &&
+          (simulatedStop || order.position_side===direction) ? {
+            symbol, order_id:order.id, role:exitRole, direction, previous:rawPrice, dry_run:snapshot.dry_run,
+            context:snapshot.safety.context, account:snapshot.safety.account, entry:leg.entryPrice,
+            quantity:exitRole.endsWith('sl') ? Math.abs(leg.amount) : Number(order.quantity),
+          } : undefined,
+        title: `${snapshot?.dry_run ? 'Sim. ' : ''}${label}${order.side ? ` ${order.side}` : ''}${order.quantity ? ` ${order.quantity}` : ''}`,
+        group: !own ? 'external' : order.role === 'coverage' || order.role === 'hedge_sl' ? 'coverage'
+          : order.role === 'tp' || order.role === 'hedge_tp' ? 'tp'
+          : order.role === 'rebuy' || order.role === 'grid' ? 'rebuy' : 'order',
+        panel: snapshot?.dry_run ? 'simulation' : order.kind === 'algo' ? 'conditional' : 'open',
+        dashed: true,
         role,
         basis: 'confirmed',
         lineWidth: order.role === 'coverage' || order.role === 'hedge_sl' ? 2 : 1,
@@ -508,7 +540,7 @@ function TerminalContent() {
       return lines;
     }
     return preview?.symbol === symbol ? [...lines, ...preview.lines] : lines;
-  }, [currentPosition, preview, symbol, activeTab, plan, verified, ordersVerified, symbolOrderBook, snapshot?.dry_run]);
+  }, [currentPosition, preview, symbol, activeTab, plan, verified, ordersVerified, symbolOrderBook, snapshot]);
 
   const applySymbol = useCallback((raw: string) => {
     const clean = raw.trim().toUpperCase();
@@ -524,6 +556,7 @@ function TerminalContent() {
   }, [symbol]);
 
   const handlePositionAction = (sym: string, tab: WorkspaceTab) => {
+    updateLayout({ workspace: 'trading' });
     setSymbol(sym);
     setActiveTab(tab);
     if (sym !== symbol) setPickedChartPrice(null);
@@ -535,13 +568,15 @@ function TerminalContent() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (shortcutBlocked(event)) return;
       const key = event.key.toLowerCase();
-      if (key === 'g') {
+      if (key === 'escape' && layout.workspace !== 'trading') {
+        updateLayout({ workspace: 'trading' });
+      } else if (key === 'g' && layout.workspace === 'trading') {
         event.preventDefault();
         toggleChart();
       } else if (key === 'f') {
         event.preventDefault();
-        setWorkspace(layout.workspace === 'watchlist' ? 'standard' : 'watchlist');
-      } else if (event.key === '/' && layout.workspace !== 'watchlist') {
+        toggleRadar();
+      } else if (event.key === '/') {
         event.preventDefault();
         setSymbolPickerOpen(true);
       } else if (event.key === '?') {
@@ -551,7 +586,7 @@ function TerminalContent() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleChart, setWorkspace, layout.workspace]);
+  }, [toggleChart, toggleRadar, updateLayout, layout.workspace]);
 
   // Drag & keyboard handlers for splitters
   const startDrag = (axis: 'left' | 'right' | 'dock') => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -561,7 +596,7 @@ function TerminalContent() {
     const startLayout = layout;
     const onMove = (e: PointerEvent) => {
       if (axis === 'left') {
-        updateLayout({ leftWidth: clamp(startLayout.leftWidth + (e.clientX - startX), 216, 360) });
+        updateLayout({ leftWidth: clamp(startLayout.leftWidth - (e.clientX - startX), 216, 360) });
       } else if (axis === 'right') {
         updateLayout({ rightWidth: clamp(startLayout.rightWidth - (e.clientX - startX), 320, 440) });
       } else {
@@ -585,7 +620,7 @@ function TerminalContent() {
     }
     if (axis === 'left' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
-      updateLayout((p) => ({ ...p, leftWidth: clamp(p.leftWidth + (e.key === 'ArrowRight' ? step : -step), 216, 360) }));
+      updateLayout((p) => ({ ...p, leftWidth: clamp(p.leftWidth + (e.key === 'ArrowLeft' ? step : -step), 216, 360) }));
     } else if (axis === 'right' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       updateLayout((p) => ({ ...p, rightWidth: clamp(p.rightWidth + (e.key === 'ArrowLeft' ? step : -step), 320, 440) }));
@@ -629,8 +664,8 @@ function TerminalContent() {
 
   const dockTabs: { id: DockTab; label: string; badge?: string | number | null }[] = [
     { id: 'positions', label: 'Posiciones', badge: positionsCount },
-    { id: 'open', label: 'Abiertas', badge: openOrdersCount },
-    { id: 'conditional', label: 'Condicionales', badge: condOrdersCount },
+    { id: 'open', label: 'Órdenes abiertas', badge: snapshot?.dry_run ? null : openOrdersCount ?? '—' },
+    { id: 'conditional', label: 'Condicionales', badge: snapshot?.dry_run ? null : condOrdersCount ?? '—' },
     { id: 'plan', label: 'Plan' },
     { id: 'history', label: 'Historial' },
     { id: 'journal', label: 'Diario', badge: snapshot?.journal?.length ?? null },
@@ -639,7 +674,14 @@ function TerminalContent() {
     ...(snapshot?.dry_run && snapshot.simulation ? [{ id: 'simulation' as const, label: 'Simulador' }] : []),
   ];
 
-  const showWatchlistColumn = layout.workspace === 'watchlist' || mobileTab === 'market';
+  const radarVisible = layout.radar && layout.workspace !== 'focus';
+  const showWatchlistColumn = radarVisible || mobileTab === 'market';
+  const radarCount = new Set(radarAlerts.map(a => a.symbol)).size;
+  const openPanel = (tab: DockTab) => {
+    setDockTab(tab);
+    updateLayout({ workspace: 'trading', dockCollapsed: false });
+    setMobileTab(tab === 'positions' ? 'positions' : 'more');
+  };
 
   const cycleDensity = () => {
     const order: DensityMode[] = ['auto', 'compact', 'comfortable'];
@@ -692,22 +734,22 @@ function TerminalContent() {
           </div>
 
           {/* Métricas financieras inline con divisores (Disponible y Margen utilizado estrictamente diferenciados) */}
-          <dl className="ticker-stats-strip hidden md:flex" aria-label="Cuenta de futuros en USDT">
+          <dl className="ticker-stats-strip" aria-label="Cuenta de futuros en USDT">
             {verified && currentPosition?.markPrice != null && (
-              <div className="ticker-stat">
+              <div className="ticker-stat ticker-stat-lg">
                 <dt>{snapshot.dry_run ? 'Ref.' : 'Mark'}</dt>
                 <dd>{formatPrice(currentPosition.markPrice, { mode: localeMode })}</dd>
               </div>
             )}
             <div className="ticker-stat" title={marginTooltip}>
               <dt>Patrimonio</dt>
-              <dd>{formatCurrency(acc?.marginBalance, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+              <dd>{formatCurrency(acc?.marginBalance, { digits: 2, mode: localeMode })} <span className="text-[9px] text-muted font-normal">USDT</span></dd>
             </div>
             <div className="ticker-stat" title={marginTooltip}>
               <dt>Disponible</dt>
-              <dd>{formatCurrency(acc?.availableBalance, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+              <dd>{formatCurrency(acc?.availableBalance, { digits: 2, mode: localeMode })} <span className="text-[9px] text-muted font-normal">USDT</span></dd>
             </div>
-            <div className="ticker-stat" title={marginTooltip}>
+            <div className="ticker-stat ticker-stat-lg" title={marginTooltip}>
               <dt>Margen usado</dt>
               <dd>{usedMarginPct != null ? formatPercentage(usedMarginPct, { digits: 2, mode: localeMode }) : 'Sin verificar'}</dd>
             </div>
@@ -717,11 +759,11 @@ function TerminalContent() {
                 {acc ? formatPnL(acc.unrealizedProfit, { digits: 2, mode: localeMode }) : '—'}
               </dd>
             </div>
-            <div className="ticker-stat hidden xl:flex">
+            <div className="ticker-stat ticker-stat-xl">
               <dt>Riesgo abierto</dt>
-              <dd>{formatCurrency(verified ? snapshot.safety.exposure?.open : null, { digits: 2, mode: localeMode })} <span className="text-[10px] text-muted font-normal">USDT</span></dd>
+              <dd>{formatCurrency(verified ? snapshot.safety.exposure?.open : null, { digits: 2, mode: localeMode })} <span className="text-[9px] text-muted font-normal">USDT</span></dd>
             </div>
-            <div className="ticker-stat hidden 2xl:flex">
+            <div className="ticker-stat ticker-stat-2xl">
               <dt>Exposición B / N</dt>
               <dd>{formatExposure(verified ? snapshot.safety.exposure?.gross : null, verified ? snapshot.safety.exposure?.net : null, { digits: 2, mode: localeMode })}</dd>
             </div>
@@ -730,19 +772,19 @@ function TerminalContent() {
 
         {/* Controles rápidos de vista, sesión y seguridad (Emergencia siempre a 1 clic) */}
         <div className="ticker-controls-group">
-          <div className="hidden lg:inline-flex items-center gap-0.5 rounded-pill border border-rule bg-paper-3 p-0.5" role="group" aria-label="Modo de espacio de trabajo">
+          <div className="workspace-modes hidden lg:inline-flex" role="group" aria-label="Modo de espacio de trabajo">
             {(
               [
-                ['standard', 'Estándar'],
-                ['watchlist', 'Watchlist'],
-                ['manage', 'Gestión'],
+                ['trading', 'Trading'],
+                ['analysis', 'Análisis'],
+                ['focus', 'Enfoque'],
               ] as [WorkspacePreset, string][]
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={layout.workspace === id}
-                onClick={() => setWorkspace(id)}
+                onClick={() => updateLayout({ workspace: id, ...(id === 'analysis' ? { radar: true } : {}) })}
                 className={`px-2 py-0.5 rounded-chip text-[11px] font-medium cursor-pointer transition-colors ${
                   layout.workspace === id ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
                 }`}
@@ -751,6 +793,10 @@ function TerminalContent() {
               </button>
             ))}
           </div>
+          <button type="button" aria-pressed={radarVisible} onClick={toggleRadar}
+            className="radar-toggle hidden lg:inline-flex" title="Mostrar u ocultar radar (F)">
+            <Radar size={15} /> Radar <span className="measured">{radarCount}</span>
+          </button>
 
           <SessionPanel pill />
 
@@ -763,6 +809,10 @@ function TerminalContent() {
             onExternalOpenChange={setSafetyOpen}
           />
 
+          <button type="button" className="p-1.5 cursor-pointer text-muted hover:text-ink" aria-label="Preferencias de la terminal" popoverTarget="terminal-options">
+            <SlidersHorizontal size={15} />
+          </button>
+          <div id="terminal-options" popover="auto" className="terminal-options">
           <button
             type="button"
             onClick={cycleDensity}
@@ -770,7 +820,7 @@ function TerminalContent() {
             title={`Densidad visual: ${layout.density === 'auto' ? 'Automática' : layout.density === 'compact' ? 'Compacta' : 'Confortable'}. Clic para cambiar.`}
             aria-label="Cambiar densidad visual"
           >
-            {layout.density === 'auto' ? 'Auto' : layout.density === 'compact' ? 'Comp.' : 'Conf.'}
+            Densidad: {layout.density === 'auto' ? 'Automática' : layout.density === 'compact' ? 'Compacta' : 'Confortable'}
           </button>
           <button
             type="button"
@@ -779,7 +829,7 @@ function TerminalContent() {
             title={localeMode === 'es' ? 'Formato español (81.200,50). Clic para formato internacional (81,200.50).' : 'Formato internacional (81,200.50). Clic para formato español (81.200,50).'}
             aria-label="Cambiar formato numérico regional"
           >
-            {localeMode === 'es' ? 'ES' : 'EN'}
+            Formato: {localeMode === 'es' ? '81.200,50' : '81,200.50'}
           </button>
           <button
             type="button"
@@ -788,7 +838,7 @@ function TerminalContent() {
             title="Restablecer tamaños de paneles"
             aria-label="Restablecer layout"
           >
-            <RotateCcw size={13} aria-hidden="true" />
+            <RotateCcw size={13} aria-hidden="true" /> Restablecer paneles
           </button>
           <button
             type="button"
@@ -797,8 +847,9 @@ function TerminalContent() {
             title="Atajos de teclado (?)"
             className="hidden sm:inline-flex p-1.5 rounded-pill border border-rule bg-paper-3 text-muted hover:text-ink cursor-pointer"
           >
-            <Keyboard size={13} aria-hidden="true" />
+            <Keyboard size={13} aria-hidden="true" /> Atajos de teclado
           </button>
+          </div>
         </div>
       </div>
 
@@ -811,10 +862,7 @@ function TerminalContent() {
         onOpenSafety={() => setSafetyOpen(true)}
         onConfirmEntryReview={setEntryToReview}
         onSelectSymbol={applySymbol}
-        onOpenSessionTab={() => {
-          setDockTab('session');
-          updateLayout({ dockCollapsed: false });
-        }}
+        onOpenSessionTab={() => openPanel('session')}
       />
 
       <ConfirmModal
@@ -827,23 +875,26 @@ function TerminalContent() {
         onConfirm={confirmEntryReview}
       />
 
-      {/* CABINA DE OPERACIÓN (2 columnas estilo Binance por defecto · 3 columnas estilo Finandy con Watchlist) */}
-      <div className="terminal-grid" data-workspace={layout.workspace}>
-        {/* COLUMNA OPCIONAL: WATCHLIST ACOPLADO (Finandy 3-col / Pestaña Mercado en móvil) */}
+      <div className="terminal-grid" data-workspace={layout.workspace} data-radar={radarVisible} data-chart={showChart}>
         {showWatchlistColumn && (
           <>
-            <aside className="cockpit-col cockpit-watchlist terminal-scroll" aria-label="Panel izquierdo de mercado">
+            <aside className="cockpit-col cockpit-watchlist terminal-scroll" aria-label="Radar y listas de mercado">
               <MarketWorkspace
+                initialView="radar"
                 symbol={symbol}
                 engineOnline={engineOnline}
                 snapshot={snapshot}
                 clock={clock}
                 quotesState={quotesState}
-                onApplySymbol={applySymbol}
+                onApplySymbol={(next) => {
+                  applySymbol(next);
+                  if (!showChart) toggleChart();
+                  setMobileTab('chart');
+                }}
                 onCustomSymbolsChange={setCustomSymbols}
               />
             </aside>
-            {layout.workspace === 'watchlist' && (
+            {radarVisible && (
               <div
                 role="separator"
                 aria-orientation="vertical"
@@ -876,6 +927,19 @@ function TerminalContent() {
                 confirmedLabel={snapshot?.dry_run ? 'la cartera simulada' : 'Binance'}
                 onLastPrice={handleLastPrice}
                 onSelectPrice={setPickedChartPrice}
+                onInspect={openPanel}
+                onExitRefresh={()=>{ symbolOrders.refresh(); void refreshSnapshot(); }}
+                wallet={verified ? snapshot.account?.walletBalance : null}
+                riskPct={snapshot?.config.risk_pct}
+                onPrepare={verified ? (drawing,riskUsdt)=>{
+                  setPickedChartPrice(null);
+                  setPreview(null);
+                  setEstimate(null);
+                  setChartDraft({symbol,context:snapshot.safety.context,drawing,riskUsdt});
+                  setActiveTab('entry');
+                  setMobileTab('trade');
+                  updateLayout({workspace:'trading'});
+                } : undefined}
                 fillContainer
               />
             </div>
@@ -898,7 +962,7 @@ function TerminalContent() {
           )}
 
           {/* Barra contextual de posición activa: siempre visible debajo del gráfico sin perder el contexto */}
-          <ActivePositionBar
+          {(layout.dockCollapsed || !showChart) && <ActivePositionBar
             symbol={symbol}
             position={currentPosition}
             allPositions={snapshot?.positions ?? []}
@@ -912,7 +976,7 @@ function TerminalContent() {
               setDockTab('positions');
               updateLayout({ dockCollapsed: false });
             }}
-          />
+          />}
 
           {/* Divisor Horizontal */}
           <div
@@ -933,37 +997,37 @@ function TerminalContent() {
           <div className="bottom-dock" data-collapsed={layout.dockCollapsed ? 'true' : 'false'}>
             <div className="dock-tabs-bar">
               <div className="flex items-center gap-0.5" role="tablist" aria-label="Paneles operativos inferiores">
-                {dockTabs.map((t) => (
+                {dockTabs.slice(0, 3).map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     role="tab"
                     aria-selected={activeDockTab === t.id}
                     onClick={() => {
-                      setDockTab(t.id);
-                      if (layout.dockCollapsed) updateLayout({ dockCollapsed: false });
+                      openPanel(t.id);
                     }}
                     className="dock-tab-btn"
                   >
-                    <span>{t.label}</span>
+                    <span title={t.id === 'positions' ? 'Todas las posiciones' : `Solo ${symbol}`}>{t.label}</span>
                     {t.badge != null && (
-                      <span className="chip measured">{t.badge}</span>
+                      <span className="measured">({t.badge})</span>
                     )}
                   </button>
                 ))}
               </div>
+              <select className="dock-more" aria-label="Más paneles" value={dockTabs.slice(3).some(t => t.id === activeDockTab) && !layout.dockCollapsed ? activeDockTab : ''}
+                onChange={e => openPanel(e.target.value as DockTab)}>
+                <option value="" disabled>Más</option>
+                {dockTabs.slice(3).map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+              <span className="dock-scope text-muted text-[11px]">{snapshot?.dry_run ? 'Órdenes virtuales en Simulador' : `Órdenes de ${symbol}`}</span>
 
               <div className="flex items-center gap-1 shrink-0 pl-2">
-                <button
-                  type="button"
-                  onClick={() => setWorkspace(layout.workspace === 'watchlist' ? 'standard' : 'watchlist')}
-                  aria-pressed={layout.workspace === 'watchlist'}
-                  title="Mostrar u ocultar panel de Watchlist (tecla F)"
-                  className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-chip border border-rule bg-paper-2 text-[11px] text-muted hover:text-ink cursor-pointer"
-                >
-                  <PanelLeft size={12} aria-hidden="true" />
-                  <span className="hidden xl:inline">Watchlist</span>
-                </button>
+                {activeDockTab === 'positions' && !layout.dockCollapsed && !!snapshot?.positions.length && (
+                  <button type="button" popoverTarget="position-filters" className="dock-filter px-2 text-xs text-muted hover:text-ink cursor-pointer">
+                    Filtros
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={toggleChart}
@@ -973,7 +1037,6 @@ function TerminalContent() {
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-chip border border-rule bg-paper-2 text-[11px] text-muted hover:text-ink cursor-pointer"
                 >
                   <CandlestickChart size={12} aria-hidden="true" />
-                  <span className="hidden xl:inline">{showChart ? 'Gráfico' : 'Mostrar'}</span>
                 </button>
                 <button
                   type="button"
@@ -996,7 +1059,11 @@ function TerminalContent() {
                     key={snapshot?.safety.context}
                     onCloseTarget={setTarget}
                     selectedSymbol={symbol}
-                    onSelectSymbol={applySymbol}
+                    onSelectSymbol={(next) => {
+                      applySymbol(next);
+                      if (!showChart) toggleChart();
+                      setMobileTab('chart');
+                    }}
                     onAction={handlePositionAction}
                     embedded
                   />
@@ -1113,8 +1180,14 @@ function TerminalContent() {
             livePrice={livePrice}
             priceTime={ticker?.symbol === symbol ? ticker.time : null}
             pickedChartPrice={pickedChartPrice}
+            chartDraft={chartDraft}
+            clearChartDraft={()=>setChartDraft(null)}
             activeTab={activeTab}
-            onTabChange={setActiveTab}
+            onTabChange={(tab) => {
+              setActiveTab(tab);
+              if (layout.workspace !== 'trading') updateLayout({ workspace: 'trading' });
+              if (window.matchMedia('(max-width: 859px)').matches) setMobileTab('trade');
+            }}
             position={currentPosition}
             onCloseTarget={setTarget}
             onPreviewLinesChange={updatePreviewLines}
@@ -1150,7 +1223,7 @@ function TerminalContent() {
       )}
 
       {mobilePosSheetOpen && currentPosition && (currentPosition.long || currentPosition.short) && (
-        <div className="fixed inset-0 z-[430] flex items-end md:hidden">
+        <div className="fixed inset-0 z-[430] flex items-end min-[860px]:hidden">
           <div className="fixed inset-0 bg-paper-3/80" onClick={() => setMobilePosSheetOpen(false)} />
           <div
             role="dialog"
@@ -1270,7 +1343,10 @@ function TerminalContent() {
           type="button"
           role="tab"
           aria-selected={mobileTab === 'chart'}
-          onClick={() => setMobileTab('chart')}
+          onClick={() => {
+            if (!showChart) toggleChart();
+            setMobileTab('chart');
+          }}
         >
           <TrendingUp size={17} aria-hidden="true" />
           <span>Gráfico</span>
@@ -1289,8 +1365,7 @@ function TerminalContent() {
           role="tab"
           aria-selected={mobileTab === 'positions'}
           onClick={() => {
-            setMobileTab('positions');
-            setDockTab('positions');
+            openPanel('positions');
           }}
         >
           <LayoutGrid size={17} aria-hidden="true" />
@@ -1301,8 +1376,7 @@ function TerminalContent() {
           role="tab"
           aria-selected={mobileTab === 'more'}
           onClick={() => {
-            setMobileTab('more');
-            if (dockTab === 'positions') setDockTab(snapshot?.dry_run ? 'simulation' : 'open');
+            openPanel(dockTab === 'positions' ? (snapshot?.dry_run ? 'simulation' : 'open') : dockTab);
           }}
         >
           <MoreHorizontal size={17} aria-hidden="true" />

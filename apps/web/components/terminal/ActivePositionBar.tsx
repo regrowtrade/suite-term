@@ -116,68 +116,70 @@ export const ActivePositionBar = memo(function ActivePositionBar({
         aria-label={`Posición cubierta activa en ${pos.symbol}`}
         data-testid="active-position-bar"
       >
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 w-full text-[11px]">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="measured font-medium text-ink">{pos.symbol}</span>
-            <span className="chip chip-accent">Dos patas</span>
+        <div className="flex flex-nowrap items-center justify-between gap-2 w-full text-[11px] overflow-x-auto terminal-scroll">
+          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 shrink-0">
+            <span className="measured font-medium text-ink whitespace-nowrap">{pos.symbol}</span>
+            <span className="chip chip-accent whitespace-nowrap">Dos patas</span>
 
-            <span className="inline-flex items-center gap-1.5 rounded-chip border border-rule bg-paper-3 px-2 py-0.5">
-              <span className="text-ok font-medium">LONG</span>
+            <span className="inline-flex items-center gap-1 rounded-chip border border-rule bg-paper-3 px-1.5 py-0.5 whitespace-nowrap">
+              <span className="text-ok font-medium">L</span>
               <span className="measured text-ink">{formatQuantity(pos.long.amount, { mode: localeMode })}</span>
               <span className={`measured ${pos.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                {verified ? formatPnL(pos.long.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode }) : '—'}
+                {verified ? formatPnL(pos.long.unrealizedProfit, { digits: 2, mode: localeMode }) : '—'}
               </span>
               <button
                 type="button"
                 disabled={!verified}
                 onClick={() => onCloseTarget({ scope: 'LEG', symbol: pos.symbol, leg: 'LONG', percent: 50 })}
-                className="text-cool hover:underline cursor-pointer disabled:opacity-50 ml-0.5"
+                className="text-cool hover:underline cursor-pointer disabled:opacity-50"
                 aria-label={`Revisar reducción individual LONG ${pos.symbol}`}
               >
-                Reducir
+                Red.
               </button>
             </span>
 
-            <span className="inline-flex items-center gap-1.5 rounded-chip border border-rule bg-paper-3 px-2 py-0.5">
-              <span className="text-bad font-medium">SHORT</span>
+            <span className="inline-flex items-center gap-1 rounded-chip border border-rule bg-paper-3 px-1.5 py-0.5 whitespace-nowrap">
+              <span className="text-bad font-medium">S</span>
               <span className="measured text-ink">{formatQuantity(pos.short.amount, { mode: localeMode })}</span>
               <span className={`measured ${pos.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                {verified ? formatPnL(pos.short.unrealizedProfit, { digits: 2, unit: 'USDT', mode: localeMode }) : '—'}
+                {verified ? formatPnL(pos.short.unrealizedProfit, { digits: 2, mode: localeMode }) : '—'}
               </span>
               <button
                 type="button"
                 disabled={!verified}
                 onClick={() => onCloseTarget({ scope: 'LEG', symbol: pos.symbol, leg: 'SHORT', percent: 50 })}
-                className="text-cool hover:underline cursor-pointer disabled:opacity-50 ml-0.5"
+                className="text-cool hover:underline cursor-pointer disabled:opacity-50"
                 aria-label={`Revisar reducción individual SHORT ${pos.symbol}`}
               >
-                Reducir
+                Red.
               </button>
             </span>
 
-            <span className="text-muted">
-              Combinado:{' '}
+            <span className="text-muted whitespace-nowrap">
+              Neto{' '}
               <b className={`measured font-medium ${pnlCls}`}>
-                {verified ? formatPnL(pnl, { digits: 2, unit: 'USDT', mode: localeMode }) : '—'}
+                {verified ? formatPnL(pnl, { digits: 2, mode: localeMode }) : '—'}
               </b>
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => onManageTab(pos.symbol, 'hedge')}
-              className="btn-quiet min-h-6 px-2 text-[11px]"
+              className="btn-quiet min-h-6 px-2 text-[11px] whitespace-nowrap"
+              title="Gestionar cobertura"
             >
-              <Layers size={11} aria-hidden="true" /> Gestionar cobertura
+              <Layers size={11} aria-hidden="true" /> Cobertura
             </button>
             <button
               type="button"
               disabled={!verified}
               onClick={() => onCloseTarget({ scope: 'SYMBOL', symbol: pos.symbol })}
-              className="btn-danger min-h-6 px-2 text-[11px]"
+              className="btn-danger min-h-6 px-2 text-[11px] whitespace-nowrap"
+              title="Revisar cierre de ambas patas"
             >
-              Revisar cierre de ambas
+              Cerrar ambas
             </button>
           </div>
         </div>
@@ -195,9 +197,9 @@ export const ActivePositionBar = memo(function ActivePositionBar({
       aria-label={`Posición activa en ${pos.symbol}`}
       data-testid="active-position-bar"
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 w-full text-[11px]">
+      <div className="flex flex-nowrap items-center justify-between gap-2 w-full text-[11px] overflow-x-auto terminal-scroll">
         {/* Información prioritaria: Símbolo, Dirección, Apalancamiento, Cantidad/Promedio, PnL, Protección y Gatillo */}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+        <div className="flex flex-nowrap items-center gap-1.5 min-w-0 shrink-0">
           <span className="measured font-medium text-ink">{pos.symbol}</span>
           <span className={`chip ${isLong ? 'chip-ok' : 'chip-bad'}`}>
             {leg.side} {pos.leverage ? formatLeverage(pos.leverage) : ''}

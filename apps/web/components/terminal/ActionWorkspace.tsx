@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import {
-  PlusCircle,
   Shield,
   Layers,
   Target,
@@ -24,6 +23,7 @@ import { ChartPriceLineSpec } from './PriceLadderChart';
 import { WorkspaceTab } from './LivePositionsPanel';
 import { Switch } from '@/components/ui/Switch';
 import { EntryTicket } from './EntryTicket';
+import type { ChartDraft } from './chartPosition';
 import { shortcutBlocked } from './shortcuts';
 
 interface ActionWorkspaceProps {
@@ -31,6 +31,8 @@ interface ActionWorkspaceProps {
   livePrice: number | null;
   priceTime: number | null;
   pickedChartPrice: number | null;
+  chartDraft: ChartDraft | null;
+  clearChartDraft: () => void;
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   position: PositionGroup | null;
@@ -102,6 +104,8 @@ export function ActionWorkspace({
   livePrice,
   priceTime,
   pickedChartPrice,
+  chartDraft,
+  clearChartDraft,
   activeTab,
   onTabChange,
   position,
@@ -390,22 +394,29 @@ export function ActionWorkspace({
         (1 + (singleLeg.side === 'LONG' ? 1 : -1) * (parseFloat(tpPct) / 100))
       : null;
 
-  const tabs: { id: WorkspaceTab; label: string; icon: typeof PlusCircle }[] = [
-    { id: 'entry', label: 'Entrada', icon: PlusCircle },
+  const tabs: { id: WorkspaceTab; label: string; icon: typeof Shield }[] = [
     { id: 'protect', label: 'Proteger', icon: Shield },
     { id: 'hedge', label: 'Desmonte', icon: Layers },
     { id: 'tp', label: 'Auto-TP', icon: Target },
   ];
+  const strategy = simulated || (position?.long && position.short) ? 'hedge' : position?.protection ? 'tp' : 'protect';
+  const selectTool = (tab: WorkspaceTab) => {
+    if (currentTab === tab) return;
+    onTabChange(tab);
+    setFeedback(null);
+    emitLines([]);
+  };
 
   return (
     <>
       <div className="ticket-workspace-root">
-        {/* Segmented Console Tab Row (1px seams) */}
-        <div
-          role="tablist"
-          aria-label="Herramientas de ejecución"
-          className="grid grid-cols-4 border-b border-rule bg-paper-3 divide-x divide-rule shrink-0"
-        >
+        <div className="ticket-tabs" role="tablist" aria-label="Herramientas de ejecución">
+          <button type="button" role="tab" disabled={submitting} aria-selected={currentTab === 'entry'}
+            onClick={() => selectTool('entry')}>Orden</button>
+          <button type="button" role="tab" disabled={submitting} aria-selected={currentTab !== 'entry'}
+            onClick={() => selectTool(currentTab === 'entry' ? strategy : currentTab)}>Estrategias</button>
+        </div>
+        {currentTab !== 'entry' && <div className="grid grid-cols-3 border-b border-rule shrink-0" role="group" aria-label="Estrategia">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = currentTab === t.id;
@@ -413,14 +424,9 @@ export function ActionWorkspace({
               <button
                 key={t.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                aria-pressed={active}
                 title={simulated && t.id !== 'entry' && t.id !== 'hedge' ? 'Disponible al operar en real o desde los controles simulados' : undefined}
-                onClick={() => {
-                  onTabChange(t.id);
-                  setFeedback(null);
-                  emitLines([]);
-                }}
+                onClick={() => selectTool(t.id)}
                 disabled={submitting || (simulated && t.id !== 'entry' && t.id !== 'hedge')}
                 className={`py-2 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
@@ -433,7 +439,7 @@ export function ActionWorkspace({
               </button>
             );
           })}
-        </div>
+        </div>}
 
         {/* Boleta de Entrada con pie fijo siempre visible */}
         {snapshot ? (
@@ -445,6 +451,8 @@ export function ActionWorkspace({
             clock={clock}
             active={currentTab === 'entry'}
             pickedChartPrice={pickedChartPrice}
+            chartDraft={chartDraft}
+            clearChartDraft={clearChartDraft}
             publish={onEstimate}
             position={position}
             onSwitchTab={onTabChange}
