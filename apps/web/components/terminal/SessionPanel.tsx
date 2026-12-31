@@ -14,7 +14,32 @@ function pnlTone(value: string | null): string {
   return numeric > 0 ? 'text-ok' : numeric < 0 ? 'text-bad' : '';
 }
 
-export function SessionPanel() {
+export function SessionAlertsBanner() {
+  const { snapshot, engineOnline } = useEngine();
+  const session = snapshot?.session;
+  if (!snapshot || !session) return null;
+  const fresh = engineOnline && snapshot.fresh;
+  const active = fresh && session.status === 'active';
+  const blocked = active ? session.blocked : [];
+  if (session.status !== 'corrupt' && fresh && blocked.length === 0) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      {session.status === 'corrupt' && (
+        <p role="alert" className="text-bad">{session.error || 'El estado de sesión no se puede leer.'}</p>
+      )}
+      {!fresh && session.status !== 'corrupt' && (
+        <p role="alert" className="text-accent">
+          Saldo de sesión sin verificar. Las entradas quedan bloqueadas hasta confirmar los datos.
+        </p>
+      )}
+      {blocked.map((reason) => (
+        <p key={reason} role="alert" className="text-accent">{reason}</p>
+      ))}
+    </div>
+  );
+}
+
+export function SessionPanel({ compact = false, pill = false }: { compact?: boolean; pill?: boolean } = {}) {
   const { snapshot, engineOnline } = useEngine();
   const [open, setOpen] = useState(false);
   const session = snapshot?.session;
@@ -23,10 +48,56 @@ export function SessionPanel() {
   const active = fresh && session.status === 'active';
   const blocked = active ? session.blocked : [];
   const limits = snapshot.safety.limits;
+  const sessionLimitsConfigured = limits.daily_loss != null || limits.daily_trades != null || limits.equity_loss != null;
+
+  if (pill) {
+    const toneClass = session.status === 'corrupt' || blocked.length > 0
+      ? 'border-bad bg-bad-soft text-bad'
+      : active
+        ? sessionLimitsConfigured
+          ? 'border-ok bg-ok-soft text-ok'
+          : 'border-rule bg-paper-3 text-ink-2 hover:border-rule-2 hover:text-ink'
+        : 'border-accent bg-accent-soft text-accent';
+    const shortStatus = session.status === 'corrupt'
+      ? 'Sesión ilegible'
+      : blocked.length > 0
+        ? `${blocked.length} bloq.`
+        : active
+          ? limits.daily_trades
+            ? `${session.entries ?? 0}/${limits.daily_trades}`
+            : sessionLimitsConfigured
+              ? 'OK'
+              : 'Sin límites'
+          : 'Sin verif.';
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Controles de sesión"
+          title={`Sesión UTC ${session.date ?? '—'} · Variación ${active && session.pnl != null ? `${session.pnl} USDT` : '—'} · Entradas ${active && session.entries != null ? session.entries : '—'}`}
+          className={`inline-flex items-center gap-1.5 min-h-7 px-2 rounded-pill border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${toneClass}`}
+        >
+          <CalendarClock size={12} aria-hidden="true" />
+          <span className="hidden xl:inline">Sesión</span>
+          <span className="measured">{shortStatus}</span>
+        </button>
+        {open && (
+          <SessionDialog
+            key={snapshot.safety.context}
+            snapshot={snapshot}
+            session={session}
+            online={engineOnline}
+            dismiss={() => setOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
     <>
-      <section className="console-panel px-3 py-2 text-xs" aria-label="Sesión de operación">
+      <section className={compact ? 'border-b border-rule bg-paper-2 px-3 py-1.5 text-xs shrink-0' : 'console-panel px-3 py-2 text-xs'} aria-label="Sesión de operación">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className={`chip ${snapshot.dry_run ? 'chip-accent' : 'chip-bad'}`}>
             {snapshot.dry_run ? 'Sesión simulada' : 'Sesión real'}
@@ -35,7 +106,7 @@ export function SessionPanel() {
             Jornada UTC <span className="measured text-ink-2">{session.date ?? '—'}</span>
           </span>
           <span className="text-muted">
-            PnL de sesión{' '}
+            Variación de billetera{' '}
             <b className={`measured font-normal ${active ? pnlTone(session.pnl) : ''}`}>
               {active && session.pnl != null
                 ? `${Number(session.pnl) > 0 ? '+' : ''}${amount(session.pnl, 2)} USDT` : '—'}
@@ -58,9 +129,13 @@ export function SessionPanel() {
           {session.status === 'corrupt' ? (
             <span className="chip chip-bad">Sesión ilegible</span>
           ) : blocked.length > 0 ? (
-            <span className="chip chip-bad">{blocked.length} límite(s) alcanzado(s)</span>
+            <span className="chip chip-bad">{blocked.length} restricción(es) de sesión</span>
           ) : active ? (
-            <span className="chip chip-ok">Dentro de límites</span>
+            sessionLimitsConfigured ? (
+              <span className="chip chip-ok">Límites de sesión sin alcanzar</span>
+            ) : (
+              <span className="chip chip-accent">Sin límites de sesión</span>
+            )
           ) : (
             <span className="chip chip-accent">Saldo sin verificar</span>
           )}
@@ -184,7 +259,7 @@ function SessionDialog({
               <dd className="measured text-ink">{fresh && session.baseline_wallet != null ? `${amount(session.baseline_wallet, 4)} USDT` : '—'}</dd></div>
             <div><dt className="text-muted">Saldo actual de billetera</dt>
               <dd className="measured text-ink">{fresh && session.current_wallet != null ? `${amount(session.current_wallet, 4)} USDT` : '—'}</dd></div>
-            <div><dt className="text-muted">PnL de sesión</dt>
+            <div><dt className="text-muted">Variación de billetera de sesión</dt>
               <dd className={`measured ${fresh ? pnlTone(session.pnl) : ''}`}>
                 {fresh && session.pnl != null
                   ? `${Number(session.pnl) > 0 ? '+' : ''}${amount(session.pnl, 4)} USDT` : '—'}
@@ -205,6 +280,11 @@ function SessionDialog({
                 {safety.limits.balance_reserve ? `${amount(safety.limits.balance_reserve, 2)} USDT` : 'Sin límite'}
               </dd></div>
           </dl>
+          <p className="leading-relaxed text-muted">
+            La variación de billetera no es el PnL realizado: incluye movimientos externos,
+            comisiones y financiación ya aplicados, y excluye el PnL flotante. La línea base se
+            fija al primer uso de la jornada UTC o al reiniciar la sesión.
+          </p>
           <p className="leading-relaxed text-muted">
             Los límites avanzados se editan en <strong className="font-medium text-ink-2">Emergencia y límites</strong>{' '}
             → <strong className="font-medium text-ink-2">Límites de entrada y sesión</strong>.

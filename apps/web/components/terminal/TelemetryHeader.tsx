@@ -53,6 +53,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
     setConfirmContext(null);
   }
 
+  const isTerminal = pathname.includes('/terminal');
   const getPageTitle = () => {
     if (pathname.includes('/terminal')) return 'Terminal de futuros';
     if (pathname.includes('/radar')) return 'Market Radar';
@@ -175,15 +176,20 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
       </div>
 
       {/* HEADER DESKTOP */}
-      <header className="hidden md:flex sticky top-0 z-[200] h-14 bg-paper border-b border-rule px-6 items-center justify-between gap-4">
+      <header className="hidden md:flex sticky top-0 z-[200] h-11 bg-paper border-b border-rule px-4 items-center justify-between gap-3">
         {/* Izquierda: Ruta + Comando rápido */}
         <div className="flex items-center gap-3 min-w-0">
+          {isTerminal && (
+            <button type="button" onClick={onOpenMobileMenu} aria-label="Abrir navegación" className="text-muted hover:text-ink cursor-pointer p-1">
+              <Menu size={18} aria-hidden="true" />
+            </button>
+          )}
           <span className="text-sm font-medium text-ink truncate">{getPageTitle()}</span>
 
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden xl:flex items-center gap-2.5 px-3 py-1.5 rounded-pill bg-paper-3 hover:border-rule-2 border border-rule text-xs text-muted hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
+            className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-pill bg-paper-3 hover:border-rule-2 border border-rule text-xs text-muted hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
             title="Abrir paleta rápida de pares y acciones (Ctrl+K)"
           >
             <Search size={13} className="text-muted" aria-hidden="true" />
@@ -200,7 +206,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
           <div className="hidden lg:flex items-center rounded-pill bg-paper-2 border border-rule divide-x divide-rule text-xs overflow-hidden">
             <div
               role="status"
-              className="flex items-center gap-2 px-3 py-1.5"
+              className="flex items-center gap-2 px-2.5 py-1"
               title={
                 watchdog?.reason ||
                 (engineOnline
@@ -235,8 +241,8 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               )}
             </div>
 
-            {snapshot?.account && engineOnline && snapshot.fresh && unrealized != null && Number.isFinite(unrealized) ? (
-              <div className="hidden xl:flex items-center gap-2 px-3 py-1.5">
+            {!isTerminal && (snapshot?.account && engineOnline && snapshot.fresh && unrealized != null && Number.isFinite(unrealized) ? (
+              <div className="hidden xl:flex items-center gap-2 px-2.5 py-1">
                 <Wallet size={12} className="text-cool shrink-0" aria-hidden="true" />
                 <span className="measured text-ink text-xs" title={snapshot.dry_run ? 'Saldo simulado' : 'Balance Binance Futures'}>
                   ${snapshot.account.walletBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -254,7 +260,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
                   {unrealized >= 0 ? '+' : ''}${unrealized.toFixed(2)}
                 </span>
               </div>
-            ) : <span className="px-2 text-muted">Saldo sin confirmar</span>}
+            ) : <span className="px-2 text-muted">Saldo sin confirmar</span>)}
           </div>
 
           {/* Modo Simulación / Real (Ámbar = operador) */}
@@ -263,18 +269,22 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               type="button"
               onClick={handleClickDryRun}
               disabled={togglingMode || !engineOnline}
-              className={`px-3 py-1.5 rounded-pill text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded-pill text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                 snapshot.dry_run
                   ? 'bg-accent-soft text-accent border-accent'
-                  : 'bg-bad-soft text-bad border-bad'
+                  : snapshot.execution_env === 'TESTNET'
+                    ? 'bg-cool-soft text-cool border-cool'
+                    : 'bg-bad-soft text-bad border-bad'
               }`}
               title={
                 snapshot.dry_run
-                  ? 'Modo simulación activo. Clic para activar ejecución real en Binance'
-                  : 'Ejecución real en Binance activa. Clic para regresar a simulación'
+                  ? 'Modo simulación activo. Clic para activar ejecución en Binance'
+                  : snapshot.execution_env === 'TESTNET'
+                    ? 'Entorno Binance Testnet / Demo activo (aislado de producción). Clic para regresar a simulación'
+                    : 'Ejecución real en Binance activa. Clic para regresar a simulación'
               }
             >
-              {snapshot.dry_run ? 'SIMULACIÓN' : 'REAL'}{!engineOnline && ' (último modo)'}
+              {snapshot.dry_run ? 'SIMULACIÓN' : snapshot.execution_env === 'TESTNET' ? 'TESTNET' : 'REAL'}{!engineOnline && ' (último modo)'}
             </button>
           )}
 
@@ -284,7 +294,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
               type="button"
               onClick={handleToggleVigilante}
               disabled={togglingVigilante}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-pill border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-pill border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 snapshot.vigilante_enabled
                   ? 'bg-cool-soft border-cool text-cool'
                   : 'bg-paper-2 border-rule text-muted hover:text-ink hover:border-rule-2'
@@ -307,7 +317,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
           <button
             type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-pill bg-paper-2 border border-rule text-muted hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
+            className="p-1.5 rounded-pill bg-paper-2 border border-rule text-muted hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
             title={soundEnabled ? 'Silenciar sonidos de alertas' : 'Activar sonidos de alertas'}
             aria-label={soundEnabled ? 'Silenciar sonidos' : 'Activar sonidos'}
           >
@@ -318,7 +328,7 @@ export function TelemetryHeader({ onOpenMobileMenu, onOpenCommandPalette }: Tele
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="relative p-2 rounded-pill bg-paper-2 border border-rule text-ink-2 hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
+            className="relative p-1.5 rounded-pill bg-paper-2 border border-rule text-ink-2 hover:text-ink hover:border-rule-2 transition-colors cursor-pointer"
             title="Registro de eventos del motor"
             aria-label="Abrir centro de eventos"
           >

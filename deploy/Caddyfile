@@ -1,0 +1,43 @@
+# Regrow Trade Terminal (suite-term) — Caddy Reverse Proxy
+# Reemplaza terminal.tudominio.com por tu dominio real (o usa la variable de entorno APP_DOMAIN).
+# Caddy emite y renueva automáticamente el certificado HTTPS/WSS vía Let's Encrypt.
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# No registrar tickets WebSocket enviados en Sec-WebSocket-Protocol ni cookies de sesión
+	log {
+		output file /var/log/caddy/suite-term.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>Sec-WebSocket-Protocol delete
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Solo el canal WebSocket autenticado por ticket de un uso se expone hacia FastAPI.
+	# Ningún endpoint REST (/api/* o /internal/*) del motor se expone a internet.
+	@engine_ws path /ws/stream
+	handle @engine_ws {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Todo lo demás pasa al BFF / App Next.js 16 en loopback privado.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

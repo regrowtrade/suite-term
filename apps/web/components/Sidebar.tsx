@@ -2,7 +2,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { useState, useRef, useEffect } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { authClient } from '@/app/lib/auth';
@@ -25,18 +25,34 @@ import {
   Sliders,
   PanelLeftClose,
   PanelLeftOpen,
+  Loader2,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { CreateAccountModal } from './CreateAccountModal';
 
 interface SidebarProps {
+  drawer?: boolean;
   isOpen: boolean;
   onClose: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
 }
 
-export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: SidebarProps) {
+const PREFETCH_ROUTES = ['/terminal', '/radar', '/settings', '/dashboard', '/trades'] as const;
+
+function NavPendingSpinner({ collapsed }: { collapsed: boolean }) {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return (
+    <Loader2
+      size={12}
+      aria-label="Cargando"
+      className={`animate-spin text-cool shrink-0 ${collapsed ? 'absolute right-1 top-1' : 'ml-auto'}`}
+    />
+  );
+}
+
+export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse, drawer }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { user } = useAuth();
@@ -70,9 +86,30 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
     { name: 'Motor y sistema', path: '/settings', icon: Sliders, badge: null, badgeClass: '' },
   ];
 
+  const prefetchedRef = useRef(false);
+
   useEffect(() => {
     onClose();
   }, [pathname, onClose]);
+
+  useEffect(() => {
+    if (prefetchedRef.current) return;
+    const targets = PREFETCH_ROUTES.filter((p) => p !== pathname);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const startTimer = setTimeout(() => {
+      prefetchedRef.current = true;
+      targets.forEach((routePath, idx) => {
+        const t = setTimeout(() => {
+          router.prefetch(routePath);
+        }, idx * 280);
+        timers.push(t);
+      });
+    }, 900);
+    return () => {
+      clearTimeout(startTimer);
+      timers.forEach((t) => clearTimeout(t));
+    };
+  }, [pathname, router]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -94,21 +131,22 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-paper-3/80 z-[290] md:hidden"
+          className={`fixed inset-0 bg-paper-3/80 z-[290] ${drawer ? '' : 'md:hidden'}`}
         />
       )}
 
       <aside
+        inert={drawer && !isOpen}
         className={`
           fixed left-0 top-0 h-screen bg-paper-3 border-r border-rule flex flex-col z-[300]
           transition-transform duration-200 ease-out
           ${isOpen ? 'translate-x-0 w-64' : '-translate-x-full w-64'}
-          md:translate-x-0 ${collapsed ? 'md:w-[72px]' : 'md:w-64'}
+          ${drawer ? '' : 'md:translate-x-0'} ${collapsed ? 'md:w-[60px]' : 'md:w-64'}
         `}
       >
         {/* 1. BRAND HEADER */}
         <div
-          className={`h-14 flex items-center border-b border-rule shrink-0 ${
+          className={`h-11 flex items-center border-b border-rule shrink-0 ${
             collapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
@@ -119,10 +157,10 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
           <button
             type="button"
             onClick={onToggleCollapse}
-            title={collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
-            aria-label={collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
+            title={drawer ? 'Cerrar navegación' : collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
+            aria-label={drawer ? 'Cerrar navegación' : collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}
             className={`hidden md:flex p-1.5 rounded-pill text-muted hover:text-ink hover:bg-paper-2 transition-colors cursor-pointer ${
-              collapsed ? 'absolute -right-3 top-4 bg-paper-2 border border-rule-2' : ''
+              collapsed ? 'absolute -right-3 top-2.5 bg-paper-2 border border-rule-2 z-10' : ''
             }`}
           >
             {collapsed ? (
@@ -143,7 +181,7 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
         </div>
 
         {/* 2. ACCOUNT SELECTOR (Journal) */}
-        <div className={`${collapsed ? 'px-2.5' : 'px-3'} py-3 border-b border-rule shrink-0`} ref={dropdownRef}>
+        <div className={`${collapsed ? 'px-2' : 'px-3'} py-2.5 border-b border-rule shrink-0`} ref={dropdownRef}>
           <div className="relative">
             <Tooltip.Root open={collapsed ? undefined : false}>
               <Tooltip.Trigger asChild>
@@ -256,7 +294,7 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
         </div>
 
         {/* 3. NAVIGATION MENU */}
-        <nav aria-label="Navegación principal" className={`flex-1 ${collapsed ? 'px-2.5' : 'px-3'} py-3 space-y-1 overflow-y-auto`}>
+        <nav aria-label="Navegación principal" className={`flex-1 ${collapsed ? 'px-2' : 'px-3'} py-2.5 space-y-1 overflow-y-auto`}>
           {menuItems.map((item) => {
             const isActive = pathname === item.path;
             const Icon = item.icon;
@@ -264,6 +302,9 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
               <Link
                 key={item.path}
                 href={item.path}
+                prefetch={true}
+                onMouseEnter={() => router.prefetch(item.path)}
+                onFocus={() => router.prefetch(item.path)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`flex items-center rounded-pill transition-colors relative border ${
                   collapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
@@ -284,6 +325,7 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
                     {item.badge}
                   </span>
                 )}
+                <NavPendingSpinner collapsed={collapsed} />
               </Link>
             );
 
@@ -382,7 +424,10 @@ export function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }: Sideba
             <div className="space-y-1.5">
               <Link
                 href="/profile"
-                className={`flex items-center rounded-pill hover:bg-paper-2 transition-colors w-full text-left ${
+                prefetch={true}
+                onMouseEnter={() => router.prefetch('/profile')}
+                onFocus={() => router.prefetch('/profile')}
+                className={`flex items-center rounded-pill hover:bg-paper-2 transition-colors w-full text-left relative ${
                   collapsed ? 'justify-center p-1.5' : 'gap-2.5 p-2'
                 }`}
                 title={collapsed ? user.name || user.email || 'Perfil' : undefined}

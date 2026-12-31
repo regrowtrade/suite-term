@@ -20,8 +20,8 @@ export function quoteIsFresh(quote: MarketQuote | undefined, clock: number): boo
   return diff >= -QUOTES_FUTURE_TOLERANCE_MS && diff < QUOTES_MAX_AGE_MS;
 }
 
-export function useMarketQuotes(symbol: string, positions: string[], enabled: boolean) {
-  const watchSymbols = Array.from(new Set([symbol, ...positions, ...QUICK_SYMBOLS])).slice(0, 16);
+export function useMarketQuotes(symbol: string, positions: string[], enabled: boolean, extraSymbols: string[] = []) {
+  const watchSymbols = Array.from(new Set([symbol, ...positions, ...extraSymbols, ...QUICK_SYMBOLS])).slice(0, 16);
   const key = watchSymbols.join(',');
   const read = useCallback(async (signal: AbortSignal) => {
     const list = key.split(',');

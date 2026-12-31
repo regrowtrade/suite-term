@@ -114,6 +114,10 @@ def _sync_get_account_summary() -> dict:
                                            "marginBalance", "initialMargin")},
             "availableExact": asset["availableBalance"],
             "walletExact": asset["walletBalance"],
+            "marginBalanceExact": asset["marginBalance"],
+            "unrealizedExact": asset["unrealizedProfit"],
+            "multiAssetsMargin": acc.get("multiAssetsMargin"),
+            "maintMargin": maint_margin,
             "marginRatio": margin_ratio,
         }
     except Exception as e:
@@ -302,19 +306,88 @@ def _sync_set_leverage(symbol: str, leverage: int):
     return binance_client.futures_change_leverage(symbol=symbol, leverage=int(leverage))
 
 
-def _sync_get_klines(symbol: str, interval: str = "15m", limit: int = 200) -> list[dict]:
-    raw = binance_client.futures_klines(symbol=symbol, interval=interval, limit=limit)
-    return [
-        {
-            "time": int(k[0] // 1000),
-            "open": float(k[1]),
-            "high": float(k[2]),
-            "low": float(k[3]),
-            "close": float(k[4]),
-            "volume": float(k[5]),
-        }
-        for k in raw
-    ]
+INTERVAL_SECONDS = {
+    "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400,
+    "1w": 604800, "1M": 2592000,
+}
+
+
+def _parse_kline_row(k) -> dict:
+    return {
+        "time": int(k[0] // 1000),
+        "open": float(k[1]),
+        "high": float(k[2]),
+        "low": float(k[3]),
+        "close": float(k[4]),
+        "volume": float(k[5]),
+        "quote_volume": float(k[7]) if len(k) > 7 and k[7] is not None else 0.0,
+    }
+
+
+def _sync_get_klines(symbol: str, interval: str = "15m", limit: int = 200, *,
+                     start_time: int | None = None, end_time: int | None = None) -> list[dict]:
+    params: dict = {"symbol": symbol, "interval": interval, "limit": limit}
+    if start_time is not None:
+        params["startTime"] = int(start_time)
+    if end_time is not None:
+        params["endTime"] = int(end_time)
+    raw = binance_client.futures_klines(**params)
+    return [_parse_kline_row(k) for k in raw]
+
+
+def _sync_get_session_klines(symbol: str, interval: str = "15m", *, limit: int = 240,
+                             session_start_ms: int | None = None, end_time_ms: int | None = None,
+                             max_pages: int = 4) -> dict:
+    """Obtiene velas visuales + historial completo desde 00:00 UTC paginado respetando límites de Binance."""
+    bar_sec = INTERVAL_SECONDS.get(interval, 900)
+    now_sec = int((end_time_ms // 1000) if end_time_ms is not None else time.time())
+    session_start_sec = int(session_start_ms // 1000) if session_start_ms is not None else (now_sec // 86400) * 86400
+    visual = _sync_get_klines(symbol, interval=interval, limit=limit, end_time=end_time_ms)
+    by_time: dict[int, dict] = {c["time"]: c for c in visual}
+    earliest_visual = min(by_time.keys()) if by_time else None
+
+    truncated = False
+    if earliest_visual is None or earliest_visual > session_start_sec:
+        cursor_ms = session_start_sec * 1000
+        stop_ms = (earliest_visual * 1000 - 1) if earliest_visual is not None else (end_time_ms or int(time.time() * 1000))
+        pages = 0
+        while cursor_ms <= stop_ms and pages < max_pages:
+            batch = _sync_get_klines(symbol, interval=interval, limit=1500, start_time=cursor_ms, end_time=stop_ms)
+            pages += 1
+            if not batch:
+                break
+            for candle in batch:
+                by_time[candle["time"]] = candle
+            last_ts = max(c["time"] for c in batch)
+            if len(batch) < 1500 or (last_ts + bar_sec) * 1000 > stop_ms:
+                break
+            next_cursor = (last_ts + bar_sec) * 1000
+            if next_cursor <= cursor_ms:
+                truncated = True
+                break
+            cursor_ms = next_cursor
+        else:
+            if cursor_ms <= stop_ms:
+                truncated = True
+
+    merged = [by_time[t] for t in sorted(by_time.keys())]
+    session_candles = [c for c in merged if c["time"] >= session_start_sec]
+    has_start = bool(session_candles and session_candles[0]["time"] <= session_start_sec + bar_sec)
+    has_gaps = any(
+        session_candles[i]["time"] - session_candles[i - 1]["time"] > bar_sec
+        for i in range(1, len(session_candles))
+    )
+    pos_vol = [c for c in session_candles if c["volume"] > 0]
+    method = "quote_volume" if pos_vol and all(c.get("quote_volume", 0.0) > 0 for c in pos_vol) else "typical_price"
+    return {
+        "candles": visual if len(visual) <= len(merged) else merged[-limit:],
+        "session_candles": session_candles,
+        "session_start": session_start_sec,
+        "session_complete": bool(has_start and not has_gaps and not truncated),
+        "has_gaps": has_gaps,
+        "vwap_method": method,
+    }
 
 
 def _sync_get_income_history(symbol: str, start_time_ms: int, end_time_ms: int) -> dict:
@@ -346,6 +419,59 @@ def _sync_get_income_history(symbol: str, start_time_ms: int, end_time_ms: int) 
         "funding_fee": round(funding, 4),
         "net_pnl": round(net, 4),
     }
+
+
+def _sync_get_income_events(start_time_ms: int, end_time_ms: int, *, max_pages: int = 10) -> list[dict]:
+    """Consulta paginada por ventana temporal en GET /fapi/v1/income (sin parámetro deprecado page)."""
+    if start_time_ms < 0 or end_time_ms < start_time_ms:
+        raise ValueError("Ventana temporal de ingresos inválida.")
+    events: list[dict] = []
+    seen: set[tuple] = set()
+    cursor = int(start_time_ms)
+    for _ in range(max_pages):
+        rows = binance_client.futures_income_history(
+            startTime=cursor, endTime=int(end_time_ms), limit=1000,
+        )
+        if not isinstance(rows, list):
+            raise RuntimeError("Historial de movimientos de Binance con formato inesperado.")
+        if not rows:
+            return events
+        times: list[int] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RuntimeError("Registro de movimientos de Binance inválido.")
+            inc_type = row.get("incomeType")
+            asset = row.get("asset")
+            income = row.get("income")
+            ts = row.get("time")
+            tran_id = row.get("tranId")
+            if (not isinstance(inc_type, str) or not inc_type
+                    or not isinstance(asset, str) or not asset
+                    or income is None or not isinstance(ts, int) or tran_id is None):
+                raise RuntimeError("Registro de movimientos de Binance incompleto.")
+            key = (str(tran_id), ts, inc_type, asset, str(income))
+            if key not in seen:
+                seen.add(key)
+                events.append({
+                    "tranId": str(tran_id),
+                    "symbol": str(row.get("symbol") or ""),
+                    "incomeType": inc_type,
+                    "income": str(income),
+                    "asset": asset,
+                    "time": ts,
+                })
+            times.append(ts)
+        if len(rows) < 1000:
+            return events
+        min_ts, max_ts = min(times), max(times)
+        if max_ts <= min_ts or max_ts >= end_time_ms:
+            raise RuntimeError("Historial de movimientos truncado en la misma ventana temporal.")
+        cursor = max_ts + 1
+    raise RuntimeError("Historial de movimientos excedió el límite de páginas verificables.")
+
+
+async def async_get_income_events(start_time_ms: int, end_time_ms: int) -> list[dict]:
+    return await asyncio.to_thread(_sync_get_income_events, start_time_ms, end_time_ms)
 
 
 # ─── Wrappers Asíncronos Seguros ─────────────────────────────────────────────
@@ -388,7 +514,8 @@ def checked_price(symbol, result):
 
 async def ticker(symbol):
     row = await asyncio.to_thread(binance_client.futures_symbol_ticker, symbol=symbol)
-    return {"symbol": symbol, "price": checked_price(symbol, row), "time": int(row["time"])}
+    price = checked_price(symbol, row)
+    return {"symbol": symbol, "price": price, "priceExact": str(Decimal(row["price"])), "time": int(row["time"])}
 
 
 def _read_tickers():
@@ -458,8 +585,17 @@ async def async_checked_open_orders(symbol: str):
     return await asyncio.to_thread(binance_client.futures_get_open_orders, symbol=symbol)
 
 
-async def async_get_klines(symbol: str, interval: str = "15m", limit: int = 200) -> list[dict]:
-    return await asyncio.to_thread(_sync_get_klines, symbol, interval, limit)
+async def async_get_klines(symbol: str, interval: str = "15m", limit: int = 200, *,
+                           start_time: int | None = None, end_time: int | None = None) -> list[dict]:
+    return await asyncio.to_thread(_sync_get_klines, symbol, interval, limit, start_time=start_time, end_time=end_time)
+
+
+async def async_get_session_klines(symbol: str, interval: str = "15m", limit: int = 240, *,
+                                   session_start_ms: int | None = None, end_time_ms: int | None = None) -> dict:
+    return await asyncio.to_thread(
+        _sync_get_session_klines, symbol, interval, limit=limit,
+        session_start_ms=session_start_ms, end_time_ms=end_time_ms,
+    )
 
 
 async def async_set_leverage(symbol: str, leverage: int):
@@ -515,11 +651,26 @@ async def async_cancel_sl_order(symbol: str, order_id: int):
     return await _trade(binance_client.futures_cancel_algo_order, symbol=symbol, algoId=order_id)
 
 
+async def async_amend_limit(symbol, order_id, side, quantity, price):
+    """Modificar el precio conservando ID, lado y cantidad de la orden límite."""
+    return await _trade(binance_client.futures_modify_order, symbol=symbol, orderId=order_id,
+                        side=side, quantity=quantity, price=price)
+
+
 async def _trade(action, *args, **kwargs):
-    from config import ALLOW_LIVE_TRADING, BINANCE_CONFIGURED, DRY_RUN
+    import config as cfg
     from database import is_dry_run_mode
 
-    if not ALLOW_LIVE_TRADING or not BINANCE_CONFIGURED or is_dry_run_mode(DRY_RUN):
+    if is_dry_run_mode(cfg.DRY_RUN):
+        raise RuntimeError("Las escrituras a Binance están deshabilitadas en simulación.")
+    if cfg.EXECUTION_ENV == "TESTNET":
+        if not cfg.ALLOW_TESTNET_TRADING or not cfg.BINANCE_TESTNET_CONFIGURED:
+            raise RuntimeError("Las escrituras en Binance Testnet requieren ALLOW_TESTNET_TRADING y credenciales Testnet.")
+        fapi = str(getattr(binance_client, "FUTURES_URL", ""))
+        if "fapi.binance.com" in fapi and "demo-fapi.binance.com" not in fapi:
+            raise RuntimeError("Bloqueo de seguridad: cliente en modo TESTNET apunta a producción.")
+        return await asyncio.to_thread(action, *args, **kwargs)
+    if not cfg.ALLOW_LIVE_TRADING or not cfg.BINANCE_CONFIGURED:
         raise RuntimeError("Las escrituras a Binance están deshabilitadas en simulación.")
     return await asyncio.to_thread(action, *args, **kwargs)
 

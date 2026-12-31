@@ -66,6 +66,7 @@
 
 /* ── Console Controls (All 8 States) ───────────────────────────────────── */
 
+@layer components {
 .btn-primary {
   display: inline-flex;
   align-items: center;
@@ -258,6 +259,7 @@
   border-color: var(--color-bad);
   background-color: var(--color-bad-soft);
   color: var(--color-bad);
+}
 }
 
 /* Quiet link underline */

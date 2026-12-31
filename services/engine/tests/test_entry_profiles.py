@@ -160,3 +160,157 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api, "_compute_entry_plan", AsyncMock(side_effect=lambda *a, **k: risk.invalidate())):
             with self.assertRaises(HTTPException):
                 await api.entry_estimate(self.req, risk.context())
+
+    async def test_risk_usdt_validated_by_backend_and_profile_default_id(self):
+        req = self.req.model_copy(update=dict(risk_usdt=15.0))
+        estimate = await api.entry_estimate(req, risk.context())
+        self.assertEqual(estimate["risk_usdt"], 15.0)
+        self.assertEqual(Decimal(estimate["summary"]["target"]), Decimal("15"))
+        # Exceder el 50 % del saldo (500 USDT sobre 1000) debe rechazarse con HTTP 400.
+        over = self.req.model_copy(update=dict(risk_usdt=501.0))
+        with self.assertRaises(HTTPException) as exc:
+            await api.entry_estimate(over, risk.context())
+        self.assertEqual(exc.exception.status_code, 400)
+        # default_id válido se persiste; default_id inexistente se rechaza.
+        pid = uuid4()
+        profile = dict(id=pid, name="Base", order_type="LIMIT", sizing_mode="by_trigger",
+                       risk_pct=1.0, leverage=10, dist_pct=3.0, num_recompras=2,
+                       working_type="MARK_PRICE", trailing=False, unload=False)
+        saved = profiles.save(profiles.Profiles(revision=0, items=[profile], default_id=pid))
+        self.assertEqual(saved.default_id, pid)
+        with self.assertRaises(Exception):
+            profiles.Profiles(revision=1, items=[profile], default_id=uuid4())
+
+    async def test_usdt_profile_persists_fixed_amount_across_balance_changes_and_restart(self):
+        # Perfil fijo de 25 USDT guardado y recargado tras reinicio: nunca se convierte a porcentaje.
+        pid = uuid4()
+        usdt_profile = dict(
+            id=pid, name="Fijo 25 USDT", order_type="LIMIT", sizing_mode="by_trigger",
+            risk_unit="USDT", risk_value=25.0, leverage=10, dist_pct=3.0, num_recompras=2,
+            working_type="MARK_PRICE", trailing=False, unload=False,
+        )
+        saved = await api.save_profiles(profiles.Profiles(revision=0, items=[usdt_profile], default_id=pid))
+        self.assertEqual(saved.items[0].risk_unit, "USDT")
+        self.assertEqual(saved.items[0].risk_value, 25.0)
+        self.assertIsNone(saved.items[0].risk_pct)
+
+        # Persistencia después de reiniciar la DB.
+        db.init_db()
+        reloaded = profiles.read()
+        self.assertEqual(reloaded.items[0].risk_unit, "USDT")
+        self.assertEqual(reloaded.items[0].risk_value, 25.0)
+        self.assertIsNone(reloaded.items[0].risk_pct)
+
+        # Duplicación de perfil monetario conserva unidad y valor.
+        dup = reloaded.items[0].model_copy(update={"id": uuid4(), "name": "Fijo 25 copia"})
+        saved2 = await api.save_profiles(profiles.Profiles(revision=reloaded.revision, items=[reloaded.items[0], dup]))
+        self.assertEqual(saved2.items[1].risk_unit, "USDT")
+        self.assertEqual(saved2.items[1].risk_value, 25.0)
+        self.assertIsNone(saved2.items[1].risk_pct)
+
+        # Evaluar el mismo perfil fijo de 25 USDT con saldos de 1000, 2000 y 500 USDT.
+        for bal, expected_pct in ((1000.0, 2.5), (2000.0, 1.25), (500.0, 5.0)):
+            req = api.EntryPreviewRequest(
+                symbol="ETHUSDT", direction="LONG", entry_price=100, trigger_price=90,
+                risk_unit="USDT", risk_usdt=reloaded.items[0].risk_value,
+            )
+            plan = await api._compute_entry_plan(req, balance=bal)
+            summary = risk.entry_summary(plan)
+            self.assertEqual(plan["risk_unit"], "USDT")
+            self.assertEqual(plan["risk_usdt"], 25.0)
+            self.assertAlmostEqual(plan["risk_pct"], expected_pct, places=6)
+            self.assertEqual(Decimal(summary["target"]), Decimal("25"))
+            self.assertEqual(summary["risk_unit"], "USDT")
+            self.assertEqual(Decimal(summary["rounding_diff"]), Decimal(summary["risk"]) - Decimal("25"))
+
+        # Perfil porcentual (2.5%) sí escala con el saldo (1000 -> 25, 2000 -> 50).
+        for bal, expected_target in ((1000.0, Decimal("25")), (2000.0, Decimal("50"))):
+            req = api.EntryPreviewRequest(
+                symbol="SOLUSDT", direction="LONG", entry_price=100, trigger_price=90,
+                risk_unit="PERCENT", risk_pct=2.5,
+            )
+            plan = await api._compute_entry_plan(req, balance=bal)
+            summary = risk.entry_summary(plan)
+            self.assertEqual(plan["risk_unit"], "PERCENT")
+            self.assertEqual(Decimal(summary["target"]), expected_target)
+
+        # Saldo insuficiente: 25 USDT sobre 40 USDT supera el 50 % (20 USDT) -> HTTP 400.
+        with self.assertRaises(HTTPException) as low_bal:
+            await api._compute_entry_plan(
+                api.EntryPreviewRequest(
+                    symbol="BTCUSDT", direction="LONG", entry_price=100, trigger_price=90,
+                    risk_unit="USDT", risk_usdt=25.0,
+                ),
+                balance=40.0,
+            )
+        self.assertEqual(low_bal.exception.status_code, 400)
+
+        # Límite de riesgo autorizado por operación (10 USDT) bloquea un perfil fijo de 25 USDT.
+        db.set_setting("limits:" + risk.account(), risk.Limits(trade=Decimal("10")).model_dump_json())
+        plan_25 = await api._compute_entry_plan(
+            api.EntryPreviewRequest(
+                symbol="BTCUSDT", direction="LONG", entry_price=100, trigger_price=90,
+                risk_unit="USDT", risk_usdt=25.0,
+            ),
+            balance=1000.0,
+        )
+        with self.assertRaises(HTTPException) as cap_exc:
+            await risk.authorize(plan_25)
+        self.assertEqual(cap_exc.exception.status_code, 409)
+
+    async def test_legacy_profile_without_risk_unit_migrates_compatibly(self):
+        legacy_json = (
+            '{"revision":3,"items":[{"id":"11111111-1111-4111-8111-111111111111",'
+            '"name":"Legacy 2%","order_type":"LIMIT","sizing_mode":"by_trigger",'
+            '"risk_pct":2,"leverage":10,"dist_pct":3,"num_recompras":1,'
+            '"working_type":"MARK_PRICE","trailing":false,"unload":false}]}'
+        )
+        db.set_setting("profiles:" + risk.account(), legacy_json)
+        loaded = profiles.read()
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.revision, 3)
+        self.assertEqual(loaded.items[0].risk_unit, "PERCENT")
+        self.assertEqual(loaded.items[0].risk_value, 2.0)
+        self.assertEqual(loaded.items[0].risk_pct, 2.0)
+
+    async def test_session_klines_paginates_from_utc_midnight_with_quote_volume(self):
+        import binance_service as bs
+        # Simular 1m a las 16:00 UTC (960 velas desde 00:00 UTC) cuando el visual pide 240.
+        day_start = 1700006400  # 2023-11-15 00:00:00 UTC (múltiplo exacto de 86400)
+        assert day_start % 86400 == 0
+        end_sec = day_start + 959 * 60
+
+        def make_row(ts_sec, price, vol):
+            return [ts_sec * 1000, str(price), str(price + 1), str(price - 1), str(price),
+                    str(vol), (ts_sec + 59) * 1000, str(price * vol)]
+
+        def fake_futures_klines(**params):
+            lim = params.get("limit", 240)
+            st = params.get("startTime")
+            et = params.get("endTime")
+            if st is None:
+                # Últimas 240 velas hasta end_sec
+                first = end_sec - (lim - 1) * 60
+                return [make_row(first + i * 60, 100.0 + (i % 5), 10.0) for i in range(lim)]
+            start_s = st // 1000
+            stop_s = et // 1000 if et is not None else end_sec
+            rows = []
+            cur = start_s
+            while cur <= stop_s and len(rows) < lim:
+                rows.append(make_row(cur, 100.0, 10.0))
+                cur += 60
+            return rows
+
+        with patch.object(bs.binance_client, "futures_klines", side_effect=fake_futures_klines):
+            res = bs._sync_get_session_klines(
+                "BTCUSDT", "1m", limit=240,
+                session_start_ms=day_start * 1000, end_time_ms=end_sec * 1000,
+            )
+        self.assertTrue(res["session_complete"])
+        self.assertFalse(res["has_gaps"])
+        self.assertEqual(res["vwap_method"], "quote_volume")
+        self.assertEqual(len(res["candles"]), 240)
+        self.assertEqual(len(res["session_candles"]), 960)
+        self.assertEqual(res["session_candles"][0]["time"], day_start)
+        self.assertEqual(res["session_candles"][-1]["time"], end_sec)
+        self.assertGreater(res["session_candles"][0]["quote_volume"], 0)

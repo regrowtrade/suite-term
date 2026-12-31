@@ -16,6 +16,8 @@ interface OrderCenterProps {
   ordersLoading: boolean;
   onRefreshOrders: () => void;
   onReviewEntryCancellation: () => void;
+  view?: 'all' | 'open' | 'conditional' | 'history';
+  embedded?: boolean;
 }
 
 type OrderActionKind = 'cancel_tp' | 'cancel_protection' | 'abort_hedge';
@@ -165,7 +167,7 @@ function OrderRow({
 
 export function OrderCenter({
   symbol, clock, engineOnline, orders, ordersError, ordersLoading, onRefreshOrders,
-  onReviewEntryCancellation,
+  onReviewEntryCancellation, view = 'all', embedded = false,
 }: OrderCenterProps) {
   const { snapshot, refreshSnapshot } = useEngine();
   const ctx = snapshot?.safety.context;
@@ -189,14 +191,22 @@ export function OrderCenter({
     setFeedback(null);
   }
 
-  const open = useMemo(
-    () => (orders && orders.symbol === symbol ? [...orders.open_orders, ...orders.open_algos] : []),
-    [orders, symbol]
-  );
+  const open = useMemo(() => {
+    if (!orders || orders.symbol !== symbol) return [];
+    if (view === 'open') return orders.open_orders;
+    if (view === 'conditional') return orders.open_algos;
+    return [...orders.open_orders, ...orders.open_algos];
+  }, [orders, symbol, view]);
   const ownOpen = open.filter((order) => order.owner === 'own');
   const externalOpen = open.filter((order) => order.owner === 'external');
   const history = orders && orders.symbol === symbol ? orders.history : [];
   const entries = orders && orders.symbol === symbol ? orders.entries : [];
+  const showOpenSections = view === 'all' || view === 'open' || view === 'conditional';
+  const showHistorySections = view === 'all' || view === 'history';
+  const sectionTitle = view === 'open' ? 'Órdenes abiertas'
+    : view === 'conditional' ? 'Órdenes condicionales'
+    : view === 'history' ? 'Historial y entradas'
+    : 'Órdenes y actividad';
 
   const handleAction = (order: SymbolOrder, kind: OrderActionKind | 'entries') => {
     setError(null);
@@ -208,9 +218,9 @@ export function OrderCenter({
     setPending({ order, kind });
   };
 
-  const executePending = async () => {
+  async function executePending() {
     if (!pending || running.current || !ctx || !engineOnline) return;
-    if (!actionable || !orderBookIsVerified(orders, ordersError, engineOnline, Date.now(), symbol)
+    if (!actionable || !orderBookIsVerified(orders, ordersError, engineOnline, clock, symbol)
         || !ownOpen.some(order => order.id === pending.order.id && order.kind === pending.order.kind
           && order.role === pending.order.role && order.client_id === pending.order.client_id
           && order.executed_qty === pending.order.executed_qty && order.status === pending.order.status)) {
@@ -279,10 +289,10 @@ export function OrderCenter({
 
   return (
     <>
-      <div className="console-panel overflow-hidden">
-        <div className="px-4 py-3 border-b border-rule bg-paper-2 flex flex-wrap items-center justify-between gap-2">
+      <div className={embedded ? 'overflow-hidden' : 'console-panel overflow-hidden'}>
+        <div className={`${embedded ? 'px-1 pb-1' : 'px-4 py-3 bg-paper-2'} border-b border-rule flex flex-wrap items-center justify-between gap-2`}>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-medium text-ink">Órdenes y actividad</h2>
+            <h2 className={embedded ? 'sr-only' : 'text-sm font-medium text-ink'}>{sectionTitle}</h2>
             <span className="measured text-xs text-cool">{symbol}</span>
             <span className={`chip ${dryRun ? 'chip-accent' : verified ? 'chip-ok' : stale ? 'chip-accent' : 'chip'}`}>
               {dryRun ? 'Simulación'
@@ -291,6 +301,9 @@ export function OrderCenter({
                 : stale ? 'Última lectura sin verificar'
                 : ordersLoading ? 'Consultando…' : 'Sin verificar'}
             </span>
+            {embedded && showOpenSections && verified && <span className="text-xs text-muted">
+              Binance: {ownOpen.length} propias / {externalOpen.length} externas
+            </span>}
           </div>
           <button
             type="button"
@@ -304,7 +317,7 @@ export function OrderCenter({
           </button>
         </div>
 
-        <div className="space-y-3 p-3 text-xs">
+        <div className={embedded ? 'compact-orders text-xs space-y-1' : 'space-y-3 p-3 text-xs'}>
           {feedback && (
             <div role="status" className="flex items-start gap-2 rounded-pill border border-ok bg-ok-soft px-3 py-2 text-ok">
               <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -352,109 +365,123 @@ export function OrderCenter({
 
           {orders && orders.symbol === symbol && !dryRun && (verified || stale) && (
             <>
-              <p className={verified ? 'text-muted' : 'text-accent'}>
-                {verified ? 'Órdenes abiertas confirmadas en Binance' : 'Última lectura conocida (sin verificar)'}
-                {' · '}Propias <strong className="measured font-normal text-ink">{ownOpen.length}</strong>
-                {' · '}Externas <strong className="measured font-normal text-ink">{externalOpen.length}</strong>
-              </p>
-
-              {verified && open.length === 0 && (
-                <p className="text-muted">Sin órdenes abiertas en Binance para {symbol}.</p>
-              )}
-
-              {ownOpen.length > 0 && (
-                <div className="overflow-hidden rounded-pill border border-rule">
-                  <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">Propias · gestionadas por el motor</p>
-                  <div className="divide-y divide-rule">
-                    {ownOpen.map((order) => (
-                      <OrderRow key={`${order.kind}-${order.id}`} order={order} actionable={actionable}
-                        busy={busy} onAction={handleAction} />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {externalOpen.length > 0 && (
-                <div className="overflow-hidden rounded-pill border border-rule">
-                  <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
-                    Externas · no gestionadas; se conservan
+              {showOpenSections && (
+                <>
+                  <p className={verified && embedded ? 'sr-only' : verified ? 'text-muted' : 'text-accent'}>
+                    {verified
+                      ? view === 'conditional' ? 'Órdenes condicionales confirmadas en Binance' : 'Órdenes abiertas confirmadas en Binance'
+                      : 'Última lectura conocida (sin verificar)'}
+                    {' · '}Propias <strong className="measured font-normal text-ink">{ownOpen.length}</strong>
+                    {' · '}Externas <strong className="measured font-normal text-ink">{externalOpen.length}</strong>
                   </p>
-                  <div className="divide-y divide-rule">
-                    {externalOpen.map((order) => (
-                      <OrderRow key={`${order.kind}-${order.id}`} order={order} actionable={false}
-                        busy={busy} onAction={handleAction} />
-                    ))}
-                  </div>
-                </div>
-              )}
 
-              <div className="overflow-hidden rounded-pill border border-rule">
-                <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
-                  {verified ? 'Actividad reciente en Binance' : 'Última actividad conocida'}
-                </p>
-                {history.length === 0 ? (
-                  <p className="px-4 py-2.5 text-muted">
-                    {verified ? 'Sin órdenes recientes en Binance.' : 'Sin actividad en la última lectura.'}
-                  </p>
-                ) : (
-                  <div className="divide-y divide-rule">
-                    {history.map((order) => (
-                      <div key={`${order.kind}-${order.id}`} className="px-4 py-2 space-y-1" data-history-id={`${order.kind}-${order.id}`}>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="measured text-ink">{order.kind === 'algo' ? 'Algo' : 'Orden'} #{order.id}</span>
-                          <span className={`chip ${order.owner === 'external' ? 'chip-accent' : ''}`}>
-                            {order.owner === 'own' ? `Propia · ${order.role_label}` : 'Externa'}
-                          </span>
-                          <span className="text-muted">{order.type ?? 'Tipo —'} {order.side ?? ''}</span>
-                          <span className={`chip ml-auto ${statusTone(order)}`} title={order.status ?? undefined}>
-                            {statusText(order)}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted">
-                          <span className="measured">{priceText(order)}</span>
-                          <span className="measured">{executionText(order)}</span>
-                          <span>{dateText(order.updated_at ?? order.created_at)}</span>
-                        </div>
+                  {verified && open.length === 0 && (
+                    <p className="text-muted">
+                      {view === 'conditional'
+                        ? `Sin órdenes condicionales abiertas en Binance para ${symbol}.`
+                        : `Sin órdenes abiertas en Binance para ${symbol}.`}
+                    </p>
+                  )}
+
+                  {ownOpen.length > 0 && (
+                    <div className={embedded ? '' : 'overflow-hidden rounded-pill border border-rule'}>
+                      <p className={embedded ? 'sr-only' : 'border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted'}>Propias · gestionadas por el motor</p>
+                      <div className="divide-y divide-rule">
+                        {ownOpen.map((order) => (
+                          <OrderRow key={`${order.kind}-${order.id}`} order={order} actionable={actionable}
+                            busy={busy} onAction={handleAction} />
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
 
-              <div className="overflow-hidden rounded-pill border border-rule">
-                <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
-                  Registro de entradas del motor
-                </p>
-                {entries.length === 0 ? (
-                  <p className="px-4 py-2.5 text-muted">Sin registros de entrada para {symbol}.</p>
-                ) : (
-                  <div className="divide-y divide-rule">
-                    {entries.map((entry) => {
-                      const meta = (entry.status && ENTRY_STATUS[entry.status])
-                        || { label: entry.status ?? 'Estado sin confirmar', tone: 'text-muted' };
-                      return (
-                        <div key={entry.client_id ?? `${entry.updated_at}-${entry.order_id}`} className="px-4 py-2 space-y-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className={`text-xs ${meta.tone}`}>{meta.label}</span>
-                            {entry.order_id !== null && (
-                              <span className="measured text-muted">
-                                Orden #{entry.order_id}{entry.order_status ? ` · ${entry.order_status}` : ''}
+                  {externalOpen.length > 0 && (
+                    <div className={embedded ? '' : 'overflow-hidden rounded-pill border border-rule'}>
+                      <p className={embedded ? 'sr-only' : 'border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted'}>
+                        Externas · no gestionadas; se conservan
+                      </p>
+                      <div className="divide-y divide-rule">
+                        {externalOpen.map((order) => (
+                          <OrderRow key={`${order.kind}-${order.id}`} order={order} actionable={false}
+                            busy={busy} onAction={handleAction} />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {showHistorySections && (
+                <>
+                  <div className="overflow-hidden rounded-pill border border-rule">
+                    <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
+                      {verified ? 'Actividad reciente en Binance' : 'Última actividad conocida'}
+                    </p>
+                    {history.length === 0 ? (
+                      <p className="px-4 py-2.5 text-muted">
+                        {verified ? 'Sin órdenes recientes en Binance.' : 'Sin actividad en la última lectura.'}
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-rule">
+                        {history.map((order) => (
+                          <div key={`${order.kind}-${order.id}`} className="px-4 py-2 space-y-1" data-history-id={`${order.kind}-${order.id}`}>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="measured text-ink">{order.kind === 'algo' ? 'Algo' : 'Orden'} #{order.id}</span>
+                              <span className={`chip ${order.owner === 'external' ? 'chip-accent' : ''}`}>
+                                {order.owner === 'own' ? `Propia · ${order.role_label}` : 'Externa'}
                               </span>
-                            )}
+                              <span className="text-muted">{order.type ?? 'Tipo —'} {order.side ?? ''}</span>
+                              <span className={`chip ml-auto ${statusTone(order)}`} title={order.status ?? undefined}>
+                                {statusText(order)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted">
+                              <span className="measured">{priceText(order)}</span>
+                              <span className="measured">{executionText(order)}</span>
+                              <span>{dateText(order.updated_at ?? order.created_at)}</span>
+                            </div>
                           </div>
-                          {entry.client_id && <p className="measured break-all text-[11px] text-muted">ID {entry.client_id}</p>}
-                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted">
-                            {(entry.executed_qty !== null || entry.quantity !== null) && (
-                              <span className="measured">Ejecutado {entry.executed_qty ?? '—'} de {entry.quantity ?? '—'}</span>
-                            )}
-                            <span>{entry.updated_at ? new Date(entry.updated_at).toLocaleString() : '—'}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+
+                  <div className="overflow-hidden rounded-pill border border-rule">
+                    <p className="border-b border-rule bg-paper-3 px-4 py-1.5 text-[11px] text-muted">
+                      Registro de entradas del motor
+                    </p>
+                    {entries.length === 0 ? (
+                      <p className="px-4 py-2.5 text-muted">Sin registros de entrada para {symbol}.</p>
+                    ) : (
+                      <div className="divide-y divide-rule">
+                        {entries.map((entry) => {
+                          const meta = (entry.status && ENTRY_STATUS[entry.status])
+                            || { label: entry.status ?? 'Estado sin confirmar', tone: 'text-muted' };
+                          return (
+                            <div key={entry.client_id ?? `${entry.updated_at}-${entry.order_id}`} className="px-4 py-2 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className={`text-xs ${meta.tone}`}>{meta.label}</span>
+                                {entry.order_id !== null && (
+                                  <span className="measured text-muted">
+                                    Orden #{entry.order_id}{entry.order_status ? ` · ${entry.order_status}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              {entry.client_id && <p className="measured break-all text-[11px] text-muted">ID {entry.client_id}</p>}
+                              <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted">
+                                {(entry.executed_qty !== null || entry.quantity !== null) && (
+                                  <span className="measured">Ejecutado {entry.executed_qty ?? '—'} de {entry.quantity ?? '—'}</span>
+                                )}
+                                <span>{entry.updated_at ? new Date(entry.updated_at).toLocaleString() : '—'}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>

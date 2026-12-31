@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { usePathname } from 'next/navigation';
 import { Sidebar } from '@/components/Sidebar';
 import { AccountProvider } from '@/app/context/AccountContext';
 import { EngineProvider, useEngine } from '@/app/hooks/useEngineStream';
@@ -88,12 +89,15 @@ function getSidebarSnapshot() {
 }
 
 export default function MainShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const isTerminal = pathname === '/terminal';
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const sidebarCollapsed = useSyncExternalStore(
+  const globalCollapsed = useSyncExternalStore(
     subscribeSidebar,
     getSidebarSnapshot,
     () => false
   );
+  const sidebarCollapsed = !isTerminal && globalCollapsed;
   const [cmdOpen, setCmdOpen] = useState(false);
 
   const handleCloseSidebar = useCallback(() => {
@@ -116,7 +120,10 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
   const toggleSidebarCollapse = () => {
     const next = !sidebarCollapsed;
     try {
-      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      window.localStorage.setItem(
+        SIDEBAR_STORAGE_KEY,
+        next ? '1' : '0'
+      );
     } catch {
       // ignore
     }
@@ -126,19 +133,20 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
   return (
     <AccountProvider>
       <EngineProvider>
-        <div className="min-h-screen bg-paper text-ink flex flex-col md:flex-row relative">
+        <div className={`bg-paper text-ink flex flex-col md:flex-row relative ${isTerminal ? 'min-h-dvh terminal-shell-root' : 'min-h-screen'}`}>
           <OnboardingModal />
           <Sidebar
+            drawer={isTerminal}
             isOpen={isSidebarOpen}
             onClose={handleCloseSidebar}
             collapsed={sidebarCollapsed}
-            onToggleCollapse={toggleSidebarCollapse}
+            onToggleCollapse={isTerminal ? handleCloseSidebar : toggleSidebarCollapse}
           />
 
           <div
-            className={`flex-1 min-w-0 w-full flex flex-col min-h-screen ${
-              sidebarCollapsed
-                ? 'md:w-[calc(100%-72px)] md:ml-[72px]'
+            className={`flex-1 min-w-0 w-full flex flex-col ${isTerminal ? 'min-h-dvh terminal-shell-col' : 'min-h-screen'} ${
+              isTerminal ? '' : sidebarCollapsed
+                ? 'md:w-[calc(100%-60px)] md:ml-[60px]'
                 : 'md:w-[calc(100%-16rem)] md:ml-64'
             }`}
           >
@@ -147,10 +155,15 @@ export default function MainShell({ children }: { children: React.ReactNode }) {
               onOpenCommandPalette={() => setCmdOpen(true)}
             />
 
-            <main className="flex-1 min-w-0 p-4 md:p-6 overflow-y-auto overflow-x-clip">
-              <div className="max-w-[1520px] mx-auto min-w-0 pb-12">
-                {children}
-              </div>
+            <main className={isTerminal
+              ? 'flex-1 min-w-0 min-h-0 p-0 overflow-x-clip terminal-shell-main'
+              : 'flex-1 min-w-0 p-4 md:p-6 overflow-y-auto overflow-x-clip'}
+            >
+              {isTerminal ? children : (
+                <div className="max-w-[1520px] mx-auto min-w-0 pb-12">
+                  {children}
+                </div>
+              )}
             </main>
           </div>
 

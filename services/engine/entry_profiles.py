@@ -16,7 +16,9 @@ class Profile(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     order_type: Literal["LIMIT", "MARKET"]
     sizing_mode: Literal["by_trigger", "by_size"]
-    risk_pct: float = Field(strict=True, gt=0, le=50)
+    risk_unit: Literal["PERCENT", "USDT"] = "PERCENT"
+    risk_value: float | None = Field(default=None, strict=True, gt=0)
+    risk_pct: float | None = Field(default=None, strict=True, gt=0, le=50)
     leverage: int = Field(strict=True, ge=1, le=125)
     dist_pct: float = Field(strict=True, gt=0, le=50)
     num_recompras: int = Field(strict=True, ge=0, le=2)
@@ -33,9 +35,23 @@ class Profile(BaseModel):
         return name
 
     @model_validator(mode="after")
-    def check_exits(self):
+    def check_exits_and_risk(self):
         if self.unload and not self.num_recompras:
             raise ValueError("La descarga requiere recompras.")
+        if self.risk_unit == "PERCENT":
+            val = self.risk_value if self.risk_value is not None else self.risk_pct
+            if val is None or val <= 0 or val > 50:
+                raise ValueError("El riesgo porcentual debe ser mayor que 0 y hasta 50 %.")
+            if self.risk_value is not None and self.risk_pct is not None and abs(self.risk_value - self.risk_pct) > 1e-9:
+                raise ValueError("Inconsistencia entre risk_value y risk_pct.")
+            self.risk_value = float(val)
+            self.risk_pct = float(val)
+        else:
+            if self.risk_value is None or self.risk_value <= 0 or self.risk_value > 1_000_000_000:
+                raise ValueError("El riesgo fijo en USDT debe ser positivo.")
+            self.risk_value = float(self.risk_value)
+            # No convertir ni persistir como porcentaje un perfil monetario fijo.
+            self.risk_pct = None
         return self
 
 
@@ -43,12 +59,15 @@ class Profiles(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0, strict=True)
     items: list[Profile] = Field(max_length=20)
+    default_id: UUID | None = None
 
     @model_validator(mode="after")
     def unique(self):
-        if (len({item.name.casefold() for item in self.items}) != len(self.items)
-                or len({item.id for item in self.items}) != len(self.items)):
+        ids = {item.id for item in self.items}
+        if len({item.name.casefold() for item in self.items}) != len(self.items) or len(ids) != len(self.items):
             raise ValueError("Los nombres e identificadores deben ser únicos.")
+        if self.default_id is not None and self.default_id not in ids:
+            raise ValueError("El perfil predeterminado no existe en la lista.")
         return self
 
 

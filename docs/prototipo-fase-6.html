@@ -1,0 +1,3923 @@
+<!DOCTYPE html>
+<html lang="es" data-mode="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Regrow Terminal — Prototipo Fase 6 (Datos ficticios)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Host+Grotesk:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (console: graphite + paper) · modes: light+dark · deal: manual · redesign: full · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · replaced the 3200px vertical stack of Phases 1-5 with a zero-scroll 3-column Console cockpit, permanent emergency strip, concentration mode and 5-tab mobile navigation */
+/* Hallmark · answered F19 · Host Grotesk 400/500 and Atkinson Hyperlegible Mono 400/500 only (2 weights) */
+
+:root {
+  --color-paper: oklch(17% 0.008 250);
+  --color-paper-2: oklch(21% 0.009 250);
+  --color-paper-3: oklch(13.5% 0.007 250);
+
+  --color-ink: oklch(95% 0.005 250);
+  --color-ink-2: oklch(83% 0.008 250);
+  --color-muted: oklch(71% 0.01 250);
+
+  --color-rule: oklch(31% 0.01 250);
+  --color-rule-2: oklch(42% 0.012 250);
+
+  --color-accent: oklch(82% 0.15 80);
+  --color-accent-ink: oklch(18% 0.04 75);
+  --color-accent-soft: oklch(29% 0.05 80);
+  --color-focus: oklch(82% 0.15 80);
+
+  --color-cool: oklch(77% 0.12 245);
+  --color-cool-soft: oklch(29% 0.05 245);
+
+  --color-ok: oklch(76% 0.15 150);
+  --color-ok-soft: oklch(24.5% 0.03 150);
+  --color-bad: oklch(70% 0.17 25);
+  --color-bad-soft: oklch(24.5% 0.035 25);
+
+  --color-backdrop: color-mix(in oklab, var(--color-paper-3) 82%, transparent);
+  --color-selection: color-mix(in oklab, var(--color-accent) 26%, transparent);
+  --color-zone-ok: color-mix(in oklab, var(--color-ok) 9%, transparent);
+  --color-zone-bad: color-mix(in oklab, var(--color-bad) 9%, transparent);
+  --color-zone-cool: color-mix(in oklab, var(--color-cool) 11%, transparent);
+
+  --font-display: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --rule-hair: 1px;
+  --display-weight: 500;
+  --tracking-display: -0.025em;
+
+  --radius-card: 10px;
+  --radius-pill: 6px;
+  --radius-chip: 4px;
+
+  --text-2xs: 0.75rem;
+  --text-caption: 0.8125rem;
+  --text-body: 0.875rem;
+  --text-lead: 1rem;
+  --text-title: 1.125rem;
+
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-mode="light"] {
+  --color-paper: oklch(97.2% 0.005 250);
+  --color-paper-2: oklch(99.2% 0.003 250);
+  --color-paper-3: oklch(93.6% 0.007 250);
+
+  --color-ink: oklch(18% 0.012 250);
+  --color-ink-2: oklch(34% 0.012 250);
+  --color-muted: oklch(46% 0.012 250);
+
+  --color-rule: oklch(85% 0.008 250);
+  --color-rule-2: oklch(72% 0.01 250);
+
+  --color-accent: oklch(54% 0.14 72);
+  --color-accent-ink: oklch(98.5% 0.005 80);
+  --color-accent-soft: oklch(93% 0.04 80);
+  --color-focus: oklch(54% 0.14 72);
+
+  --color-cool: oklch(48% 0.14 248);
+  --color-cool-soft: oklch(92% 0.035 245);
+
+  --color-ok: oklch(44% 0.14 150);
+  --color-ok-soft: oklch(93% 0.035 150);
+  --color-bad: oklch(49% 0.17 25);
+  --color-bad-soft: oklch(93.5% 0.035 25);
+
+  --color-backdrop: color-mix(in oklab, var(--color-ink) 45%, transparent);
+  --color-selection: color-mix(in oklab, var(--color-accent) 20%, transparent);
+  --color-zone-ok: color-mix(in oklab, var(--color-ok) 10%, transparent);
+  --color-zone-bad: color-mix(in oklab, var(--color-bad) 10%, transparent);
+  --color-zone-cool: color-mix(in oklab, var(--color-cool) 10%, transparent);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-color: var(--color-rule);
+}
+
+html {
+  color-scheme: dark light;
+  overflow-x: clip;
+  background-color: var(--color-paper-3);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-synthesis: none;
+  scrollbar-color: var(--color-rule-2) var(--color-paper-3);
+  scrollbar-width: thin;
+}
+
+html[data-mode="light"] {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  overflow-x: clip;
+  background-color: var(--color-paper-3);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+  font-weight: 400;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  caret-color: var(--color-accent);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--tracking-display);
+  line-height: 1.15;
+  color: var(--color-ink);
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+p,
+dl,
+dd,
+dt,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+strong,
+b {
+  font-weight: 500;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--color-selection);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  transition: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-paper-3);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-rule-2);
+  border-radius: var(--radius-chip);
+}
+
+/* Measured typography (Atkinson Hyperlegible Mono, tabular + slashed zero) */
+.measured {
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+.text-ok { color: var(--color-ok); }
+.text-bad { color: var(--color-bad); }
+.text-accent { color: var(--color-accent); }
+.text-cool { color: var(--color-cool); }
+.text-muted { color: var(--color-muted); }
+.text-ink-2 { color: var(--color-ink-2); }
+
+/* Console primitives */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: 2px 7px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-chip);
+  background-color: var(--color-paper-3);
+  color: var(--color-ink-2);
+  font-family: var(--font-body);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.chip-accent {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.chip-cool {
+  border-color: var(--color-cool);
+  background-color: var(--color-cool-soft);
+  color: var(--color-cool);
+}
+
+.chip-ok {
+  border-color: var(--color-ok);
+  background-color: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+
+.chip-bad {
+  border-color: var(--color-bad);
+  background-color: var(--color-bad-soft);
+  color: var(--color-bad);
+}
+
+.chip-dashed {
+  border-style: dashed;
+}
+
+/* Console Buttons */
+.btn-primary,
+.btn-quiet,
+.btn-danger,
+.btn-ok {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-body);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.btn-primary {
+  border: var(--rule-hair) solid var(--color-accent);
+  background-color: var(--color-accent);
+  color: var(--color-accent-ink);
+  transition: opacity var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+.btn-primary:hover:not(:disabled) { opacity: 0.92; }
+.btn-primary:active:not(:disabled) { transform: translateY(1px); }
+
+.btn-quiet {
+  border: var(--rule-hair) solid var(--color-rule-2);
+  background-color: var(--color-paper-2);
+  color: var(--color-ink);
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background-color: var(--color-paper);
+  border-color: var(--color-muted);
+}
+
+.btn-quiet[aria-pressed="true"] {
+  border-color: var(--color-cool);
+  background-color: var(--color-cool-soft);
+  color: var(--color-cool);
+}
+
+.btn-danger {
+  border: var(--rule-hair) solid var(--color-bad);
+  background-color: var(--color-bad-soft);
+  color: var(--color-bad);
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: var(--color-bad);
+  color: var(--color-accent-ink);
+}
+
+.btn-ok {
+  border: var(--rule-hair) solid var(--color-ok);
+  background-color: var(--color-ok-soft);
+  color: var(--color-ok);
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.btn-ok:hover:not(:disabled) {
+  background-color: var(--color-ok);
+  color: var(--color-accent-ink);
+}
+
+button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-sm {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: var(--text-2xs);
+}
+
+.console-input {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  background-color: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink);
+  font-size: var(--text-caption);
+  transition: border-color var(--dur-micro) var(--ease-out);
+}
+
+.console-input:hover:not(:disabled) {
+  border-color: var(--color-rule-2);
+}
+
+.console-input:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.v-sep {
+  width: 1px;
+  height: 16px;
+  background-color: var(--color-rule);
+  flex-shrink: 0;
+}
+
+/* ── 1. PROTOTYPE HARNESS BAR (Fictional safeguard & viewport presets) ── */
+.proto-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-md);
+  min-height: 36px;
+  padding: 4px var(--space-md);
+  background-color: var(--color-paper-3);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  font-size: var(--text-2xs);
+}
+
+.proto-bar-left,
+.proto-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-paper);
+  gap: 2px;
+}
+
+.seg-group button {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.seg-group button:hover {
+  color: var(--color-ink);
+}
+
+.seg-group button[aria-pressed="true"] {
+  background-color: var(--color-cool-soft);
+  color: var(--color-cool);
+}
+
+/* ── 2. VIEWPORT STAGE & APP SHELL ── */
+.stage-outer {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  width: 100%;
+  min-height: calc(100dvh - 37px);
+  background-color: var(--color-paper-3);
+}
+
+.app-frame {
+  display: flex;
+  width: 100%;
+  max-width: 1920px;
+  min-height: calc(100dvh - 37px);
+  background-color: var(--color-paper);
+  border-inline: var(--rule-hair) solid var(--color-rule);
+  position: relative;
+}
+
+/* Explicit preset simulation modes */
+.stage-outer[data-preset="1920"] {
+  overflow-x: auto;
+  padding: var(--space-xs);
+}
+.stage-outer[data-preset="1920"] .app-frame {
+  width: 1920px;
+  min-width: 1920px;
+  height: 1040px;
+  min-height: 1040px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.stage-outer[data-preset="1366"] {
+  overflow-x: auto;
+  padding: var(--space-xs);
+}
+.stage-outer[data-preset="1366"] .app-frame {
+  width: 1366px;
+  min-width: 1366px;
+  height: 730px;
+  min-height: 730px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.stage-outer[data-preset="390"] {
+  padding: var(--space-sm);
+  align-items: flex-start;
+}
+.stage-outer[data-preset="390"] .app-frame {
+  width: 390px;
+  max-width: 390px;
+  min-height: 812px;
+  max-height: 844px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  overflow-y: auto;
+  overflow-x: clip;
+}
+
+/* ── 3. GLOBAL SIDEBAR RAIL ── */
+.nav-rail {
+  width: 196px;
+  flex-shrink: 0;
+  background-color: var(--color-paper-3);
+  border-right: var(--rule-hair) solid var(--color-rule);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.app-frame[data-rail="collapsed"] .nav-rail {
+  width: 56px;
+}
+
+.app-frame[data-rail="collapsed"] .rail-hide {
+  display: none;
+}
+
+.app-frame[data-rail="collapsed"] .nav-item,
+.app-frame[data-rail="collapsed"] .rail-brand {
+  justify-content: center;
+  padding-inline: 8px;
+}
+
+.rail-brand {
+  height: 46px;
+  padding: 0 var(--space-sm);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: var(--text-body);
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+.brand-glyph {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  border: var(--rule-hair) solid var(--color-cool);
+  background-color: var(--color-cool-soft);
+  color: var(--color-cool);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rail-account {
+  padding: 10px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+
+.rail-account-box {
+  padding: 7px 9px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-paper-2);
+  font-size: var(--text-2xs);
+}
+
+.rail-nav {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: var(--rule-hair) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.nav-item:hover {
+  background-color: var(--color-paper-2);
+  color: var(--color-ink);
+}
+
+.nav-item[aria-current="page"] {
+  background-color: var(--color-cool-soft);
+  border-color: var(--color-cool);
+  color: var(--color-ink);
+}
+
+.nav-item[aria-current="page"] svg {
+  color: var(--color-cool);
+}
+
+.rail-footer {
+  padding: 10px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  font-size: var(--text-2xs);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-mini {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background-color: var(--color-rule);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  text-align: center;
+}
+
+.engine-mini > div {
+  background-color: var(--color-paper-2);
+  padding: 5px 2px;
+}
+
+/* ── 4. MAIN TERMINAL SHELL & PERMANENT EMERGENCY HEADER ── */
+.terminal-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 37px);
+}
+
+.stage-outer[data-preset="1920"] .terminal-shell { max-height: 1040px; }
+.stage-outer[data-preset="1366"] .terminal-shell { max-height: 730px; }
+.stage-outer[data-preset="390"] .terminal-shell { max-height: none; }
+
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 46px;
+  padding: 6px var(--space-sm);
+  background-color: var(--color-paper-2);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  flex-shrink: 0;
+}
+
+.top-bar-left,
+.top-bar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
+/* Permanent Safety & Emergency Strip (Never hidden, even in Concentration or Mobile) */
+.safety-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  min-height: 44px;
+  padding: 6px var(--space-sm);
+  background-color: var(--color-paper-3);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  flex-shrink: 0;
+}
+
+.safety-strip[data-alert="stale"] {
+  background-color: var(--color-bad-soft);
+  border-bottom-color: var(--color-bad);
+}
+
+.safety-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.kpi-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: var(--text-2xs);
+}
+
+.kpi-inline dt {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+
+.kpi-inline dd {
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.safety-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ── 5. THREE-COLUMN COCKPIT WORKSPACE ── */
+.cockpit-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr) 388px;
+  gap: var(--rule-hair);
+  background-color: var(--color-rule);
+}
+
+/* Watchlist Column (Left) */
+.col-watchlist {
+  background-color: var(--color-paper-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-height: 38px;
+  padding: 6px 10px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-2);
+  flex-shrink: 0;
+}
+
+.panel-title {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.watchlist-search {
+  padding: 8px 10px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  flex-shrink: 0;
+}
+
+.watchlist-list {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.watch-item {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 9px 10px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.watch-item:hover {
+  background-color: var(--color-paper);
+}
+
+.watch-item[aria-selected="true"] {
+  background-color: var(--color-cool-soft);
+  border-left-color: var(--color-cool);
+}
+
+.watch-footer {
+  padding: 8px 10px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-3);
+  font-size: var(--text-2xs);
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+/* Center Column: Active Symbol Bar + Schematic Chart + Bottom Dock */
+.col-center {
+  background-color: var(--color-paper);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.symbol-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 12px;
+  background-color: var(--color-paper-2);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  flex-shrink: 0;
+}
+
+.symbol-bar-left,
+.symbol-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.focus-pair-pills {
+  display: none;
+}
+
+/* Active Position Context Banner inside Center Column */
+.position-ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  background-color: var(--color-paper-3);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  font-size: var(--text-2xs);
+  flex-shrink: 0;
+}
+
+/* Schematic Chart Region */
+.chart-region {
+  flex: 1 1 54%;
+  min-height: 230px;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--color-paper-3);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  position: relative;
+}
+
+.chart-region[hidden] {
+  display: none;
+}
+
+.chart-canvas-wrap {
+  flex: 1;
+  min-height: 185px;
+  position: relative;
+  display: flex;
+}
+
+.schematic-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 5px 12px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-2);
+  font-size: var(--text-2xs);
+  color: var(--color-muted);
+}
+
+.levels-fallback {
+  padding: 10px 12px;
+  background-color: var(--color-paper-2);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.levels-fallback[hidden] {
+  display: none;
+}
+
+/* Docked Bottom Workbench */
+.bottom-dock {
+  flex: 1 1 46%;
+  min-height: 215px;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--color-paper-2);
+  min-width: 0;
+}
+
+.bottom-dock[data-size="expanded"] {
+  flex: 1 1 68%;
+}
+
+.bottom-dock[data-size="compact"] {
+  flex: 0 0 185px;
+  min-height: 185px;
+}
+
+.dock-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding: 0 8px;
+  min-height: 36px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-3);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 35px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.tab-btn:hover {
+  color: var(--color-ink);
+}
+
+.tab-btn[aria-selected="true"] {
+  color: var(--color-cool);
+  border-bottom-color: var(--color-cool);
+}
+
+.dock-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  min-height: 0;
+}
+
+.dock-pane[hidden] {
+  display: none;
+}
+
+/* Tables inside Bottom Dock */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-2xs);
+}
+
+.data-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--color-muted);
+  padding: 6px 8px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  white-space: nowrap;
+}
+
+.data-table td {
+  padding: 8px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  vertical-align: middle;
+}
+
+.data-table tr.is-selected {
+  background-color: var(--color-cool-soft);
+}
+
+.data-table tr.row-ok {
+  background-color: var(--color-ok-soft);
+}
+
+.data-table .num {
+  text-align: right;
+}
+
+.pos-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pos-row {
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-paper-3);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pos-row[data-active="true"] {
+  border-color: var(--color-cool);
+}
+
+.pos-row-head,
+.pos-leg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.pos-leg-bar {
+  padding-top: 6px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  font-size: var(--text-2xs);
+}
+
+.reduce-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Right Column: Boleta (ActionWorkspace) */
+.col-ticket {
+  background-color: var(--color-paper-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ticket-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-3);
+  flex-shrink: 0;
+}
+
+.ticket-tabs button {
+  min-height: 38px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+}
+
+.ticket-tabs button:hover {
+  color: var(--color-ink);
+}
+
+.ticket-tabs button[aria-selected="true"] {
+  color: var(--color-cool);
+  background-color: var(--color-cool-soft);
+  border-bottom-color: var(--color-cool);
+}
+
+.ticket-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.side-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-paper-3);
+  gap: 2px;
+}
+
+.side-switch button {
+  min-height: 33px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.side-switch button[data-side="LONG"][aria-pressed="true"] {
+  background-color: var(--color-ok-soft);
+  color: var(--color-ok);
+  border: var(--rule-hair) solid var(--color-ok);
+}
+
+.side-switch button[data-side="SHORT"][aria-pressed="true"] {
+  background-color: var(--color-bad-soft);
+  color: var(--color-bad);
+  border: var(--rule-hair) solid var(--color-bad);
+}
+
+.field-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--color-muted);
+  margin-bottom: 4px;
+}
+
+.quick-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.quick-pills button {
+  min-height: 25px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-chip);
+  background-color: var(--color-paper-3);
+  color: var(--color-ink-2);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.quick-pills button:hover {
+  border-color: var(--color-cool);
+  color: var(--color-cool);
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-paper-3);
+  font-size: var(--text-2xs);
+}
+
+.toggle-btn {
+  width: 36px;
+  height: 20px;
+  border-radius: 99px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  background-color: var(--color-paper-2);
+  position: relative;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.toggle-btn::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: var(--color-muted);
+  transition: transform var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+}
+
+.toggle-btn[aria-checked="true"] {
+  background-color: var(--color-cool-soft);
+  border-color: var(--color-cool);
+}
+
+.toggle-btn[aria-checked="true"]::after {
+  transform: translateX(16px);
+  background-color: var(--color-cool);
+}
+
+.ticket-footer {
+  padding: 10px 12px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-3);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ticket-scroll[hidden] {
+  display: none;
+}
+
+.summary-dl {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--text-2xs);
+}
+
+.summary-dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summary-dl dt {
+  color: var(--color-muted);
+}
+
+.meter-track {
+  width: 100%;
+  height: 5px;
+  background-color: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-chip);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  background-color: var(--color-accent);
+  transform-origin: left center;
+}
+
+.meter-fill.is-cool {
+  background-color: var(--color-cool);
+}
+
+/* Audit trail spine for Journal */
+.trail-list {
+  border-left: var(--rule-hair) solid var(--color-rule-2);
+  margin-left: 6px;
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trail-item {
+  font-size: var(--text-2xs);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ── 6. CONCENTRATION MODE (Modo concentración) ── */
+.app-frame[data-focus="true"] .nav-rail,
+.app-frame[data-focus="true"] .col-watchlist {
+  display: none;
+}
+
+.app-frame[data-focus="true"] .cockpit-grid {
+  grid-template-columns: minmax(0, 1fr) 396px;
+}
+
+.app-frame[data-focus="true"] .focus-pair-pills {
+  display: inline-flex;
+}
+
+.app-frame[data-focus="true"] .bottom-dock {
+  flex: 0 0 182px;
+  min-height: 182px;
+}
+
+/* ── 7. ADAPTIVE 1366x768 COMPACT TUNING ── */
+@media (max-width: 1520px) {
+  .nav-rail {
+    width: 56px;
+  }
+  .nav-rail .rail-hide {
+    display: none;
+  }
+  .nav-rail .nav-item,
+  .nav-rail .rail-brand {
+    justify-content: center;
+    padding-inline: 8px;
+  }
+  .cockpit-grid {
+    grid-template-columns: 228px minmax(0, 1fr) 354px;
+  }
+}
+
+.stage-outer[data-preset="1366"] .nav-rail {
+  width: 56px;
+}
+.stage-outer[data-preset="1366"] .nav-rail .rail-hide {
+  display: none;
+}
+.stage-outer[data-preset="1366"] .nav-rail .nav-item,
+.stage-outer[data-preset="1366"] .nav-rail .rail-brand {
+  justify-content: center;
+  padding-inline: 8px;
+}
+.stage-outer[data-preset="1366"] .cockpit-grid {
+  grid-template-columns: 228px minmax(0, 1fr) 352px;
+}
+.stage-outer[data-preset="1366"] .chart-region {
+  min-height: 205px;
+}
+.stage-outer[data-preset="1366"] .bottom-dock {
+  min-height: 195px;
+}
+
+/* ── 8. MOBILE NAVIGATION & LAYOUT (< 860px or Mobile 390 preset) ── */
+.mobile-nav {
+  display: none;
+}
+
+.mobile-drawer-backdrop {
+  display: none;
+}
+
+@media (max-width: 1080px) {
+  .cockpit-grid {
+    grid-template-columns: minmax(0, 1fr) 348px;
+  }
+  .col-watchlist {
+    display: none;
+  }
+  .focus-pair-pills {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 820px) {
+  .top-bar-left h1 {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .top-bar-left .chip-cool,
+  #focusBtnLabel {
+    display: none;
+  }
+  .top-bar-right {
+    flex-shrink: 0;
+  }
+  .terminal-shell {
+    max-height: none;
+    padding-bottom: 62px;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .desktop-only {
+    display: none !important;
+  }
+  .nav-rail {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 248px !important;
+    z-index: 450;
+    transform: translateX(-100%);
+    transition: transform var(--dur-short) var(--ease-out);
+  }
+  .nav-rail .rail-hide {
+    display: block !important;
+  }
+  .nav-rail .nav-item,
+  .nav-rail .rail-brand {
+    justify-content: flex-start !important;
+    padding-inline: 12px !important;
+  }
+  .app-frame[data-drawer="open"] .nav-rail {
+    transform: translateX(0);
+  }
+  .app-frame[data-drawer="open"] .mobile-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background-color: var(--color-backdrop);
+    z-index: 440;
+  }
+  .cockpit-grid {
+    display: block;
+    background: var(--color-paper);
+  }
+  .col-watchlist,
+  .col-center,
+  .col-ticket {
+    display: none;
+  }
+  .app-frame[data-mobile-tab="chart"] .col-center {
+    display: flex;
+  }
+  .app-frame[data-mobile-tab="chart"] .bottom-dock {
+    display: none;
+  }
+  .app-frame[data-mobile-tab="chart"] .chart-region {
+    min-height: 340px;
+  }
+  .app-frame[data-mobile-tab="ticket"] .col-ticket {
+    display: flex;
+  }
+  .app-frame[data-mobile-tab="positions"] .col-center,
+  .app-frame[data-mobile-tab="panel"] .col-center {
+    display: flex;
+  }
+  .app-frame[data-mobile-tab="positions"] .chart-region,
+  .app-frame[data-mobile-tab="positions"] .levels-fallback,
+  .app-frame[data-mobile-tab="panel"] .chart-region,
+  .app-frame[data-mobile-tab="panel"] .levels-fallback {
+    display: none !important;
+  }
+  .app-frame[data-mobile-tab="market"] .col-watchlist {
+    display: flex;
+  }
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    min-height: 58px;
+    background-color: var(--color-paper-3);
+    border-top: var(--rule-hair) solid var(--color-rule-2);
+    z-index: 400;
+  }
+}
+
+/* Apply identical mobile rules when preset="390" is active on desktop */
+.stage-outer[data-preset="390"] .terminal-shell {
+  max-height: none;
+  padding-bottom: 62px;
+}
+.stage-outer[data-preset="390"] .mobile-menu-btn {
+  display: inline-flex;
+}
+.stage-outer[data-preset="390"] .desktop-only {
+  display: none !important;
+}
+.stage-outer[data-preset="390"] .nav-rail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 244px !important;
+  z-index: 450;
+  transform: translateX(-105%);
+  transition: transform var(--dur-short) var(--ease-out);
+}
+.stage-outer[data-preset="390"] .nav-rail .rail-hide {
+  display: block !important;
+}
+.stage-outer[data-preset="390"] .nav-rail .nav-item,
+.stage-outer[data-preset="390"] .nav-rail .rail-brand {
+  justify-content: flex-start !important;
+  padding-inline: 12px !important;
+}
+.stage-outer[data-preset="390"] .app-frame[data-drawer="open"] .nav-rail {
+  transform: translateX(0);
+}
+.stage-outer[data-preset="390"] .app-frame[data-drawer="open"] .mobile-drawer-backdrop {
+  display: block;
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-backdrop);
+  z-index: 440;
+}
+.stage-outer[data-preset="390"] .cockpit-grid {
+  display: block;
+  background: var(--color-paper);
+}
+.stage-outer[data-preset="390"] .col-watchlist,
+.stage-outer[data-preset="390"] .col-center,
+.stage-outer[data-preset="390"] .col-ticket {
+  display: none;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="chart"] .col-center {
+  display: flex;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="chart"] .bottom-dock {
+  display: none;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="chart"] .chart-region {
+  min-height: 330px;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="ticket"] .col-ticket {
+  display: flex;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="positions"] .col-center,
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="panel"] .col-center {
+  display: flex;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="positions"] .chart-region,
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="positions"] .levels-fallback,
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="panel"] .chart-region,
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="panel"] .levels-fallback {
+  display: none !important;
+}
+.stage-outer[data-preset="390"] .app-frame[data-mobile-tab="market"] .col-watchlist {
+  display: flex;
+}
+.stage-outer[data-preset="390"] .mobile-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  position: sticky;
+  bottom: 0;
+  min-height: 58px;
+  background-color: var(--color-paper-3);
+  border-top: var(--rule-hair) solid var(--color-rule-2);
+  z-index: 400;
+}
+
+.mobile-nav button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 54px;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mobile-nav button[aria-selected="true"] {
+  color: var(--color-cool);
+  background-color: var(--color-cool-soft);
+}
+
+/* ── 9. DIALOGS / MODALS ── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: var(--color-backdrop);
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-md);
+}
+
+.modal-backdrop[hidden] {
+  display: none;
+}
+
+.modal-card {
+  width: min(100%, 540px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  background-color: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 12px 16px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  position: sticky;
+  top: 0;
+  background-color: var(--color-paper-2);
+}
+
+.modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--text-caption);
+}
+
+.modal-section {
+  padding-top: 10px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-callout {
+  padding: 8px 10px;
+  border-left: 2px solid var(--color-accent);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--text-2xs);
+}
+
+.modal-callout-bad {
+  padding: 10px;
+  border-left: 2px solid var(--color-bad);
+  background-color: var(--color-bad-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  background-color: var(--color-paper-3);
+}
+
+/* Non-executing feedback banner */
+.toast-banner {
+  position: fixed;
+  bottom: 68px;
+  right: 16px;
+  z-index: 550;
+  max-width: 360px;
+  padding: 10px 14px;
+  border-radius: var(--radius-pill);
+  border: var(--rule-hair) solid var(--color-cool);
+  background-color: var(--color-paper-2);
+  color: var(--color-ink);
+  font-size: var(--text-2xs);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.toast-banner[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+  </style>
+</head>
+<body>
+
+  <!-- 1. PROTOTYPE HARNESS BAR (Explicit fictional safeguard + viewport/state controls) -->
+  <div class="proto-bar" role="region" aria-label="Controles del prototipo local Fase 6">
+    <div class="proto-bar-left">
+      <span class="chip chip-accent">Prototipo Fase 6</span>
+      <span class="chip">Datos ficticios</span>
+      <span class="text-muted">Sin red, sin Binance, sin credenciales ni ejecución real</span>
+    </div>
+    <div class="proto-bar-right">
+      <span class="text-muted">Lienzo:</span>
+      <div class="seg-group" role="group" aria-label="Resolución de prueba">
+        <button type="button" data-set-preset="fluid" aria-pressed="true">Adaptable</button>
+        <button type="button" data-set-preset="1920" aria-pressed="false">1920×1080</button>
+        <button type="button" data-set-preset="1366" aria-pressed="false">1366×768</button>
+        <button type="button" data-set-preset="390" aria-pressed="false">Móvil 390</button>
+      </div>
+      <div class="v-sep" aria-hidden="true"></div>
+      <span class="text-muted">Telemetría:</span>
+      <div class="seg-group" role="group" aria-label="Estado simulado de telemetría">
+        <button type="button" data-set-telemetry="fresh" aria-pressed="true">Vigente</button>
+        <button type="button" data-set-telemetry="stale" aria-pressed="false">Caducada</button>
+      </div>
+      <div class="seg-group" role="group" aria-label="Tema visual">
+        <button type="button" data-set-theme="dark" aria-pressed="true">Grafito</button>
+        <button type="button" data-set-theme="light" aria-pressed="false">Papel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. STAGE & APP SHELL -->
+  <div class="stage-outer" id="stageOuter" data-preset="fluid">
+    <div class="app-frame" id="appFrame" data-rail="expanded" data-focus="false" data-mobile-tab="chart" data-drawer="closed">
+
+      <div class="mobile-drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+
+      <!-- LEFT NAVIGATION RAIL -->
+      <aside class="nav-rail" aria-label="Navegación global de suite-term">
+        <div>
+          <div class="rail-brand">
+            <div class="brand-mark">
+              <span class="brand-glyph" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+              </span>
+              <span class="rail-hide">Regrow Terminal</span>
+            </div>
+            <button type="button" class="btn-quiet btn-sm desktop-only" id="btnToggleRail" aria-label="Contraer o expandir barra lateral" title="Contraer o expandir barra">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <line x1="9" y1="3" x2="9" y2="21"></line>
+              </svg>
+            </button>
+          </div>
+
+          <div class="rail-account rail-hide">
+            <div class="rail-account-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span class="text-muted">Cuenta ficticia</span>
+                <span class="measured text-ok">10.038,40</span>
+              </div>
+              <div style="font-weight:500;margin-top:2px;">DEMO-F6-HEDGE</div>
+            </div>
+          </div>
+
+          <nav class="rail-nav" aria-label="Secciones de la plataforma">
+            <button type="button" class="nav-item" aria-current="page" data-nav-route="Terminal en vivo">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+              <span class="rail-hide">Terminal en vivo</span>
+              <span class="chip chip-ok measured rail-hide" style="margin-left:auto;">2</span>
+            </button>
+            <button type="button" class="nav-item" data-nav-route="Market Radar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="4"></circle>
+                <line x1="12" y1="3" x2="12" y2="12"></line>
+              </svg>
+              <span class="rail-hide">Market Radar</span>
+              <span class="chip chip-cool measured rail-hide" style="margin-left:auto;">3</span>
+            </button>
+            <button type="button" class="nav-item" data-nav-route="Rendimiento">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="9" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="5" rx="1"></rect>
+                <rect x="14" y="12" width="7" height="9" rx="1"></rect>
+                <rect x="3" y="16" width="7" height="5" rx="1"></rect>
+              </svg>
+              <span class="rail-hide">Rendimiento</span>
+            </button>
+            <button type="button" class="nav-item" data-nav-route="Bitácora">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <line x1="8" y1="6" x2="21" y2="6"></line>
+                <line x1="8" y1="12" x2="21" y2="12"></line>
+                <line x1="8" y1="18" x2="21" y2="18"></line>
+                <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                <line x1="3" y1="18" x2="3.01" y2="18"></line>
+              </svg>
+              <span class="rail-hide">Bitácora</span>
+            </button>
+            <button type="button" class="nav-item" data-nav-route="Motor y sistema">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14"></line>
+                <line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line>
+                <line x1="20" y1="12" x2="20" y2="3"></line>
+              </svg>
+              <span class="rail-hide">Motor y sistema</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="rail-footer rail-hide">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="text-ink-2" style="font-weight:500;">Motor ficticio</span>
+            <span class="chip chip-ok" id="railEngineChip">Simulado</span>
+          </div>
+          <div class="engine-mini">
+            <div><span class="measured" style="display:block;font-size:13px;">1</span><span class="text-muted">Prot.</span></div>
+            <div><span class="measured" style="display:block;font-size:13px;">1</span><span class="text-muted">Desm.</span></div>
+            <div><span class="measured" style="display:block;font-size:13px;">1</span><span class="text-muted">Auto-TP</span></div>
+          </div>
+          <div class="text-muted">Operador demo (huella <span class="measured">f6a9</span>)</div>
+        </div>
+      </aside>
+
+      <!-- MAIN TERMINAL SHELL -->
+      <div class="terminal-shell">
+
+        <!-- TOP TELEMETRY & FOCUS BAR -->
+        <header class="top-bar">
+          <div class="top-bar-left">
+            <button type="button" class="btn-quiet btn-sm mobile-menu-btn" id="btnOpenDrawer" aria-label="Abrir menú principal">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="3" y1="6" x2="21" y2="6"></line>
+                <line x1="3" y1="12" x2="21" y2="12"></line>
+                <line x1="3" y1="18" x2="21" y2="18"></line>
+              </svg>
+            </button>
+            <h1 style="font-size:var(--text-lead);">Terminal de futuros</h1>
+            <span class="chip chip-cool">Hedge Mode</span>
+            <span class="chip chip-accent" id="execModeChip">Cartera ficticia</span>
+          </div>
+
+          <div class="top-bar-right">
+            <div class="seg-group desktop-only" role="group" aria-label="Modo de cartera ficticia">
+              <button type="button" data-set-exec="sim" aria-pressed="true">Simulación</button>
+              <button type="button" data-set-exec="live_mock" aria-pressed="false">Real ficticio</button>
+            </div>
+            <button type="button" class="btn-quiet btn-sm" id="btnFocusMode" aria-pressed="false" aria-label="Modo concentración" title="Atajo: tecla F">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+              <span id="focusBtnLabel">Modo concentración</span>
+            </button>
+            <button type="button" class="btn-quiet btn-sm desktop-only" id="btnOpenShortcuts" aria-label="Atajos de teclado" title="Atajos (?)">
+              <span class="measured">?</span>
+              <span>Atajos</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- PERMANENT SAFETY & EMERGENCY STRIP (Always visible in Desktop, 1366, Focus Mode & Mobile) -->
+        <section class="safety-strip" id="safetyStrip" data-alert="ok" aria-label="Seguridad, telemetría de cuenta y emergencia">
+          <dl class="safety-metrics">
+            <div class="kpi-inline">
+              <dt>Estado</dt>
+              <dd><span class="chip chip-ok" id="telemetryBadge">Vigente 1 s</span></dd>
+            </div>
+            <div class="kpi-inline">
+              <dt>Patrimonio</dt>
+              <dd class="measured" id="kpiEquity">10.038,40 USDT</dd>
+            </div>
+            <div class="kpi-inline desktop-only">
+              <dt>Disponible</dt>
+              <dd class="measured" id="kpiAvail">9.412,60 USDT</dd>
+            </div>
+            <div class="kpi-inline">
+              <dt>PnL flotante</dt>
+              <dd class="measured text-ok" id="kpiUpnl">+38,40 USDT</dd>
+            </div>
+            <div class="kpi-inline desktop-only">
+              <dt>Exposición B / N</dt>
+              <dd class="measured">3.670,4 / +1.250,4</dd>
+            </div>
+            <div class="kpi-inline">
+              <dt>Riesgo al gatillo</dt>
+              <dd class="measured text-accent" id="kpiOpenRisk">102,00 USDT</dd>
+            </div>
+            <div class="kpi-inline desktop-only">
+              <dt>Sesión UTC</dt>
+              <dd><span class="chip chip-ok" id="sessionStatusChip">2/5 entradas</span></dd>
+            </div>
+          </dl>
+
+          <div class="safety-actions">
+            <button type="button" class="btn-quiet btn-sm desktop-only" id="btnQuickPause" aria-pressed="false">
+              Pausar entradas
+            </button>
+            <button type="button" class="btn-danger btn-sm" id="btnEmergency" style="min-height:32px;padding-inline:12px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <span>Emergencia y límites</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 3-COLUMN COCKPIT GRID -->
+        <main class="cockpit-grid" id="cockpitGrid">
+
+          <!-- COLUMN 1: WATCHLIST -->
+          <section class="col-watchlist" aria-label="Watchlist de contratos ficticios">
+            <div class="panel-head">
+              <h2 class="panel-title">Watchlist ficticia</h2>
+              <span class="chip measured">6 pares USDT</span>
+            </div>
+            <div class="watchlist-search">
+              <input
+                type="search"
+                id="watchSearch"
+                class="console-input"
+                placeholder="Buscar par ficticio (atajo /)"
+                aria-label="Buscar par ficticio"
+              >
+            </div>
+            <div class="watchlist-list" id="watchlistContainer" role="listbox" aria-label="Pares disponibles">
+              <!-- Pre-rendered items for progressive enhancement (Floor 7) -->
+              <button type="button" class="watch-item" role="option" aria-selected="true" data-symbol="ALFAUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">ALFAUSDT</span>
+                    <span class="chip chip-ok">LONG</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Cobertura @ <span class="measured">90,00</span></div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured" style="font-weight:500;">104,20</div>
+                  <div class="measured text-ok" style="font-size:11px;">+4,20 % (1 s)</div>
+                </div>
+              </button>
+
+              <button type="button" class="watch-item" role="option" aria-selected="false" data-symbol="BETAUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">BETAUSDT</span>
+                    <span class="chip chip-accent">Cubierta L+S</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Desmonte 5,0 / 5,0</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured" style="font-weight:500;">244,00</div>
+                  <div class="measured text-bad" style="font-size:11px;">-2,40 % (1 s)</div>
+                </div>
+              </button>
+
+              <button type="button" class="watch-item" role="option" aria-selected="false" data-symbol="GAMAUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">GAMAUSDT</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Sin posición</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured" style="font-weight:500;">48,60</div>
+                  <div class="measured text-ok" style="font-size:11px;">+1,15 % (2 s)</div>
+                </div>
+              </button>
+
+              <button type="button" class="watch-item" role="option" aria-selected="false" data-symbol="DELTUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">DELTUSDT</span>
+                    <span class="chip chip-cool">Orden límite</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Entrada @ <span class="measured">12,50</span></div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured" style="font-weight:500;">12,84</div>
+                  <div class="measured text-bad" style="font-size:11px;">-0,85 % (2 s)</div>
+                </div>
+              </button>
+
+              <button type="button" class="watch-item" role="option" aria-selected="false" data-symbol="OMEGUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">OMEGUSDT</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Sin posición</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured" style="font-weight:500;">512,00</div>
+                  <div class="measured text-ok" style="font-size:11px;">+2,80 % (3 s)</div>
+                </div>
+              </button>
+
+              <button type="button" class="watch-item" role="option" aria-selected="false" data-symbol="SIGMUSDT">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="measured" style="font-weight:500;">SIGMUSDT</span>
+                    <span class="chip chip-bad">Sin verificar</span>
+                  </div>
+                  <div class="text-muted" style="font-size:11px;margin-top:2px;">Entrada bloqueada</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="measured text-muted">—</div>
+                  <div class="text-bad" style="font-size:11px;">caducado &gt;10 s</div>
+                </div>
+              </button>
+            </div>
+            <div class="watch-footer">
+              <div>Lecturas agrupadas: <span class="measured text-ink-2">1 consulta / 6 pares</span></div>
+              <div>Símbolos sin lectura muestran <span class="measured">—</span>, nunca cero.</div>
+            </div>
+          </section>
+
+          <!-- COLUMN 2: SCHEMATIC CHART + ACTIVE POSITION RIBBON + BOTTOM PANEL -->
+          <section class="col-center" aria-label="Gráfico esquemático y panel operativo inferior">
+
+            <!-- Active Symbol Header & Quick Switcher for LONG vs Covered Position -->
+            <div class="symbol-bar">
+              <div class="symbol-bar-left">
+                <h2 class="measured" style="font-size:var(--text-title);" id="activeSymbolTitle">ALFAUSDT</h2>
+                <span class="chip chip-ok measured" id="activePriceChip">104,20 USDT</span>
+                <span class="text-muted" style="font-size:var(--text-2xs);">Mark <span class="measured text-ink-2" id="activeMarkText">104,18</span> (<span class="measured" id="activeAgeText">1 s</span>)</span>
+
+                <!-- Quick scenario switcher always handy -->
+                <div class="seg-group" role="group" aria-label="Cambiar entre posición LONG y posición cubierta">
+                  <button type="button" data-quick-sym="ALFAUSDT" aria-pressed="true">ALFA (LONG protegida)</button>
+                  <button type="button" data-quick-sym="BETAUSDT" aria-pressed="false">BETA (Cubierta L+S)</button>
+                  <button type="button" class="focus-pair-pills" data-quick-sym="GAMAUSDT" aria-pressed="false">GAMA</button>
+                  <button type="button" class="focus-pair-pills" data-quick-sym="SIGMUSDT" aria-pressed="false">SIGMA (—)</button>
+                </div>
+              </div>
+
+              <div class="symbol-bar-right">
+                <div class="seg-group desktop-only" role="group" aria-label="Temporalidad esquemática">
+                  <button type="button" data-tf="5m" aria-pressed="false">5m</button>
+                  <button type="button" data-tf="15m" aria-pressed="true">15m</button>
+                  <button type="button" data-tf="1h" aria-pressed="false">1h</button>
+                  <button type="button" data-tf="4h" aria-pressed="false">4h</button>
+                </div>
+                <button type="button" class="btn-quiet btn-sm" id="btnToggleChart" aria-pressed="true" title="Atajo: tecla G">
+                  Ocultar gráfico
+                </button>
+              </div>
+            </div>
+
+            <!-- Active Symbol Position Status Strip -->
+            <div class="position-ribbon" id="positionRibbon">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                <span class="chip chip-ok" id="ribbonBadge">Posición LONG con cobertura armada</span>
+                <span id="ribbonSummary">Pata abierta: <strong class="measured text-ok">LONG 12,0 @ 98,50</strong> (PnL <strong class="measured text-ok">+68,40 USDT</strong>)</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <span class="text-muted" id="ribbonHedge">Gatillo cobertura SHORT: <strong class="measured text-accent">90,00</strong> (confirmado)</span>
+                <span class="text-muted" id="ribbonTp">Auto-TP: <strong class="measured text-ok">115,00</strong></span>
+              </div>
+            </div>
+
+            <!-- Schematic Chart (Pure SVG, zero real market data) -->
+            <div class="chart-region" id="chartRegion">
+              <div class="chart-canvas-wrap">
+                <svg class="schematic-svg" id="schematicSvg" viewBox="0 0 820 300" preserveAspectRatio="none" role="img" aria-label="Gráfico esquemático de escalera de precios con datos sintéticos ficticios">
+                  <!-- Background price zones -->
+                  <rect x="0" y="28" width="735" height="96" fill="var(--color-zone-ok)"></rect>
+                  <rect x="0" y="146" width="735" height="104" fill="var(--color-zone-bad)"></rect>
+
+                  <!-- Horizontal hairline grid -->
+                  <line x1="0" y1="36" x2="735" y2="36" stroke="var(--color-rule)" stroke-width="1"></line>
+                  <line x1="0" y1="90" x2="735" y2="90" stroke="var(--color-rule)" stroke-width="1"></line>
+                  <line x1="0" y1="146" x2="735" y2="146" stroke="var(--color-rule)" stroke-width="1"></line>
+                  <line x1="0" y1="200" x2="735" y2="200" stroke="var(--color-rule)" stroke-width="1"></line>
+                  <line x1="0" y1="250" x2="735" y2="250" stroke="var(--color-rule)" stroke-width="1"></line>
+                  <line x1="735" y1="0" x2="735" y2="300" stroke="var(--color-rule)" stroke-width="1"></line>
+
+                  <!-- Watermark notice -->
+                  <text x="14" y="22" fill="var(--color-muted)" font-size="11" font-family="var(--font-body)">Esquema sintético sin datos reales — clic en una cota para enviar precio a la boleta</text>
+
+                  <!-- Synthetic candles (Fictional schematic series) -->
+                  <g id="svgCandles">
+                    <line x1="55" y1="158" x2="55" y2="195" stroke="var(--color-bad)" stroke-width="1.5"></line>
+                    <rect x="49" y="165" width="12" height="22" fill="var(--color-bad)"></rect>
+                    <line x1="105" y1="140" x2="105" y2="182" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="99" y="148" width="12" height="24" fill="var(--color-ok)"></rect>
+                    <line x1="155" y1="132" x2="155" y2="170" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="149" y="138" width="12" height="18" fill="var(--color-ok)"></rect>
+                    <line x1="205" y1="142" x2="205" y2="176" stroke="var(--color-bad)" stroke-width="1.5"></line>
+                    <rect x="199" y="146" width="12" height="20" fill="var(--color-bad)"></rect>
+                    <line x1="255" y1="126" x2="255" y2="164" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="249" y="132" width="12" height="24" fill="var(--color-ok)"></rect>
+                    <line x1="305" y1="112" x2="305" y2="148" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="299" y="118" width="12" height="20" fill="var(--color-ok)"></rect>
+                    <line x1="355" y1="104" x2="355" y2="136" stroke="var(--color-bad)" stroke-width="1.5"></line>
+                    <rect x="349" y="110" width="12" height="16" fill="var(--color-bad)"></rect>
+                    <line x1="405" y1="92" x2="405" y2="128" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="399" y="98" width="12" height="22" fill="var(--color-ok)"></rect>
+                    <line x1="455" y1="86" x2="455" y2="118" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="449" y="92" width="12" height="18" fill="var(--color-ok)"></rect>
+                  </g>
+
+                  <!-- Confirmed vs Planned horizontal price lines -->
+                  <g id="svgPriceLines">
+                    <!-- Confirmed Auto-TP (Solid OK) -->
+                    <line x1="0" y1="36" x2="735" y2="36" stroke="var(--color-ok)" stroke-width="1.5"></line>
+                    <rect x="522" y="26" width="206" height="19" rx="3" fill="var(--color-ok-soft)" stroke="var(--color-ok)"></rect>
+                    <text x="528" y="39" fill="var(--color-ok)" font-size="11" font-family="var(--font-body)">Confirmado: Auto-TP SELL 115,00</text>
+                    <text x="742" y="40" fill="var(--color-ok)" font-size="11" font-family="var(--font-outlier)">115,00</text>
+
+                    <!-- Current Last Price (Cool) -->
+                    <line x1="0" y1="96" x2="735" y2="96" stroke="var(--color-cool)" stroke-width="1" stroke-dasharray="2 2"></line>
+                    <rect x="736" y="86" width="78" height="19" rx="3" fill="var(--color-cool-soft)" stroke="var(--color-cool)"></rect>
+                    <text x="742" y="99" fill="var(--color-cool)" font-size="11" font-family="var(--font-outlier)">104,20</text>
+
+                    <!-- Confirmed Position LONG (Solid OK 2px) -->
+                    <line x1="0" y1="146" x2="735" y2="146" stroke="var(--color-ok)" stroke-width="2"></line>
+                    <rect x="500" y="136" width="228" height="19" rx="3" fill="var(--color-ok-soft)" stroke="var(--color-ok)"></rect>
+                    <text x="506" y="149" fill="var(--color-ok)" font-size="11" font-family="var(--font-body)">Confirmado: LONG (12,0) @ 98,50</text>
+                    <text x="742" y="150" fill="var(--color-ok)" font-size="11" font-family="var(--font-outlier)">98,50</text>
+
+                    <!-- Planned Rebuy 2 (Dashed Cool) -->
+                    <line x1="0" y1="196" x2="735" y2="196" stroke="var(--color-cool)" stroke-width="1.4" stroke-dasharray="6 4"></line>
+                    <rect x="526" y="186" width="202" height="19" rx="3" fill="var(--color-cool-soft)" stroke="var(--color-cool)" stroke-dasharray="3 2"></rect>
+                    <text x="532" y="199" fill="var(--color-cool)" font-size="11" font-family="var(--font-body)">Plan: Recompra 2 BUY @ 94,09</text>
+                    <text x="742" y="200" fill="var(--color-cool)" font-size="11" font-family="var(--font-outlier)">94,09</text>
+
+                    <!-- Confirmed Coverage Trigger (Solid Amber 2px) -->
+                    <line x1="0" y1="250" x2="735" y2="250" stroke="var(--color-accent)" stroke-width="2"></line>
+                    <rect x="492" y="240" width="236" height="19" rx="3" fill="var(--color-accent-soft)" stroke="var(--color-accent)"></rect>
+                    <text x="498" y="253" fill="var(--color-accent)" font-size="11" font-family="var(--font-body)">Confirmado: Cobertura SHORT 90,00</text>
+                    <text x="742" y="254" fill="var(--color-accent)" font-size="11" font-family="var(--font-outlier)">90,00</text>
+                  </g>
+                </svg>
+              </div>
+
+              <div class="chart-legend">
+                <span>Trazo continuo: posición u orden confirmada. Trazo discontinuo: nivel del plan o lectura sin verificar.</span>
+                <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                  <button type="button" class="btn-quiet btn-sm" data-pick-offset="1.02">Fijar +2 % en boleta</button>
+                  <button type="button" class="btn-quiet btn-sm" data-pick-offset="1.00">Fijar último</button>
+                  <button type="button" class="btn-quiet btn-sm" data-pick-offset="0.97">Fijar -3 %</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Compact Levels Fallback when Chart is hidden (Tecla G) -->
+            <div class="levels-fallback" id="levelsFallback" hidden>
+              <span class="text-muted" style="font-size:11px;width:100%;">Gráfico oculto (tecla G para mostrar). Niveles confirmados (borde continuo) y previstos (borde discontinuo):</span>
+              <div id="fallbackChips" style="display:flex;flex-wrap:wrap;gap:6px;">
+                <span class="chip chip-ok">Confirmado: Auto-TP <span class="measured">115,00</span></span>
+                <span class="chip chip-ok">Confirmado: LONG (12,0) <span class="measured">98,50</span></span>
+                <span class="chip chip-cool chip-dashed">Plan: Recompra 2 <span class="measured">94,09</span></span>
+                <span class="chip chip-accent">Confirmado: Cobertura SHORT <span class="measured">90,00</span></span>
+              </div>
+            </div>
+
+            <!-- DOCKED BOTTOM PANEL -->
+            <div class="bottom-dock" id="bottomDock" data-size="normal">
+              <div class="dock-tabs">
+                <div class="tab-strip" role="tablist" aria-label="Secciones del panel inferior">
+                  <button type="button" class="tab-btn" role="tab" aria-selected="true" data-dock-tab="positions">
+                    <span>Posiciones</span>
+                    <span class="chip chip-ok measured">2</span>
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-dock-tab="orders">
+                    <span>Órdenes y actividad</span>
+                    <span class="chip chip-cool measured" id="ordersCountBadge">4</span>
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-dock-tab="plan">
+                    <span>Plan de entrada</span>
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-dock-tab="session">
+                    <span>Sesión y cartera</span>
+                  </button>
+                  <button type="button" class="tab-btn" role="tab" aria-selected="false" data-dock-tab="journal">
+                    <span>Diario y lecturas</span>
+                  </button>
+                </div>
+
+                <div class="desktop-only" style="display:flex;align-items:center;gap:4px;">
+                  <button type="button" class="btn-quiet btn-sm" id="btnDockSize" title="Alternar altura del panel inferior">
+                    Expandir panel
+                  </button>
+                </div>
+              </div>
+
+              <div class="dock-body">
+                <!-- TAB 1: POSICIONES (Shows BOTH LONG protected AND Covered LONG+SHORT simultaneously!) -->
+                <div class="dock-pane" id="pane-positions" role="tabpanel">
+                  <div class="pos-card-list">
+
+                    <!-- Position 1: ALFAUSDT LONG with armed coverage -->
+                    <article class="pos-row" data-pos-card="ALFAUSDT" data-active="true">
+                      <div class="pos-row-head">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                          <button type="button" class="btn-quiet btn-sm" data-select-pos="ALFAUSDT">
+                            <span class="measured" style="font-weight:500;">ALFAUSDT</span>
+                          </button>
+                          <span class="chip chip-ok">Cobertura confirmada</span>
+                          <span class="chip measured">10×</span>
+                          <span class="chip chip-cool">Auto-TP 1:1,5</span>
+                          <span class="text-muted" style="font-size:11px;">Gatillo SHORT <strong class="measured text-accent">90,00</strong> / Riesgo <strong class="measured">102,00 USDT</strong></span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:10px;">
+                          <span class="measured text-ok" style="font-size:var(--text-body);font-weight:500;">+68,40 USDT (+6,94 %)</span>
+                          <button type="button" class="btn-quiet btn-sm" data-jump-ticket="protect" data-sym="ALFAUSDT">Gestionar protección</button>
+                        </div>
+                      </div>
+                      <div class="pos-leg-bar">
+                        <div>
+                          <span class="chip chip-ok">Pata LONG</span>
+                          <span class="measured" style="margin-left:6px;">12,0 ALFA @ 98,50</span>
+                          <span class="text-muted" style="margin-left:8px;">Nocional <span class="measured">1.250,40 USDT</span> (1 recompra ejecutada)</span>
+                        </div>
+                        <div class="reduce-group">
+                          <span class="text-muted">Reducir LONG:</span>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="25">25 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="50">50 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="75">75 %</button>
+                          <button type="button" class="btn-danger btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="100">100 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="33">Otra</button>
+                        </div>
+                      </div>
+                    </article>
+
+                    <!-- Position 2: BETAUSDT Covered Position (Both LONG + SHORT legs active in Hedge Mode) -->
+                    <article class="pos-row" data-pos-card="BETAUSDT" data-active="false">
+                      <div class="pos-row-head">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                          <button type="button" class="btn-quiet btn-sm" data-select-pos="BETAUSDT">
+                            <span class="measured" style="font-weight:500;">BETAUSDT</span>
+                          </button>
+                          <span class="chip chip-accent">Posición cubierta (LONG + SHORT)</span>
+                          <span class="chip measured">10×</span>
+                          <span class="chip chip-cool">En desmonte activo</span>
+                          <span class="text-muted" style="font-size:11px;">Exposición neta <strong class="measured text-ink-2">0,0 BETA</strong> / SL desmonte <strong class="measured text-bad">252,50</strong></span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:10px;">
+                          <span class="measured text-bad" style="font-size:var(--text-body);font-weight:500;">-30,00 USDT (bloqueado)</span>
+                          <button type="button" class="btn-quiet btn-sm" data-jump-ticket="unwind" data-sym="BETAUSDT">Abrir desmonte</button>
+                        </div>
+                      </div>
+                      <div class="pos-leg-bar">
+                        <div>
+                          <span class="chip chip-ok">Pata LONG</span>
+                          <span class="measured" style="margin-left:6px;">5,0 BETA @ 250,00</span>
+                          <span class="measured text-bad" style="margin-left:8px;">-30,00 USDT</span>
+                        </div>
+                        <div class="reduce-group">
+                          <span class="text-muted">Reducir LONG:</span>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="LONG" data-pct="25">25 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="LONG" data-pct="50">50 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="LONG" data-pct="75">75 %</button>
+                          <button type="button" class="btn-danger btn-sm" data-reduce="BETAUSDT" data-leg="LONG" data-pct="100">100 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="LONG" data-pct="40">Otra</button>
+                        </div>
+                      </div>
+                      <div class="pos-leg-bar">
+                        <div>
+                          <span class="chip chip-bad">Pata SHORT (cobertura ejecutada)</span>
+                          <span class="measured" style="margin-left:6px;">5,0 BETA @ 244,00</span>
+                          <span class="measured text-ink-2" style="margin-left:8px;">0,00 USDT</span>
+                        </div>
+                        <div class="reduce-group">
+                          <span class="text-muted">Reducir SHORT:</span>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="SHORT" data-pct="25">25 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="SHORT" data-pct="50">50 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="SHORT" data-pct="75">75 %</button>
+                          <button type="button" class="btn-danger btn-sm" data-reduce="BETAUSDT" data-leg="SHORT" data-pct="100">100 %</button>
+                          <button type="button" class="btn-quiet btn-sm" data-reduce="BETAUSDT" data-leg="SHORT" data-pct="40">Otra</button>
+                        </div>
+                      </div>
+                    </article>
+
+                  </div>
+                </div>
+
+                <!-- TAB 2: ÓRDENES Y ACTIVIDAD -->
+                <div class="dock-pane" id="pane-orders" role="tabpanel" hidden>
+                  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:var(--text-2xs);">
+                    <span>Órdenes ficticias del símbolo <strong class="measured" id="ordersSymLabel">ALFAUSDT</strong> (lectura vigente hace <span class="measured">1 s</span>)</span>
+                    <span class="text-muted">Las órdenes externas se conservan y nunca se cancelan desde el motor.</span>
+                  </div>
+                  <table class="data-table" aria-label="Órdenes abiertas y condicionales">
+                    <thead>
+                      <tr>
+                        <th>Identificador</th>
+                        <th>Origen y rol</th>
+                        <th>Dirección / Tipo</th>
+                        <th class="num">Precio / Gatillo</th>
+                        <th class="num">Progreso</th>
+                        <th class="num">Acción delegada</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ordersTableBody">
+                      <tr>
+                        <td class="measured">#F6-201</td>
+                        <td><span class="chip chip-accent">Propia: Cobertura</span></td>
+                        <td><span class="chip chip-bad">SELL SHORT</span> <span class="measured">STOP_MARKET</span></td>
+                        <td class="num measured">90,00</td>
+                        <td class="num measured">0,0 / 12,0</td>
+                        <td class="num"><button type="button" class="btn-quiet btn-sm" data-mock-action="La cobertura no se retira mientras exista exposición LONG abierta en ALFAUSDT.">Cancelar protección</button></td>
+                      </tr>
+                      <tr>
+                        <td class="measured">#F6-107</td>
+                        <td><span class="chip chip-ok">Propia: Auto-TP</span></td>
+                        <td><span class="chip chip-bad">SELL LONG</span> <span class="measured">LIMIT reduceOnly</span></td>
+                        <td class="num measured">115,00</td>
+                        <td class="num measured">0,0 / 12,0</td>
+                        <td class="num"><button type="button" class="btn-quiet btn-sm" data-mock-action="Prototipo ficticio: abriría confirmación para detener Auto-TP en ALFAUSDT.">Cancelar Auto-TP</button></td>
+                      </tr>
+                      <tr>
+                        <td class="measured">#F6-109</td>
+                        <td><span class="chip chip-cool">Propia: Recompra 2</span></td>
+                        <td><span class="chip chip-ok">BUY LONG</span> <span class="measured">LIMIT</span></td>
+                        <td class="num measured">94,09</td>
+                        <td class="num measured">0,0 / 6,0</td>
+                        <td class="num"><span class="text-muted">Vinculada al plan</span></td>
+                      </tr>
+                      <tr>
+                        <td class="measured">#EXT-900</td>
+                        <td><span class="chip">Externa: no gestionada</span></td>
+                        <td><span class="chip chip-ok">BUY LONG</span> <span class="measured">LIMIT</span></td>
+                        <td class="num measured">95,00</td>
+                        <td class="num measured">0,0 / 2,0</td>
+                        <td class="num"><span class="text-muted">Se conserva en exchange</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- TAB 3: PLAN DE ENTRADA -->
+                <div class="dock-pane" id="pane-plan" role="tabpanel" hidden>
+                  <div class="field-grid-2" style="margin-bottom:10px;">
+                    <div>
+                      <div class="field-label">
+                        <span>Riesgo al gatillo frente a objetivo</span>
+                        <span class="measured text-accent" id="planRiskMeterLabel">75,54 / 100,00 USDT</span>
+                      </div>
+                      <div class="meter-track"><div class="meter-fill" id="planRiskBar" style="width:75%;"></div></div>
+                    </div>
+                    <div>
+                      <div class="field-label">
+                        <span>Margen previsto con cobertura / disponible</span>
+                        <span class="measured text-cool" id="planMarginMeterLabel">223,55 / 9.412,60 USDT</span>
+                      </div>
+                      <div class="meter-track"><div class="meter-fill is-cool" id="planMarginBar" style="width:12%;"></div></div>
+                    </div>
+                  </div>
+                  <table class="data-table" aria-label="Niveles normalizados del plan de entrada">
+                    <thead>
+                      <tr>
+                        <th>Nivel previsto</th>
+                        <th class="num">Precio (USDT)</th>
+                        <th class="num">Cantidad</th>
+                        <th class="num">Nocional (USDT)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="planLevelsBody">
+                      <tr>
+                        <td>Entrada inicial</td>
+                        <td class="num measured">100,00</td>
+                        <td class="num measured">3,0</td>
+                        <td class="num measured">300,00</td>
+                      </tr>
+                      <tr>
+                        <td>Recompra 1 (-3 %)</td>
+                        <td class="num measured">97,00</td>
+                        <td class="num measured">3,0</td>
+                        <td class="num measured">291,00</td>
+                      </tr>
+                      <tr>
+                        <td>Recompra 2 (-6 %)</td>
+                        <td class="num measured">94,09</td>
+                        <td class="num measured">6,0</td>
+                        <td class="num measured">564,54</td>
+                      </tr>
+                      <tr class="is-selected">
+                        <td class="text-cool" style="font-weight:500;">Promedio completo</td>
+                        <td class="num measured text-cool">96,295</td>
+                        <td class="num measured text-cool">12,0</td>
+                        <td class="num measured text-cool">1.155,54</td>
+                      </tr>
+                      <tr>
+                        <td class="text-accent">Pata cobertura al gatillo (Mark)</td>
+                        <td class="num measured text-accent">90,00</td>
+                        <td class="num measured text-accent">SHORT 12,0</td>
+                        <td class="num measured text-accent">1.080,00</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- TAB 4: SESIÓN Y CARTERA VIRTUAL -->
+                <div class="dock-pane" id="pane-session" role="tabpanel" hidden>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">
+                    <div class="pos-row">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <span style="font-weight:500;">Sesión operativa UTC</span>
+                        <span class="chip chip-ok">Dentro de límites</span>
+                      </div>
+                      <dl class="summary-dl">
+                        <div><dt>Jornada UTC</dt><dd class="measured">2026-12-24</dd></div>
+                        <div><dt>Línea base billetera</dt><dd class="measured">10.012,40 USDT</dd></div>
+                        <div><dt>Saldo billetera actual</dt><dd class="measured">10.000,00 USDT</dd></div>
+                        <div><dt>Pérdida realizada sesión</dt><dd class="measured text-bad">12,40 / 150,00 USDT</dd></div>
+                        <div><dt>Entradas confirmadas</dt><dd class="measured">2 / 5</dd></div>
+                      </dl>
+                      <div style="display:flex;gap:6px;margin-top:4px;">
+                        <button type="button" class="btn-quiet btn-sm" data-mock-action="Prototipo ficticio: requiere escribir NUEVA SESION para reiniciar la línea base UTC.">Reiniciar sesión UTC</button>
+                      </div>
+                    </div>
+
+                    <div class="pos-row">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <span style="font-weight:500;">Cartera ficticia local</span>
+                        <span class="chip chip-accent">Comisión 0,05 % / lado</span>
+                      </div>
+                      <dl class="summary-dl">
+                        <div><dt>Patrimonio virtual</dt><dd class="measured">10.038,40 USDT</dd></div>
+                        <div><dt>Margen reservado planes</dt><dd class="measured">587,40 USDT</dd></div>
+                        <div><dt>Reserva mínima exigida</dt><dd class="measured">4.500,00 USDT</dd></div>
+                        <div><dt>Órdenes virtuales activas</dt><dd class="measured">5 abiertas</dd></div>
+                        <div><dt>Cotizaciones virtuales</dt><dd class="measured text-ok">5 vigentes / 1 caducada</dd></div>
+                      </dl>
+                      <div style="display:flex;gap:6px;margin-top:4px;">
+                        <button type="button" class="btn-quiet btn-sm" data-mock-action="Prototipo ficticio: requiere escribir REINICIAR SIMULACION para restaurar saldo inicial.">Reiniciar cartera</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- TAB 5: DIARIO Y DIAGNÓSTICO DE LECTURAS -->
+                <div class="dock-pane" id="pane-journal" role="tabpanel" hidden>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
+                    <div>
+                      <div style="font-size:var(--text-2xs);font-weight:500;margin-bottom:8px;">Diario de operaciones local (ficticio)</div>
+                      <div class="trail-list">
+                        <div class="trail-item">
+                          <div><span class="measured text-cool">14:22:10 UTC</span> <span class="chip chip-accent">Desmonte</span> <span class="measured">BETAUSDT</span></div>
+                          <div class="text-ink-2">Cobertura SHORT 5,0 ejecutada @ 244,00; posición cubierta 1:1.</div>
+                        </div>
+                        <div class="trail-item">
+                          <div><span class="measured text-cool">13:48:04 UTC</span> <span class="chip chip-ok">Recompra</span> <span class="measured">ALFAUSDT</span></div>
+                          <div class="text-ink-2">Recompra 1 completada (3,0 @ 97,00); nuevo promedio 98,50.</div>
+                        </div>
+                        <div class="trail-item">
+                          <div><span class="measured text-cool">12:15:00 UTC</span> <span class="chip">Sesión</span> <span class="text-accent">Operador demo</span></div>
+                          <div class="text-ink-2">Sesión UTC iniciada con base ficticia de 10.012,40 USDT.</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style="font-size:var(--text-2xs);font-weight:500;margin-bottom:8px;">Diagnóstico de lecturas de pantalla (Fase 5)</div>
+                      <div class="pos-row">
+                        <div style="font-size:var(--text-2xs);font-weight:500;">Cotizaciones agrupadas (vigencia 10 s)</div>
+                        <div class="measured text-ink-2" style="font-size:var(--text-2xs);">14 consultas / 42 en caché / 19 agrupadas / 0 fallos</div>
+                        <div style="font-size:var(--text-2xs);font-weight:500;margin-top:4px;">Lotes de órdenes por contexto (vigencia 12 s)</div>
+                        <div class="measured text-ink-2" style="font-size:var(--text-2xs);">6 lotes / 24 en caché / 11 agrupadas / 0 fallos</div>
+                        <div class="text-muted" style="font-size:11px;margin-top:2px;">Los sondeos se pausan automáticamente al ocultar la pestaña.</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          </section>
+
+          <!-- COLUMN 3: BOLETA (ActionWorkspace) -->
+          <aside class="col-ticket" id="ticketColumn" aria-label="Boleta de operaciones ficticias">
+            <div class="ticket-tabs" role="tablist" aria-label="Herramientas de la boleta">
+              <button type="button" role="tab" aria-selected="true" data-ticket-tab="entry">Entrada (E)</button>
+              <button type="button" role="tab" aria-selected="false" data-ticket-tab="protect">Proteger (P)</button>
+              <button type="button" role="tab" aria-selected="false" data-ticket-tab="unwind">Desmonte (D)</button>
+              <button type="button" role="tab" aria-selected="false" data-ticket-tab="tp">Auto-TP (T)</button>
+            </div>
+
+            <!-- TICKET PANE: ENTRADA -->
+            <div class="ticket-scroll" id="ticket-pane-entry">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <h2 style="font-size:var(--text-body);">Boleta</h2>
+                  <span class="measured text-cool" id="ticketSymbolLabel">ALFAUSDT</span>
+                </div>
+                <button type="button" class="btn-quiet btn-sm" id="btnOpenProfiles">Perfiles (3)</button>
+              </div>
+
+              <!-- Direction -->
+              <div class="side-switch" role="group" aria-label="Dirección de la orden">
+                <button type="button" data-side="LONG" aria-pressed="true">Long</button>
+                <button type="button" data-side="SHORT" aria-pressed="false">Short</button>
+              </div>
+
+              <!-- Order Type & Sizing Mode -->
+              <div class="field-grid-2">
+                <div class="seg-group" style="width:100%;" role="group" aria-label="Tipo de orden">
+                  <button type="button" style="flex:1;" data-otype="LIMIT" aria-pressed="true">Límite</button>
+                  <button type="button" style="flex:1;" data-otype="MARKET" aria-pressed="false">Mercado</button>
+                </div>
+                <div class="seg-group" style="width:100%;" role="group" aria-label="Método de cálculo">
+                  <button type="button" style="flex:1;" data-calc="TRIGGER" aria-pressed="true">Por gatillo</button>
+                  <button type="button" style="flex:1;" data-calc="MARGIN" aria-pressed="false">Por margen</button>
+                </div>
+              </div>
+
+              <!-- Price & Coverage Trigger -->
+              <div class="field-grid-2">
+                <div>
+                  <label class="field-label" for="inpPrice">
+                    <span>Precio entrada</span>
+                    <button type="button" id="btnUseLast" style="border:0;background:none;color:var(--color-cool);cursor:pointer;padding:0;font-size:11px;">Usar último</button>
+                  </label>
+                  <input id="inpPrice" type="number" step="0.01" value="104.20" class="console-input measured">
+                </div>
+                <div>
+                  <label class="field-label" for="inpTrigger">
+                    <span>Gatillo cobertura</span>
+                    <span class="measured text-accent" id="triggerDistPct">-8,0 %</span>
+                  </label>
+                  <input id="inpTrigger" type="number" step="0.01" value="95.86" class="console-input measured">
+                  <div class="quick-pills">
+                    <button type="button" class="measured" data-trig-pct="4">-4%</button>
+                    <button type="button" class="measured" data-trig-pct="6">-6%</button>
+                    <button type="button" class="measured" data-trig-pct="8">-8%</button>
+                    <button type="button" class="measured" data-trig-pct="10">-10%</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Risk % & Leverage -->
+              <div class="field-grid-2">
+                <div>
+                  <label class="field-label" for="inpRisk">
+                    <span id="lblRiskOrMargin">Riesgo objetivo (%)</span>
+                  </label>
+                  <input id="inpRisk" type="number" step="0.25" min="0.25" max="10" value="1" class="console-input measured">
+                  <div class="quick-pills">
+                    <button type="button" class="measured" data-set-risk="0.5">0,5%</button>
+                    <button type="button" class="measured" data-set-risk="1">1%</button>
+                    <button type="button" class="measured" data-set-risk="2">2%</button>
+                    <button type="button" class="measured" data-set-risk="3">3%</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="inpLev">
+                    <span>Apalancamiento (×)</span>
+                  </label>
+                  <input id="inpLev" type="number" step="1" min="1" max="50" value="10" class="console-input measured">
+                  <div class="quick-pills">
+                    <button type="button" class="measured" data-set-lev="5">5×</button>
+                    <button type="button" class="measured" data-set-lev="10">10×</button>
+                    <button type="button" class="measured" data-set-lev="15">15×</button>
+                    <button type="button" class="measured" data-set-lev="20">20×</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Auto-protect & Reference -->
+              <div class="switch-row">
+                <div>
+                  <div style="font-weight:500;">Auto-proteger con cobertura</div>
+                  <div class="text-muted" style="font-size:11px;">Referencia condicional en Mark Price</div>
+                </div>
+                <button type="button" class="toggle-btn" id="btnAutoProtect" role="switch" aria-checked="true" aria-label="Auto-proteger con cobertura"></button>
+              </div>
+
+              <!-- Rebuys & Distance -->
+              <div class="field-grid-2">
+                <div>
+                  <div class="field-label"><span>Recompras límite</span></div>
+                  <div class="seg-group" style="width:100%;" role="group" aria-label="Cantidad de recompras">
+                    <button type="button" style="flex:1;" class="measured" data-rebuys="0" aria-pressed="false">0</button>
+                    <button type="button" style="flex:1;" class="measured" data-rebuys="1" aria-pressed="false">1</button>
+                    <button type="button" style="flex:1;" class="measured" data-rebuys="2" aria-pressed="true">2</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="inpDist"><span>Distancia entre niveles (%)</span></label>
+                  <input id="inpDist" type="number" step="0.5" min="0.5" max="15" value="3" class="console-input measured">
+                </div>
+              </div>
+
+              <!-- Exit assist toggles -->
+              <div class="switch-row">
+                <span>Trailing asistido (1,2R) y descarga en break-even</span>
+                <button type="button" class="toggle-btn" id="btnTrailing" role="switch" aria-checked="false" aria-label="Activar trailing asistido"></button>
+              </div>
+
+              <div id="ticketWarningBox" class="pos-row" style="border-color:var(--color-accent);background-color:var(--color-accent-soft);font-size:11px;">
+                <span class="text-accent" id="ticketWarningText">ALFAUSDT ya tiene una posición LONG abierta. Selecciona GAMAUSDT para simular una entrada limpia, o revisa el cálculo ficticio aquí.</span>
+              </div>
+            </div>
+
+            <!-- TICKET PANE: PROTEGER -->
+            <div class="ticket-scroll" id="ticket-pane-protect" hidden>
+              <h2 style="font-size:var(--text-body);">Protección de posición (<span class="measured" id="protSym">ALFAUSDT</span>)</h2>
+              <div class="pos-row">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="text-muted">Estado actual</span>
+                  <span class="chip chip-ok" id="protBadge">Cobertura confirmada</span>
+                </div>
+                <dl class="summary-dl">
+                  <div><dt>Pata protegida</dt><dd class="measured" id="protLeg">LONG 12,0 @ 98,50</dd></div>
+                  <div><dt>Gatillo STOP_MARKET</dt><dd class="measured text-accent" id="protTrig">90,00 USDT (Mark)</dd></div>
+                  <div><dt>Riesgo estimado al gatillo</dt><dd class="measured">102,00 USDT (1,02 %)</dd></div>
+                </dl>
+              </div>
+              <p class="text-muted" style="font-size:var(--text-2xs);">Sustituir un stop activo requiere verificar primero la orden aceptada para no duplicar cobertura ni dejar exposición libre.</p>
+              <button type="button" class="btn-quiet" data-mock-action="Prototipo ficticio: actualizaría el gatillo de cobertura tras revalidar posición.">Simular ajuste de gatillo</button>
+            </div>
+
+            <!-- TICKET PANE: DESMONTE (Hedge Unwind for Covered Position) -->
+            <div class="ticket-scroll" id="ticket-pane-unwind" hidden>
+              <h2 style="font-size:var(--text-body);">Desmonte de cobertura (<span class="measured" id="unwSym">BETAUSDT</span>)</h2>
+              <div class="pos-row">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="text-muted">Exposición cubierta</span>
+                  <span class="chip chip-accent">LONG 5,0 + SHORT 5,0</span>
+                </div>
+                <dl class="summary-dl">
+                  <div><dt>Entrada LONG / SHORT</dt><dd class="measured">250,00 / 244,00 USDT</dd></div>
+                  <div><dt>Diferencial bloqueado</dt><dd class="measured text-bad">-30,00 USDT</dd></div>
+                  <div><dt>SL protección desmonte</dt><dd class="measured text-bad">252,50 USDT (confirmado)</dd></div>
+                  <div><dt>TP descarga pata SHORT</dt><dd class="measured text-ok">239,00 USDT (activo)</dd></div>
+                </dl>
+              </div>
+              <p class="text-muted" style="font-size:var(--text-2xs);">En una posición cubierta, abortar el desmonte conserva ambas patas abiertas. Nunca cierres una sola pata sin revisar la exposición neta resultante.</p>
+              <button type="button" class="btn-quiet" data-mock-action="Prototipo ficticio: pediría confirmación antes de abortar el monitor de desmonte.">Simular pausa de desmonte</button>
+            </div>
+
+            <!-- TICKET PANE: AUTO-TP -->
+            <div class="ticket-scroll" id="ticket-pane-tp" hidden>
+              <h2 style="font-size:var(--text-body);">Monitor Auto-TP (<span class="measured" id="tpSym">ALFAUSDT</span>)</h2>
+              <div class="pos-row">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="text-muted">Modo configurado</span>
+                  <span class="chip chip-ok">Relación limpia 1:1,5</span>
+                </div>
+                <dl class="summary-dl">
+                  <div><dt>Orden LIMIT reduceOnly</dt><dd class="measured text-ok">SELL 12,0 @ 115,00</dd></div>
+                  <div><dt>Beneficio bruto previsto</dt><dd class="measured text-ok">+198,00 USDT</dd></div>
+                </dl>
+              </div>
+              <button type="button" class="btn-quiet" data-mock-action="Prototipo ficticio: abriría diálogo para ajustar o cancelar la orden LIMIT reduceOnly de Auto-TP.">Simular ajuste de Auto-TP</button>
+            </div>
+
+            <!-- STICKY TICKET FOOTER (Single Primary Amber Action per View) -->
+            <div class="ticket-footer">
+              <dl class="summary-dl">
+                <div><dt>Cantidad total prevista</dt><dd class="measured" id="sumQty">8,6 ALFA (3 niveles)</dd></div>
+                <div><dt>Promedio / TP 1:1,5</dt><dd class="measured" id="sumAvgTp">100,32 / 116,74 USDT</dd></div>
+                <div><dt>Margen con cobertura</dt><dd class="measured" id="sumMargin">168,78 USDT</dd></div>
+                <div><dt>Riesgo al gatillo</dt><dd class="measured text-accent" id="sumRisk">88,42 USDT (0,88 %)</dd></div>
+              </dl>
+              <button type="button" class="btn-primary" id="btnReviewOrder" style="width:100%;">
+                Revisar LONG (datos ficticios)
+              </button>
+            </div>
+          </aside>
+
+        </main>
+
+        <!-- MOBILE 5-TAB BOTTOM NAVIGATION -->
+        <nav class="mobile-nav" aria-label="Navegación móvil de la terminal">
+          <button type="button" data-m-tab="chart" aria-selected="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+            </svg>
+            <span>Gráfico</span>
+          </button>
+          <button type="button" data-m-tab="ticket" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <line x1="7" y1="9" x2="17" y2="9"></line>
+              <line x1="7" y1="14" x2="13" y2="14"></line>
+            </svg>
+            <span>Boleta</span>
+          </button>
+          <button type="button" data-m-tab="positions" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+              <path d="M2 17l10 5 10-5"></path>
+              <path d="M2 12l10 5 10-5"></path>
+            </svg>
+            <span>Posiciones (2)</span>
+          </button>
+          <button type="button" data-m-tab="market" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <span>Watchlist</span>
+          </button>
+          <button type="button" data-m-tab="panel" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+            </svg>
+            <span>Panel</span>
+          </button>
+        </nav>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 1: CENTRO DE EMERGENCIA Y LÍMITES -->
+  <div class="modal-backdrop" id="modalEmergency" role="dialog" aria-modal="true" aria-labelledby="emTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="emTitle" style="font-size:var(--text-lead);">Centro de emergencia y límites</h2>
+          <span class="text-accent" style="font-size:var(--text-2xs);">Prototipo ficticio — cuenta DEMO-F6-HEDGE (sin órdenes reales)</span>
+        </div>
+        <button type="button" class="btn-quiet btn-sm" data-close-modal="modalEmergency" aria-label="Cerrar emergencia">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button type="button" class="btn-quiet" id="btnModalPauseEntries">Pausar nuevas entradas</button>
+          <button type="button" class="btn-quiet" id="btnModalPauseAuto">Pausar automatizaciones compatibles</button>
+          <button type="button" class="btn-quiet" data-mock-action="Prototipo ficticio: consultaría órdenes y posiciones sin reenviar cierres.">Reconciliar lectura</button>
+        </div>
+        <p class="text-muted" style="font-size:var(--text-2xs);">Pausar entradas conserva órdenes y coberturas activas. Pausar automatizaciones suspende Vigilante, trailing, descarga y rearme sin retirar los stops aceptados.</p>
+
+        <div class="modal-section">
+          <div style="font-weight:500;">Acciones rápidas sobre exposición ficticia abierta</div>
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding-top:4px;">
+            <span><strong class="measured">ALFAUSDT</strong> LONG 12,0 (protegida @ <span class="measured">90,00</span>)</span>
+            <button type="button" class="btn-quiet btn-sm" data-reduce="ALFAUSDT" data-leg="LONG" data-pct="100">Preparar cierre LONG</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--color-rule);">
+            <span><strong class="measured">BETAUSDT</strong> Cubierta LONG 5,0 + SHORT 5,0</span>
+            <button type="button" class="btn-quiet btn-sm" data-mock-action="Prototipo ficticio: prepara el cierre secuencial de ambas patas de BETAUSDT.">Preparar cierre símbolo</button>
+          </div>
+        </div>
+
+        <div class="modal-callout-bad">
+          <div style="font-weight:500;" class="text-bad">Cierre global de la cuenta ficticia</div>
+          <p class="text-muted" style="font-size:11px;">Cancela entradas propias pendientes, pausa nuevas entradas y cierra posiciones gestionadas. Escribe <strong class="measured text-ink">CERRAR DEMO-F6</strong> para habilitar el botón ficticio.</p>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <input type="text" id="inpGlobalClose" class="console-input measured" placeholder="Escribe CERRAR DEMO-F6">
+            <button type="button" class="btn-danger" id="btnConfirmGlobalClose" disabled>Simular cierre global</button>
+          </div>
+        </div>
+
+        <details>
+          <summary style="cursor:pointer;font-weight:500;padding:4px 0;">Límites de entrada y sesión (8 controles activos)</summary>
+          <div class="field-grid-2" style="margin-top:10px;">
+            <div><label class="field-label" for="lim1">Riesgo por operación (USDT)</label><input id="lim1" class="console-input measured" value="120"></div>
+            <div><label class="field-label" for="lim2">Riesgo agregado (USDT)</label><input id="lim2" class="console-input measured" value="300"></div>
+            <div><label class="field-label" for="lim3">Nocional bruto símbolo (USDT)</label><input id="lim3" class="console-input measured" value="5000"></div>
+            <div><label class="field-label" for="lim4">Apalancamiento máximo (×)</label><input id="lim4" class="console-input measured" value="20"></div>
+            <div><label class="field-label" for="lim5">Símbolos simultáneos</label><input id="lim5" class="console-input measured" value="3"></div>
+            <div><label class="field-label" for="lim6">Pérdida máx. sesión (USDT)</label><input id="lim6" class="console-input measured" value="150"></div>
+            <div><label class="field-label" for="lim7">Entradas máx. sesión</label><input id="lim7" class="console-input measured" value="5"></div>
+            <div><label class="field-label" for="lim8">Reserva mínima saldo (USDT)</label><input id="lim8" class="console-input measured" value="4500"></div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-close-modal="modalEmergency">Volver</button>
+        <button type="button" class="btn-primary" id="btnSaveLimits">Guardar límites ficticios</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: REVISIÓN DE PROPUESTA DE BOLETA (30 s) -->
+  <div class="modal-backdrop" id="modalReview" role="dialog" aria-modal="true" aria-labelledby="revTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="revTitle" style="font-size:var(--text-lead);" class="measured">GAMAUSDT / LONG / LIMIT / 10×</h2>
+          <span class="text-accent" style="font-size:var(--text-2xs);">Propuesta ficticia de un solo uso — caduca en <span class="measured" id="revTimer">30</span> s (no envía órdenes)</span>
+        </div>
+        <button type="button" class="btn-quiet btn-sm" data-close-modal="modalReview">Cerrar</button>
+      </div>
+      <div class="modal-body" id="revBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-close-modal="modalReview">Volver a la boleta</button>
+        <button type="button" class="btn-primary" id="btnConfirmMockOrder">Confirmar simulación ficticia</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: REDUCCIÓN / CIERRE PARCIAL DE PATA -->
+  <div class="modal-backdrop" id="modalReduce" role="dialog" aria-modal="true" aria-labelledby="redTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="redTitle" style="font-size:var(--text-lead);">Reducir posición ficticia</h2>
+          <span class="text-accent" style="font-size:var(--text-2xs);">Previsualización sin ejecución real — validez 30 s</span>
+        </div>
+        <button type="button" class="btn-quiet btn-sm" data-close-modal="modalReduce">Cerrar</button>
+      </div>
+      <div class="modal-body" id="redBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-close-modal="modalReduce">Cancelar</button>
+        <button type="button" class="btn-danger" id="btnConfirmMockReduce">Simular reducción</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: PERFILES Y ATAJOS -->
+  <div class="modal-backdrop" id="modalProfiles" role="dialog" aria-modal="true" aria-labelledby="profTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="profTitle" style="font-size:var(--text-lead);">Perfiles de operación (ficticios)</h2>
+        <button type="button" class="btn-quiet btn-sm" data-close-modal="modalProfiles">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted" style="font-size:var(--text-2xs);">Aplicar un perfil conserva el símbolo y la dirección, activa Auto-proteger y rellena riesgo, apalancamiento y recompras sin enviar órdenes.</p>
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Dos recompras estándar (1 %)</strong>
+            <button type="button" class="btn-quiet btn-sm" data-apply-profile="std">Aplicar</button>
+          </div>
+          <span class="text-muted" style="font-size:11px;">Límite por gatillo, riesgo 1 %, 10×, 2 recompras al 3 %, Mark Price.</span>
+        </div>
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Conservador sesión (0,5 %)</strong>
+            <button type="button" class="btn-quiet btn-sm" data-apply-profile="safe">Aplicar</button>
+          </div>
+          <span class="text-muted" style="font-size:11px;">Límite por gatillo, riesgo 0,5 %, 5×, 1 recompra al 4 %, Mark Price.</span>
+        </div>
+        <div class="modal-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Entrada directa sin grilla (1 %)</strong>
+            <button type="button" class="btn-quiet btn-sm" data-apply-profile="direct">Aplicar</button>
+          </div>
+          <span class="text-muted" style="font-size:11px;">Mercado por gatillo, riesgo 1 %, 10×, 0 recompras, Auto-TP 1:1,5.</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-close-modal="modalProfiles">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalShortcuts" role="dialog" aria-modal="true" aria-labelledby="shortTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="shortTitle" style="font-size:var(--text-lead);">Atajos de navegación</h2>
+        <button type="button" class="btn-quiet btn-sm" data-close-modal="modalShortcuts">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted" style="font-size:var(--text-2xs);">Solo navegan y preparan la vista. Nunca envían órdenes, nunca confirman diálogos y se desactivan al escribir en un campo.</p>
+        <dl class="summary-dl" style="font-size:var(--text-caption);gap:8px;">
+          <div><dt>Enfocar buscador de Watchlist</dt><dd><span class="chip measured">/</span></dd></div>
+          <div><dt>Activar o salir de Modo concentración</dt><dd><span class="chip measured">F</span></dd></div>
+          <div><dt>Mostrar u ocultar Gráfico esquemático</dt><dd><span class="chip measured">G</span></dd></div>
+          <div><dt>Cambiar pestañas de Boleta (Entrada / Proteger / Desmonte / Auto-TP)</dt><dd><span class="chip measured">E</span> <span class="chip measured">P</span> <span class="chip measured">D</span> <span class="chip measured">T</span></dd></div>
+          <div><dt>Cambiar pestañas del Panel inferior</dt><dd><span class="chip measured">1</span> a <span class="chip measured">5</span></dd></div>
+          <div><dt>Mostrar esta ayuda</dt><dd><span class="chip measured">?</span></dd></div>
+        </dl>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-quiet" data-close-modal="modalShortcuts">Entendido</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- NON-TRADING FEEDBACK BANNER -->
+  <div class="toast-banner" id="toastBanner" role="status" aria-live="polite" hidden>
+    <div id="toastText">Acción simulada en prototipo local.</div>
+    <button type="button" class="btn-quiet btn-sm" id="btnCloseToast">Cerrar</button>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Strictly local fictional dataset — zero network calls, zero real exchange symbols/prices
+      var PAIRS = {
+        ALFAUSDT: {
+          symbol: 'ALFAUSDT',
+          unit: 'ALFA',
+          last: 104.20,
+          mark: 104.18,
+          change: '+4,20 %',
+          dir: 'ok',
+          age: '1 s',
+          verified: true,
+          tag: 'LONG',
+          tagClass: 'chip-ok',
+          sub: 'Cobertura @ 90,00',
+          posType: 'long_protected',
+          ribbonBadge: 'Posición LONG con cobertura armada',
+          ribbonClass: 'chip-ok',
+          ribbonSummary: 'Pata abierta: LONG 12,0 @ 98,50 (PnL +68,40 USDT)',
+          ribbonHedge: 'Gatillo cobertura SHORT: 90,00 (confirmado)',
+          ribbonTp: 'Auto-TP: 115,00 (activo)',
+          warning: 'ALFAUSDT ya tiene una posición LONG protegida. El motor real bloquearía duplicar entrada salvo gestión permitida.',
+          orders: [
+            { id: '#F6-201', role: 'Propia: Cobertura', roleCls: 'chip-accent', side: 'SELL SHORT', sideCls: 'chip-bad', type: 'STOP_MARKET', price: '90,00', prog: '0,0 / 12,0', act: 'Cancelar protección' },
+            { id: '#F6-107', role: 'Propia: Auto-TP', roleCls: 'chip-ok', side: 'SELL LONG', sideCls: 'chip-bad', type: 'LIMIT reduceOnly', price: '115,00', prog: '0,0 / 12,0', act: 'Cancelar Auto-TP' },
+            { id: '#F6-109', role: 'Propia: Recompra 2', roleCls: 'chip-cool', side: 'BUY LONG', sideCls: 'chip-ok', type: 'LIMIT', price: '94,09', prog: '0,0 / 6,0', act: 'Vinculada al plan' },
+            { id: '#EXT-900', role: 'Externa: no gestionada', roleCls: '', side: 'BUY LONG', sideCls: 'chip-ok', type: 'LIMIT', price: '95,00', prog: '0,0 / 2,0', act: null }
+          ]
+        },
+        BETAUSDT: {
+          symbol: 'BETAUSDT',
+          unit: 'BETA',
+          last: 244.00,
+          mark: 244.05,
+          change: '-2,40 %',
+          dir: 'bad',
+          age: '1 s',
+          verified: true,
+          tag: 'Cubierta L+S',
+          tagClass: 'chip-accent',
+          sub: 'Desmonte 5,0 / 5,0',
+          posType: 'covered_both',
+          ribbonBadge: 'Posición cubierta 1:1 (LONG + SHORT activas)',
+          ribbonClass: 'chip-accent',
+          ribbonSummary: 'LONG 5,0 @ 250,00 (-30,00 USDT) + SHORT 5,0 @ 244,00 (0,00 USDT) — Neto 0,0 BETA',
+          ribbonHedge: 'SL emergencia desmonte: 252,50 (confirmado)',
+          ribbonTp: 'TP descarga SHORT: 239,00',
+          warning: 'BETAUSDT está cubierta con ambas patas abiertas (LONG 5,0 y SHORT 5,0). Usa la pestaña Desmonte (D) o Posiciones.',
+          orders: [
+            { id: '#F6-310', role: 'Propia: SL desmonte', roleCls: 'chip-bad', side: 'BUY SHORT', sideCls: 'chip-ok', type: 'STOP_MARKET', price: '252,50', prog: '0,0 / 5,0', act: 'Abortar desmonte' },
+            { id: '#F6-311', role: 'Propia: TP desmonte', roleCls: 'chip-ok', side: 'BUY SHORT', sideCls: 'chip-ok', type: 'LIMIT reduceOnly', price: '239,00', prog: '0,0 / 5,0', act: 'Abortar desmonte' }
+          ]
+        },
+        GAMAUSDT: {
+          symbol: 'GAMAUSDT',
+          unit: 'GAMA',
+          last: 48.60,
+          mark: 48.58,
+          change: '+1,15 %',
+          dir: 'ok',
+          age: '2 s',
+          verified: true,
+          tag: null,
+          tagClass: '',
+          sub: 'Sin posición',
+          posType: 'flat',
+          ribbonBadge: 'Sin posición abierta',
+          ribbonClass: '',
+          ribbonSummary: 'Par ficticio libre para ensayar cálculo de niveles y propuesta de 30 s en la boleta.',
+          ribbonHedge: 'Cobertura actual: ninguna',
+          ribbonTp: 'Auto-TP: se armará al confirmar plan',
+          warning: 'Símbolo libre en cartera ficticia. Edita precio, gatillo o recompras para ver las líneas discontinuas en el gráfico esquemático.',
+          orders: []
+        },
+        DELTUSDT: {
+          symbol: 'DELTUSDT',
+          unit: 'DELT',
+          last: 12.84,
+          mark: 12.83,
+          change: '-0,85 %',
+          dir: 'bad',
+          age: '2 s',
+          verified: true,
+          tag: 'Orden límite',
+          tagClass: 'chip-cool',
+          sub: 'Entrada @ 12,50',
+          posType: 'pending_entry',
+          ribbonBadge: 'Entrada propia pendiente',
+          ribbonClass: 'chip-cool',
+          ribbonSummary: 'Orden LIMIT BUY 40,0 DELT @ 12,50 pendiente de llenado (0,0 / 40,0)',
+          ribbonHedge: 'Gatillo previsto al llenar: 11,60',
+          ribbonTp: 'Auto-TP previsto: 13,85',
+          warning: 'Existe una entrada límite pendiente en DELTUSDT. Para retirarla se usa Emergencia / Cancelar entradas pendientes.',
+          orders: [
+            { id: '#F6-402', role: 'Propia: Entrada', roleCls: 'chip-cool', side: 'BUY LONG', sideCls: 'chip-ok', type: 'LIMIT', price: '12,50', prog: '0,0 / 40,0', act: 'Revisar en Emergencia' }
+          ]
+        },
+        OMEGUSDT: {
+          symbol: 'OMEGUSDT',
+          unit: 'OMEG',
+          last: 512.00,
+          mark: 511.90,
+          change: '+2,80 %',
+          dir: 'ok',
+          age: '3 s',
+          verified: true,
+          tag: null,
+          tagClass: '',
+          sub: 'Sin posición',
+          posType: 'flat',
+          ribbonBadge: 'Sin posición abierta',
+          ribbonClass: '',
+          ribbonSummary: 'Contrato ficticio disponible para simulación de entrada por gatillo o por margen.',
+          ribbonHedge: 'Cobertura actual: ninguna',
+          ribbonTp: 'Auto-TP: inactivo',
+          warning: 'Contrato ficticio sin exposición abierta.',
+          orders: []
+        },
+        SIGMUSDT: {
+          symbol: 'SIGMUSDT',
+          unit: 'SIGM',
+          last: null,
+          mark: null,
+          change: 'caducado >10 s',
+          dir: 'bad',
+          age: 'sin verificar',
+          verified: false,
+          tag: 'Sin verificar',
+          tagClass: 'chip-bad',
+          sub: 'Entrada bloqueada',
+          posType: 'unverified',
+          ribbonBadge: 'Cotización sin verificar (> 10 s)',
+          ribbonClass: 'chip-bad',
+          ribbonSummary: 'Sin precio fiable reciente: se muestra raya (—), nunca cero, y se bloquean nuevas entradas.',
+          ribbonHedge: 'Lectura pendiente',
+          ribbonTp: 'Cierres en Emergencia disponibles',
+          warning: 'Cotización sin verificar. Por seguridad (Fase 3 y Fase 5), el botón de revisión de entrada permanece bloqueado.',
+          orders: []
+        }
+      };
+
+      var state = {
+        symbol: 'ALFAUSDT',
+        telemetryFresh: true,
+        execMode: 'sim',
+        focusMode: false,
+        showChart: true,
+        entriesPaused: false,
+        autoPaused: false,
+        side: 'LONG',
+        orderType: 'LIMIT',
+        calcMode: 'TRIGGER',
+        rebuys: 2,
+        autoProtect: true,
+        trailing: false,
+        timeframe: '15m',
+        dockSize: 'normal',
+        reviewCountdown: null
+      };
+
+      var elStage = document.getElementById('stageOuter');
+      var elFrame = document.getElementById('appFrame');
+      var elToast = document.getElementById('toastBanner');
+      var elToastText = document.getElementById('toastText');
+      var toastTimer = null;
+
+      function fmt(n, dec) {
+        if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+        var d = dec === undefined ? 2 : dec;
+        return n.toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d });
+      }
+
+      function showToast(msg) {
+        elToastText.textContent = msg;
+        elToast.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          elToast.hidden = true;
+        }, 4200);
+      }
+
+      document.getElementById('btnCloseToast').addEventListener('click', function () {
+        elToast.hidden = true;
+      });
+
+      // Compute normalized fictional ticket plan
+      function computePlan() {
+        var pair = PAIRS[state.symbol];
+        var entry = parseFloat(document.getElementById('inpPrice').value);
+        if (!Number.isFinite(entry) || entry <= 0) entry = pair.last || 100;
+        var trig = parseFloat(document.getElementById('inpTrigger').value);
+        if (!Number.isFinite(trig) || trig <= 0) {
+          trig = state.side === 'LONG' ? entry * 0.92 : entry * 1.08;
+        }
+        var riskInput = parseFloat(document.getElementById('inpRisk').value) || 1;
+        var lev = Math.max(1, Math.min(125, parseInt(document.getElementById('inpLev').value, 10) || 10));
+        var dist = Math.max(0.5, parseFloat(document.getElementById('inpDist').value) || 3) / 100;
+
+        var wallet = 10000;
+        var targetRiskUsdt = state.calcMode === 'TRIGGER' ? (wallet * (riskInput / 100)) : (riskInput * 0.35);
+
+        var weights = state.rebuys === 0 ? [1] : (state.rebuys === 1 ? [0.5, 0.5] : [0.25, 0.25, 0.5]);
+        var prices = [];
+        for (var i = 0; i < weights.length; i++) {
+          var factor = state.side === 'LONG' ? Math.pow(1 - dist, i) : Math.pow(1 + dist, i);
+          prices.push(entry * factor);
+        }
+
+        var avgUnit = 0;
+        for (var j = 0; j < weights.length; j++) {
+          avgUnit += weights[j] * prices[j];
+        }
+
+        var perUnitLoss = Math.max(entry * 0.005, Math.abs(avgUnit - trig));
+        var totalQty = state.calcMode === 'TRIGGER'
+          ? Math.max(0.1, Math.floor((targetRiskUsdt / perUnitLoss) * 10) / 10)
+          : Math.max(0.1, Math.floor(((riskInput * lev) / (avgUnit * 2)) * 10) / 10);
+
+        var levels = [];
+        var totalCost = 0;
+        var sumQ = 0;
+        for (var k = 0; k < weights.length; k++) {
+          var q = k === weights.length - 1
+            ? Math.max(0.1, Math.round((totalQty - sumQ) * 10) / 10)
+            : Math.max(0.1, Math.round((totalQty * weights[k]) * 10) / 10);
+          sumQ += q;
+          var cost = q * prices[k];
+          totalCost += cost;
+          levels.push({
+            label: k === 0 ? 'Entrada inicial' : ('Recompra ' + k + ' (' + (state.side === 'LONG' ? '-' : '+') + fmt(dist * 100 * k, 1) + ' %)'),
+            price: prices[k],
+            qty: q,
+            cost: cost
+          });
+        }
+
+        var avgPrice = totalCost / sumQ;
+        var hedgeNotional = state.autoProtect ? (sumQ * trig) : 0;
+        var grossNotional = totalCost + hedgeNotional;
+        var marginWithHedge = grossNotional / lev;
+        var estRisk = state.autoProtect ? Math.abs(totalCost - hedgeNotional) : totalCost;
+        var tpDist = Math.abs(avgPrice - trig) * 1.5;
+        var tpPrice = state.side === 'LONG' ? (avgPrice + tpDist) : Math.max(0.01, avgPrice - tpDist);
+
+        return {
+          entry: entry,
+          trig: trig,
+          lev: lev,
+          levels: levels,
+          totalQty: sumQ,
+          avgPrice: avgPrice,
+          tpPrice: tpPrice,
+          margin: marginWithHedge,
+          gross: grossNotional,
+          estRisk: estRisk,
+          targetRisk: state.calcMode === 'TRIGGER' ? (wallet * (riskInput / 100)) : estRisk
+        };
+      }
+
+      // Render Schematic SVG Chart + Fallback Chips cleanly using CSS token vars
+      function renderSchematicChart(plan) {
+        var pair = PAIRS[state.symbol];
+        var svgLines = document.getElementById('svgPriceLines');
+        var fallback = document.getElementById('fallbackChips');
+        var lines = [];
+        var prefix = state.telemetryFresh ? (state.execMode === 'sim' ? 'Simulado' : 'Ficticio real') : 'Sin verificar';
+        var confirmedFlag = state.telemetryFresh && pair.verified;
+
+        if (pair.symbol === 'ALFAUSDT') {
+          lines.push({ price: 115.00, label: prefix + ': Auto-TP SELL 115,00', color: 'var(--color-ok)', bg: 'var(--color-ok-soft)', chip: 'chip-ok', confirmed: confirmedFlag, width: 1.5 });
+          lines.push({ price: 104.20, label: 'Último 104,20', color: 'var(--color-cool)', bg: 'var(--color-cool-soft)', chip: 'chip-cool', confirmed: false, isLast: true });
+          lines.push({ price: 98.50, label: prefix + ': LONG (12,0) @ 98,50', color: 'var(--color-ok)', bg: 'var(--color-ok-soft)', chip: 'chip-ok', confirmed: confirmedFlag, width: 2 });
+          lines.push({ price: 95.00, label: 'Externa: LIMIT BUY @ 95,00', color: 'var(--color-muted)', bg: 'var(--color-paper-2)', chip: '', confirmed: confirmedFlag, width: 1 });
+          lines.push({ price: 90.00, label: prefix + ': Cobertura SHORT 90,00', color: 'var(--color-accent)', bg: 'var(--color-accent-soft)', chip: 'chip-accent', confirmed: confirmedFlag, width: 2 });
+        } else if (pair.symbol === 'BETAUSDT') {
+          lines.push({ price: 252.50, label: prefix + ': SL desmonte BUY 252,50', color: 'var(--color-bad)', bg: 'var(--color-bad-soft)', chip: 'chip-bad', confirmed: confirmedFlag, width: 2 });
+          lines.push({ price: 250.00, label: prefix + ': Pata LONG (5,0) @ 250,00', color: 'var(--color-ok)', bg: 'var(--color-ok-soft)', chip: 'chip-ok', confirmed: confirmedFlag, width: 2 });
+          lines.push({ price: 244.00, label: prefix + ': Pata SHORT cubierta (5,0) @ 244,00', color: 'var(--color-accent)', bg: 'var(--color-accent-soft)', chip: 'chip-accent', confirmed: confirmedFlag, width: 2 });
+          lines.push({ price: 239.00, label: prefix + ': TP descarga SHORT @ 239,00', color: 'var(--color-ok)', bg: 'var(--color-ok-soft)', chip: 'chip-ok', confirmed: confirmedFlag, width: 1.5 });
+        } else if (pair.verified && pair.last) {
+          lines.push({ price: pair.last, label: 'Último ' + fmt(pair.last, 2), color: 'var(--color-cool)', bg: 'var(--color-cool-soft)', chip: 'chip-cool', confirmed: false, isLast: true });
+          if (state.autoProtect) {
+            lines.push({ price: plan.tpPrice, label: 'Plan: TP 1:1,5 @ ' + fmt(plan.tpPrice, 2), color: 'var(--color-ok)', bg: 'var(--color-ok-soft)', chip: 'chip-ok', confirmed: false });
+          }
+          for (var i = 0; i < plan.levels.length; i++) {
+            var lv = plan.levels[i];
+            lines.push({
+              price: lv.price,
+              label: 'Plan: ' + (i === 0 ? 'Entrada' : ('Recompra ' + i)) + ' @ ' + fmt(lv.price, 2),
+              color: 'var(--color-cool)',
+              bg: 'var(--color-cool-soft)',
+              chip: 'chip-cool',
+              confirmed: false
+            });
+          }
+          if (state.autoProtect) {
+            lines.push({ price: plan.trig, label: 'Plan: Gatillo cobertura @ ' + fmt(plan.trig, 2), color: 'var(--color-accent)', bg: 'var(--color-accent-soft)', chip: 'chip-accent', confirmed: false });
+          }
+        }
+
+        if (lines.length === 0) {
+          svgLines.innerHTML = '<text x="240" y="152" fill="var(--color-bad)" font-size="13" font-family="var(--font-body)">Cotización ficticia sin verificar — no se dibujan niveles operativos</text>';
+          fallback.innerHTML = '<span class="chip chip-bad">SIGMUSDT sin cotización verificada</span>';
+          return;
+        }
+
+        lines.sort(function (a, b) { return b.price - a.price; });
+        var maxP = lines[0].price * 1.015;
+        var minP = lines[lines.length - 1].price * 0.985;
+        var span = Math.max(0.01, maxP - minP);
+
+        var svgMarkup = '';
+        // If BETAUSDT covered position, shade the locked hedge channel between LONG 250 and SHORT 244
+        if (pair.symbol === 'BETAUSDT') {
+          var yLong = 28 + ((maxP - 250) / span) * 240;
+          var yShort = 28 + ((maxP - 244) / span) * 240;
+          svgMarkup += '<rect x="0" y="' + yLong.toFixed(1) + '" width="735" height="' + Math.max(8, yShort - yLong).toFixed(1) + '" fill="var(--color-zone-cool)"></rect>';
+          svgMarkup += '<text x="16" y="' + ((yLong + yShort) / 2 + 4).toFixed(1) + '" fill="var(--color-cool)" font-size="11" font-family="var(--font-body)">Zona cubierta 1:1 bloqueada (LONG 5,0 vs SHORT 5,0 — exposición neta 0)</text>';
+        }
+
+        var usedY = [];
+        var chipsHtml = '';
+        for (var idx = 0; idx < lines.length; idx++) {
+          var item = lines[idx];
+          var y = 28 + ((maxP - item.price) / span) * 240;
+          for (var u = 0; u < usedY.length; u++) {
+            if (Math.abs(y - usedY[u]) < 21) y = usedY[u] + 22;
+          }
+          y = Math.min(282, Math.max(24, y));
+          usedY.push(y);
+
+          var dash = item.confirmed ? '' : (item.isLast ? ' stroke-dasharray="2 2"' : ' stroke-dasharray="6 4"');
+          var boxDash = item.confirmed ? '' : ' stroke-dasharray="3 2"';
+          var w = item.width || 1.3;
+          var boxW = Math.min(268, Math.max(150, item.label.length * 6.5 + 16));
+          var boxX = 728 - boxW;
+
+          svgMarkup += '<line x1="0" y1="' + y.toFixed(1) + '" x2="735" y2="' + y.toFixed(1) + '" stroke="' + item.color + '" stroke-width="' + w + '"' + dash + '></line>';
+          if (!item.isLast) {
+            svgMarkup += '<rect x="' + boxX.toFixed(1) + '" y="' + (y - 10).toFixed(1) + '" width="' + boxW.toFixed(1) + '" height="19" rx="3" fill="' + item.bg + '" stroke="' + item.color + '"' + boxDash + '></rect>';
+            svgMarkup += '<text x="' + (boxX + 7).toFixed(1) + '" y="' + (y + 3).toFixed(1) + '" fill="' + item.color + '" font-size="11" font-family="var(--font-body)">' + item.label + '</text>';
+          }
+          svgMarkup += '<text x="741" y="' + (y + 4).toFixed(1) + '" fill="' + item.color + '" font-size="11" font-family="var(--font-outlier)">' + fmt(item.price, 2) + '</text>';
+
+          chipsHtml += '<span class="chip ' + item.chip + (item.confirmed ? '' : ' chip-dashed') + '">' + item.label + '</span>';
+        }
+
+        svgLines.innerHTML = svgMarkup;
+        fallback.innerHTML = chipsHtml;
+      }
+
+      function renderAll() {
+        var pair = PAIRS[state.symbol];
+        var plan = computePlan();
+
+        // Update Watchlist selection & search filter
+        var q = (document.getElementById('watchSearch').value || '').trim().toUpperCase();
+        var watchBtns = document.querySelectorAll('.watch-item');
+        watchBtns.forEach(function (btn) {
+          var sym = btn.getAttribute('data-symbol');
+          btn.setAttribute('aria-selected', sym === state.symbol ? 'true' : 'false');
+          btn.style.display = (!q || sym.indexOf(q) !== -1) ? '' : 'none';
+        });
+
+        // Quick symbol buttons
+        document.querySelectorAll('[data-quick-sym]').forEach(function (b) {
+          b.setAttribute('aria-pressed', b.getAttribute('data-quick-sym') === state.symbol ? 'true' : 'false');
+        });
+
+        // Active symbol bar
+        document.getElementById('activeSymbolTitle').textContent = pair.symbol;
+        var pChip = document.getElementById('activePriceChip');
+        pChip.textContent = pair.last !== null ? (fmt(pair.last, 2) + ' USDT') : '— / sin verificar';
+        pChip.className = 'chip measured ' + (pair.verified ? (pair.dir === 'ok' ? 'chip-ok' : 'chip-bad') : 'chip-bad');
+        document.getElementById('activeMarkText').textContent = pair.mark !== null ? fmt(pair.mark, 2) : '—';
+        document.getElementById('activeAgeText').textContent = state.telemetryFresh ? pair.age : '17 s caducado';
+
+        // Active position ribbon
+        var rBadge = document.getElementById('ribbonBadge');
+        rBadge.textContent = pair.ribbonBadge;
+        rBadge.className = 'chip ' + pair.ribbonClass;
+        document.getElementById('ribbonSummary').textContent = pair.ribbonSummary;
+        document.getElementById('ribbonHedge').textContent = pair.ribbonHedge;
+        document.getElementById('ribbonTp').textContent = pair.ribbonTp;
+
+        // Telemetry strip state
+        var strip = document.getElementById('safetyStrip');
+        var tBadge = document.getElementById('telemetryBadge');
+        if (!state.telemetryFresh) {
+          strip.setAttribute('data-alert', 'stale');
+          tBadge.className = 'chip chip-bad';
+          tBadge.textContent = 'Caducada 17 s — entradas bloqueadas';
+        } else if (state.entriesPaused) {
+          strip.setAttribute('data-alert', 'ok');
+          tBadge.className = 'chip chip-accent';
+          tBadge.textContent = 'Entradas pausadas (1 s)';
+        } else {
+          strip.setAttribute('data-alert', 'ok');
+          tBadge.className = 'chip chip-ok';
+          tBadge.textContent = 'Vigente 1 s';
+        }
+
+        document.getElementById('execModeChip').textContent = state.execMode === 'sim' ? 'Cartera ficticia' : 'Real ficticio (QA)';
+
+        // Highlight active position card in bottom dock
+        document.querySelectorAll('[data-pos-card]').forEach(function (card) {
+          card.setAttribute('data-active', card.getAttribute('data-pos-card') === state.symbol ? 'true' : 'false');
+        });
+
+        // Orders table for selected symbol
+        document.getElementById('ordersSymLabel').textContent = pair.symbol;
+        document.getElementById('ordersCountBadge').textContent = String(pair.orders.length);
+        var oBody = document.getElementById('ordersTableBody');
+        if (pair.orders.length === 0) {
+          oBody.innerHTML = '<tr><td colspan="6" class="text-muted">Sin órdenes abiertas registradas en ' + pair.symbol + ' (datos ficticios).</td></tr>';
+        } else {
+          oBody.innerHTML = pair.orders.map(function (o) {
+            var actHtml = o.act
+              ? '<button type="button" class="btn-quiet btn-sm" data-order-msg="Prototipo ficticio (' + o.id + '): ' + o.act + ' requiere confirmación del operador.">' + o.act + '</button>'
+              : '<span class="text-muted">Se conserva en exchange</span>';
+            return '<tr>' +
+              '<td class="measured">' + o.id + '</td>' +
+              '<td><span class="chip ' + o.roleCls + '">' + o.role + '</span></td>' +
+              '<td><span class="chip ' + o.sideCls + '">' + o.side + '</span> <span class="measured">' + o.type + '</span></td>' +
+              '<td class="num measured">' + o.price + '</td>' +
+              '<td class="num measured">' + o.prog + '</td>' +
+              '<td class="num">' + actHtml + '</td>' +
+              '</tr>';
+          }).join('');
+        }
+
+        // Plan table in bottom dock
+        var pRows = plan.levels.map(function (lv) {
+          return '<tr><td>' + lv.label + '</td><td class="num measured">' + fmt(lv.price, 2) + '</td><td class="num measured">' + fmt(lv.qty, 1) + '</td><td class="num measured">' + fmt(lv.cost, 2) + '</td></tr>';
+        }).join('');
+        pRows += '<tr class="is-selected"><td class="text-cool" style="font-weight:500;">Promedio completo</td><td class="num measured text-cool">' + fmt(plan.avgPrice, 3) + '</td><td class="num measured text-cool">' + fmt(plan.totalQty, 1) + '</td><td class="num measured text-cool">' + fmt(plan.avgPrice * plan.totalQty, 2) + '</td></tr>';
+        if (state.autoProtect) {
+          var opp = state.side === 'LONG' ? 'SHORT' : 'LONG';
+          pRows += '<tr><td class="text-accent">Pata cobertura al gatillo (Mark)</td><td class="num measured text-accent">' + fmt(plan.trig, 2) + '</td><td class="num measured text-accent">' + opp + ' ' + fmt(plan.totalQty, 1) + '</td><td class="num measured text-accent">' + fmt(plan.totalQty * plan.trig, 2) + '</td></tr>';
+        }
+        document.getElementById('planLevelsBody').innerHTML = pRows;
+        document.getElementById('planRiskMeterLabel').textContent = fmt(plan.estRisk, 2) + ' / ' + fmt(plan.targetRisk, 2) + ' USDT';
+        document.getElementById('planMarginMeterLabel').textContent = fmt(plan.margin, 2) + ' / 9.412,60 USDT';
+        document.getElementById('planRiskBar').style.width = Math.min(100, (plan.estRisk / Math.max(1, plan.targetRisk)) * 100).toFixed(0) + '%';
+        document.getElementById('planMarginBar').style.width = Math.min(100, (plan.margin / 9412.6) * 100).toFixed(1) + '%';
+
+        // Boleta labels & live summary
+        document.getElementById('ticketSymbolLabel').textContent = pair.symbol;
+        document.getElementById('protSym').textContent = pair.symbol;
+        document.getElementById('unwSym').textContent = pair.symbol;
+        document.getElementById('tpSym').textContent = pair.symbol;
+
+        var pctDiff = ((plan.trig / plan.entry - 1) * 100);
+        document.getElementById('triggerDistPct').textContent = (pctDiff > 0 ? '+' : '') + fmt(pctDiff, 1) + ' %';
+        document.getElementById('lblRiskOrMargin').textContent = state.calcMode === 'TRIGGER' ? 'Riesgo objetivo (%)' : 'Margen objetivo (USDT)';
+        document.getElementById('ticketWarningText').textContent = pair.warning;
+
+        document.getElementById('sumQty').textContent = fmt(plan.totalQty, 1) + ' ' + pair.unit + ' (' + plan.levels.length + (plan.levels.length === 1 ? ' nivel)' : ' niveles)');
+        document.getElementById('sumAvgTp').textContent = fmt(plan.avgPrice, 2) + ' / ' + (state.autoProtect ? fmt(plan.tpPrice, 2) : '—') + ' USDT';
+        document.getElementById('sumMargin').textContent = fmt(plan.margin, 2) + ' USDT';
+        document.getElementById('sumRisk').textContent = state.autoProtect ? (fmt(plan.estRisk, 2) + ' USDT (' + fmt(plan.estRisk / 100, 2) + ' %)') : 'Sin cobertura';
+
+        var btnRev = document.getElementById('btnReviewOrder');
+        var blocked = !state.telemetryFresh || !pair.verified || state.entriesPaused;
+        btnRev.disabled = blocked;
+        if (!state.telemetryFresh) {
+          btnRev.textContent = 'Bloqueado: telemetría caducada';
+        } else if (!pair.verified) {
+          btnRev.textContent = 'Bloqueado: cotización sin verificar';
+        } else if (state.entriesPaused) {
+          btnRev.textContent = 'Bloqueado: entradas pausadas';
+        } else {
+          btnRev.textContent = 'Revisar ' + state.side + ' ' + pair.unit + ' (datos ficticios)';
+        }
+
+        // Chart visibility
+        document.getElementById('chartRegion').hidden = !state.showChart;
+        document.getElementById('levelsFallback').hidden = state.showChart;
+        var btnChart = document.getElementById('btnToggleChart');
+        btnChart.setAttribute('aria-pressed', state.showChart ? 'true' : 'false');
+        btnChart.textContent = state.showChart ? 'Ocultar gráfico' : 'Mostrar gráfico';
+
+        renderSchematicChart(plan);
+      }
+
+      function selectSymbol(sym) {
+        if (!PAIRS[sym]) return;
+        state.symbol = sym;
+        var p = PAIRS[sym];
+        if (p.last !== null) {
+          document.getElementById('inpPrice').value = p.last.toFixed(2);
+          var mult = state.side === 'LONG' ? 0.92 : 1.08;
+          document.getElementById('inpTrigger').value = (p.last * mult).toFixed(2);
+        }
+        renderAll();
+      }
+
+      // Click handlers: Prototype bar presets, theme, telemetry, execution mode
+      document.querySelectorAll('[data-set-preset]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var preset = btn.getAttribute('data-set-preset');
+          elStage.setAttribute('data-preset', preset);
+          document.querySelectorAll('[data-set-preset]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+        });
+      });
+
+      document.querySelectorAll('[data-set-telemetry]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.telemetryFresh = btn.getAttribute('data-set-telemetry') === 'fresh';
+          document.querySelectorAll('[data-set-telemetry]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-set-theme]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var mode = btn.getAttribute('data-set-theme');
+          document.documentElement.setAttribute('data-mode', mode);
+          document.querySelectorAll('[data-set-theme]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+        });
+      });
+
+      document.querySelectorAll('[data-set-exec]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.execMode = btn.getAttribute('data-set-exec');
+          document.querySelectorAll('[data-set-exec]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          renderAll();
+        });
+      });
+
+      // Sidebar collapse & mobile drawer
+      document.getElementById('btnToggleRail').addEventListener('click', function () {
+        var cur = elFrame.getAttribute('data-rail');
+        elFrame.setAttribute('data-rail', cur === 'collapsed' ? 'expanded' : 'collapsed');
+      });
+
+      document.getElementById('btnOpenDrawer').addEventListener('click', function () {
+        elFrame.setAttribute('data-drawer', 'open');
+      });
+
+      document.getElementById('drawerBackdrop').addEventListener('click', function () {
+        elFrame.setAttribute('data-drawer', 'closed');
+      });
+
+      document.querySelectorAll('[data-nav-route]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          elFrame.setAttribute('data-drawer', 'closed');
+          var route = btn.getAttribute('data-nav-route');
+          if (route !== 'Terminal en vivo') {
+            showToast('Prototipo Fase 6 centrado en /terminal. La ruta «' + route + '» no se modifica.');
+          }
+        });
+      });
+
+      // Focus / Concentration Mode
+      function toggleFocusMode() {
+        state.focusMode = !state.focusMode;
+        elFrame.setAttribute('data-focus', state.focusMode ? 'true' : 'false');
+        var btn = document.getElementById('btnFocusMode');
+        btn.setAttribute('aria-pressed', state.focusMode ? 'true' : 'false');
+        document.getElementById('focusBtnLabel').textContent = state.focusMode ? 'Salir de concentración' : 'Modo concentración';
+      }
+
+      document.getElementById('btnFocusMode').addEventListener('click', toggleFocusMode);
+
+      // Watchlist & Quick symbol switchers
+      document.querySelectorAll('.watch-item').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          selectSymbol(btn.getAttribute('data-symbol'));
+          if (elStage.getAttribute('data-preset') === '390' || window.innerWidth <= 820) {
+            setMobileTab('chart');
+          }
+        });
+      });
+
+      document.querySelectorAll('[data-quick-sym]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          selectSymbol(btn.getAttribute('data-quick-sym'));
+        });
+      });
+
+      document.getElementById('watchSearch').addEventListener('input', renderAll);
+
+      // Chart controls & click-to-pick price
+      document.getElementById('btnToggleChart').addEventListener('click', function () {
+        state.showChart = !state.showChart;
+        renderAll();
+      });
+
+      document.querySelectorAll('[data-tf]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.timeframe = btn.getAttribute('data-tf');
+          document.querySelectorAll('[data-tf]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          showToast('Temporalidad esquemática cambiada a ' + state.timeframe + ' (serie sintética ficticia).');
+        });
+      });
+
+      document.querySelectorAll('[data-pick-offset]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var pair = PAIRS[state.symbol];
+          if (!pair.last) return;
+          var mult = parseFloat(btn.getAttribute('data-pick-offset'));
+          var picked = (pair.last * mult).toFixed(2);
+          document.getElementById('inpPrice').value = picked;
+          renderAll();
+          showToast('Precio ' + picked + ' USDT enviado a la boleta desde el gráfico esquemático.');
+        });
+      });
+
+      document.getElementById('schematicSvg').addEventListener('click', function (ev) {
+        var pair = PAIRS[state.symbol];
+        if (!pair.last) return;
+        var rect = ev.currentTarget.getBoundingClientRect();
+        var ratio = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        var picked = (pair.last * (1.12 - ratio * 0.24)).toFixed(2);
+        document.getElementById('inpPrice').value = picked;
+        renderAll();
+        showToast('Cota esquemática ' + picked + ' USDT enviada al campo Precio entrada.');
+      });
+
+      // Bottom Dock tabs & height toggle
+      var dockTabs = ['positions', 'orders', 'plan', 'session', 'journal'];
+      function setDockTab(tabId) {
+        dockTabs.forEach(function (id) {
+          var pane = document.getElementById('pane-' + id);
+          if (pane) pane.hidden = id !== tabId;
+        });
+        document.querySelectorAll('[data-dock-tab]').forEach(function (b) {
+          b.setAttribute('aria-selected', b.getAttribute('data-dock-tab') === tabId ? 'true' : 'false');
+        });
+      }
+
+      document.querySelectorAll('[data-dock-tab]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setDockTab(btn.getAttribute('data-dock-tab'));
+        });
+      });
+
+      document.getElementById('btnDockSize').addEventListener('click', function (ev) {
+        var dock = document.getElementById('bottomDock');
+        var next = dock.getAttribute('data-size') === 'expanded' ? 'normal' : 'expanded';
+        dock.setAttribute('data-size', next);
+        ev.currentTarget.textContent = next === 'expanded' ? 'Restaurar panel' : 'Expandir panel';
+      });
+
+      // Position card selection & jump to ticket tab
+      document.querySelectorAll('[data-select-pos]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          selectSymbol(btn.getAttribute('data-select-pos'));
+        });
+      });
+
+      function setTicketTab(tabId) {
+        ['entry', 'protect', 'unwind', 'tp'].forEach(function (id) {
+          document.getElementById('ticket-pane-' + id).hidden = id !== tabId;
+        });
+        document.querySelectorAll('[data-ticket-tab]').forEach(function (b) {
+          b.setAttribute('aria-selected', b.getAttribute('data-ticket-tab') === tabId ? 'true' : 'false');
+        });
+      }
+
+      document.querySelectorAll('[data-ticket-tab]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setTicketTab(btn.getAttribute('data-ticket-tab'));
+        });
+      });
+
+      document.querySelectorAll('[data-jump-ticket]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          selectSymbol(btn.getAttribute('data-sym'));
+          setTicketTab(btn.getAttribute('data-jump-ticket'));
+          if (elStage.getAttribute('data-preset') === '390' || window.innerWidth <= 820) {
+            setMobileTab('ticket');
+          }
+        });
+      });
+
+      // Boleta form controls
+      document.querySelectorAll('[data-side]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.side = btn.getAttribute('data-side');
+          document.querySelectorAll('[data-side]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          var entry = parseFloat(document.getElementById('inpPrice').value) || 100;
+          document.getElementById('inpTrigger').value = (entry * (state.side === 'LONG' ? 0.92 : 1.08)).toFixed(2);
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-otype]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.orderType = btn.getAttribute('data-otype');
+          document.querySelectorAll('[data-otype]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          document.getElementById('inpPrice').disabled = state.orderType === 'MARKET';
+          if (state.orderType === 'MARKET' && PAIRS[state.symbol].last) {
+            document.getElementById('inpPrice').value = PAIRS[state.symbol].last.toFixed(2);
+          }
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-calc]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.calcMode = btn.getAttribute('data-calc');
+          document.querySelectorAll('[data-calc]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          document.getElementById('inpRisk').value = state.calcMode === 'TRIGGER' ? '1' : '150';
+          renderAll();
+        });
+      });
+
+      document.getElementById('btnUseLast').addEventListener('click', function () {
+        var last = PAIRS[state.symbol].last;
+        if (last !== null) {
+          document.getElementById('inpPrice').value = last.toFixed(2);
+          renderAll();
+        }
+      });
+
+      document.querySelectorAll('[data-trig-pct]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var pct = parseFloat(btn.getAttribute('data-trig-pct')) / 100;
+          var entry = parseFloat(document.getElementById('inpPrice').value) || 100;
+          var val = state.side === 'LONG' ? entry * (1 - pct) : entry * (1 + pct);
+          document.getElementById('inpTrigger').value = val.toFixed(2);
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-set-risk]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.calcMode = 'TRIGGER';
+          document.querySelectorAll('[data-calc]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b.getAttribute('data-calc') === 'TRIGGER' ? 'true' : 'false');
+          });
+          document.getElementById('inpRisk').value = btn.getAttribute('data-set-risk');
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-set-lev]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          document.getElementById('inpLev').value = btn.getAttribute('data-set-lev');
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll('[data-rebuys]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.rebuys = parseInt(btn.getAttribute('data-rebuys'), 10);
+          document.querySelectorAll('[data-rebuys]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          renderAll();
+        });
+      });
+
+      document.getElementById('btnAutoProtect').addEventListener('click', function (ev) {
+        state.autoProtect = !state.autoProtect;
+        ev.currentTarget.setAttribute('aria-checked', state.autoProtect ? 'true' : 'false');
+        renderAll();
+      });
+
+      document.getElementById('btnTrailing').addEventListener('click', function (ev) {
+        state.trailing = !state.trailing;
+        ev.currentTarget.setAttribute('aria-checked', state.trailing ? 'true' : 'false');
+      });
+
+      ['inpPrice', 'inpTrigger', 'inpRisk', 'inpLev', 'inpDist'].forEach(function (id) {
+        document.getElementById(id).addEventListener('input', renderAll);
+      });
+
+      // Mobile bottom navigation
+      function setMobileTab(tab) {
+        elFrame.setAttribute('data-mobile-tab', tab);
+        document.querySelectorAll('[data-m-tab]').forEach(function (b) {
+          b.setAttribute('aria-selected', b.getAttribute('data-m-tab') === tab ? 'true' : 'false');
+        });
+        if (tab === 'positions') {
+          setDockTab('positions');
+        } else if (tab === 'panel') {
+          setDockTab('orders');
+        }
+      }
+
+      document.querySelectorAll('[data-m-tab]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setMobileTab(btn.getAttribute('data-m-tab'));
+        });
+      });
+
+      // Modals management
+      function openModal(id) {
+        document.getElementById(id).hidden = false;
+      }
+
+      function closeModal(id) {
+        document.getElementById(id).hidden = true;
+        if (id === 'modalReview' && state.reviewCountdown) {
+          clearInterval(state.reviewCountdown);
+          state.reviewCountdown = null;
+        }
+      }
+
+      document.querySelectorAll('[data-close-modal]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          closeModal(btn.getAttribute('data-close-modal'));
+        });
+      });
+
+      document.querySelectorAll('.modal-backdrop').forEach(function (bd) {
+        bd.addEventListener('click', function (ev) {
+          if (ev.target === bd) closeModal(bd.id);
+        });
+      });
+
+      // Emergency & Pause controls
+      function togglePauseEntries() {
+        state.entriesPaused = !state.entriesPaused;
+        var qp = document.getElementById('btnQuickPause');
+        qp.setAttribute('aria-pressed', state.entriesPaused ? 'true' : 'false');
+        qp.textContent = state.entriesPaused ? 'Reanudar entradas' : 'Pausar entradas';
+        var mp = document.getElementById('btnModalPauseEntries');
+        mp.setAttribute('aria-pressed', state.entriesPaused ? 'true' : 'false');
+        mp.textContent = state.entriesPaused ? 'Reanudar nuevas entradas' : 'Pausar nuevas entradas';
+        renderAll();
+        showToast(state.entriesPaused ? 'Entradas nuevas pausadas (ficticio). Coberturas y cierres siguen activos.' : 'Entradas reanudadas en prototipo local.');
+      }
+
+      document.getElementById('btnQuickPause').addEventListener('click', togglePauseEntries);
+      document.getElementById('btnModalPauseEntries').addEventListener('click', togglePauseEntries);
+
+      document.getElementById('btnModalPauseAuto').addEventListener('click', function (ev) {
+        state.autoPaused = !state.autoPaused;
+        ev.currentTarget.setAttribute('aria-pressed', state.autoPaused ? 'true' : 'false');
+        ev.currentTarget.textContent = state.autoPaused ? 'Reanudar automatizaciones' : 'Pausar automatizaciones compatibles';
+        showToast(state.autoPaused ? 'Automatizaciones pausadas (ficticio). Los stops existentes permanecen activos.' : 'Automatizaciones reanudadas (ficticio).');
+      });
+
+      document.getElementById('btnEmergency').addEventListener('click', function () {
+        openModal('modalEmergency');
+      });
+
+      document.getElementById('inpGlobalClose').addEventListener('input', function (ev) {
+        var ok = ev.target.value.trim() === 'CERRAR DEMO-F6';
+        document.getElementById('btnConfirmGlobalClose').disabled = !ok;
+      });
+
+      document.getElementById('btnConfirmGlobalClose').addEventListener('click', function () {
+        document.getElementById('inpGlobalClose').value = '';
+        document.getElementById('btnConfirmGlobalClose').disabled = true;
+        closeModal('modalEmergency');
+        showToast('Cierre global simulado sobre DEMO-F6-HEDGE. No se envió ninguna orden real.');
+      });
+
+      document.getElementById('btnSaveLimits').addEventListener('click', function () {
+        closeModal('modalEmergency');
+        showToast('Los 8 límites de entrada y sesión se actualizaron en memoria local del prototipo.');
+      });
+
+      // Review Order Proposal Dialog (30s single-use preview)
+      document.getElementById('btnReviewOrder').addEventListener('click', function () {
+        var pair = PAIRS[state.symbol];
+        var plan = computePlan();
+        document.getElementById('revTitle').textContent = pair.symbol + ' / ' + state.side + ' / ' + state.orderType + ' / ' + plan.lev + '×';
+
+        var rows = plan.levels.map(function (lv) {
+          return '<tr><td>' + lv.label + '</td><td class="num measured">' + fmt(lv.price, 2) + '</td><td class="num measured">' + fmt(lv.qty, 1) + '</td><td class="num measured">' + fmt(lv.cost, 2) + '</td></tr>';
+        }).join('');
+
+        document.getElementById('revBody').innerHTML =
+          '<table class="data-table"><thead><tr><th>Nivel</th><th class="num">Precio</th><th class="num">' + pair.unit + '</th><th class="num">USDT</th></tr></thead><tbody>' +
+          rows +
+          '<tr class="is-selected"><td class="text-cool">Promedio</td><td class="num measured text-cool">' + fmt(plan.avgPrice, 3) + '</td><td class="num measured text-cool">' + fmt(plan.totalQty, 1) + '</td><td class="num measured text-cool">' + fmt(plan.avgPrice * plan.totalQty, 2) + '</td></tr>' +
+          '</tbody></table>' +
+          '<dl class="summary-dl" style="padding-top:6px;">' +
+          '<div><dt>Cobertura condicional (Mark)</dt><dd class="measured text-accent">' + (state.autoProtect ? (fmt(plan.trig, 2) + ' USDT') : 'Desactivada') + '</dd></div>' +
+          '<div><dt>TP inicial previsto (1:1,5)</dt><dd class="measured text-ok">' + (state.autoProtect ? (fmt(plan.tpPrice, 2) + ' USDT') : '—') + '</dd></div>' +
+          '<div><dt>Margen reservado con cobertura</dt><dd class="measured">' + fmt(plan.margin, 2) + ' USDT</dd></div>' +
+          '<div><dt>Nocional bruto previsto</dt><dd class="measured">' + fmt(plan.gross, 2) + ' USDT</dd></div>' +
+          '<div><dt>Riesgo estimado al gatillo</dt><dd class="measured text-accent">' + (state.autoProtect ? (fmt(plan.estRisk, 2) + ' USDT') : 'Sin acotar') + '</dd></div>' +
+          '</dl>' +
+          '<div class="modal-section" style="font-size:11px;"><span class="text-muted">Aviso de seguridad: este prototipo es exclusivamente visual. Confirmar no ejecuta operaciones ni contacta servidores.</span></div>';
+
+        var sec = 30;
+        var elT = document.getElementById('revTimer');
+        var btnC = document.getElementById('btnConfirmMockOrder');
+        btnC.disabled = false;
+        elT.textContent = String(sec);
+        if (state.reviewCountdown) clearInterval(state.reviewCountdown);
+        state.reviewCountdown = setInterval(function () {
+          sec -= 1;
+          elT.textContent = String(Math.max(0, sec));
+          if (sec <= 0) {
+            clearInterval(state.reviewCountdown);
+            btnC.disabled = true;
+            btnC.textContent = 'Propuesta caducada (vuelve a revisar)';
+          }
+        }, 1000);
+        btnC.textContent = 'Confirmar simulación ficticia';
+        openModal('modalReview');
+      });
+
+      document.getElementById('btnConfirmMockOrder').addEventListener('click', function () {
+        closeModal('modalReview');
+        showToast('Propuesta ficticia validada visualmente para ' + state.symbol + '. Ninguna orden real fue enviada.');
+      });
+
+      // Leg Reduction Preview Dialog
+      document.querySelectorAll('[data-reduce]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          closeModal('modalEmergency');
+          var sym = btn.getAttribute('data-reduce');
+          var leg = btn.getAttribute('data-leg');
+          var pct = parseInt(btn.getAttribute('data-pct'), 10);
+          var isBeta = sym === 'BETAUSDT';
+          var baseQty = isBeta ? 5.0 : 12.0;
+          var closeQty = Math.round((baseQty * (pct / 100)) * 10) / 10;
+          var remQty = Math.max(0, Math.round((baseQty - closeQty) * 10) / 10);
+          var markP = PAIRS[sym].mark || 100;
+          var fee = closeQty * markP * 0.0005;
+
+          document.getElementById('redTitle').textContent = 'Cerrar ' + sym + ' / ' + leg + ' ' + pct + ' %';
+          document.getElementById('redBody').innerHTML =
+            '<div class="modal-section" style="border-top:0;padding-top:0;">' +
+            '<div><strong class="measured">' + sym + '</strong> pata <span class="chip ' + (leg === 'LONG' ? 'chip-ok' : 'chip-bad') + '">' + leg + '</span></div>' +
+            '<div class="measured">Actual: ' + fmt(baseQty, 1) + ' / Cerrar: ' + fmt(closeQty, 1) + ' / Restante: ' + fmt(remQty, 1) + '</div>' +
+            '<div class="text-muted" style="font-size:11px;">Precio referencia ficticio: <span class="measured">' + fmt(markP, 2) + ' USDT</span> / Comisión estimada: <span class="measured">' + fmt(fee, 3) + ' USDT</span></div>' +
+            '</div>' +
+            (isBeta
+              ? '<div class="modal-callout"><span>Atención (Posición cubierta): BETAUSDT tiene patas LONG y SHORT iguales (5,0 / 5,0). Reducir una sola pata rompe la cobertura 1:1 y reabre exposición direccional neta.</span></div>'
+              : '<div class="modal-section"><span class="text-muted">Un cierre parcial detiene la automatización incompatible del símbolo para evitar que la cobertura supere la posición restante.</span></div>');
+
+          openModal('modalReduce');
+        });
+      });
+
+      document.getElementById('btnConfirmMockReduce').addEventListener('click', function () {
+        closeModal('modalReduce');
+        showToast('Reducción ficticia comprobada en el prototipo. Sin cambios en cuentas ni motores reales.');
+      });
+
+      // Profiles & Shortcuts modals
+      document.getElementById('btnOpenProfiles').addEventListener('click', function () {
+        openModal('modalProfiles');
+      });
+
+      document.querySelectorAll('[data-apply-profile]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var p = btn.getAttribute('data-apply-profile');
+          state.autoProtect = true;
+          document.getElementById('btnAutoProtect').setAttribute('aria-checked', 'true');
+          if (p === 'std') {
+            document.getElementById('inpRisk').value = '1';
+            document.getElementById('inpLev').value = '10';
+            document.getElementById('inpDist').value = '3';
+            state.rebuys = 2;
+          } else if (p === 'safe') {
+            document.getElementById('inpRisk').value = '0.5';
+            document.getElementById('inpLev').value = '5';
+            document.getElementById('inpDist').value = '4';
+            state.rebuys = 1;
+          } else {
+            document.getElementById('inpRisk').value = '1';
+            document.getElementById('inpLev').value = '10';
+            state.rebuys = 0;
+          }
+          document.querySelectorAll('[data-rebuys]').forEach(function (b) {
+            b.setAttribute('aria-pressed', parseInt(b.getAttribute('data-rebuys'), 10) === state.rebuys ? 'true' : 'false');
+          });
+          closeModal('modalProfiles');
+          renderAll();
+          showToast('Perfil ficticio aplicado en la boleta. Revisa precios y gatillo antes de continuar.');
+        });
+      });
+
+      document.getElementById('btnOpenShortcuts').addEventListener('click', function () {
+        openModal('modalShortcuts');
+      });
+
+      // Generic delegated mock action messages
+      document.addEventListener('click', function (ev) {
+        var t = ev.target.closest('[data-mock-action], [data-order-msg]');
+        if (!t) return;
+        var msg = t.getAttribute('data-mock-action') || t.getAttribute('data-order-msg');
+        if (msg) showToast(msg);
+      });
+
+      // Safe Keyboard Shortcuts (Disabled inside inputs or when any modal is open)
+      window.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') {
+          document.querySelectorAll('.modal-backdrop:not([hidden])').forEach(function (m) {
+            closeModal(m.id);
+          });
+          elFrame.setAttribute('data-drawer', 'closed');
+          return;
+        }
+        if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        if (document.querySelector('.modal-backdrop:not([hidden])')) return;
+        var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+        var k = ev.key.toLowerCase();
+        if (ev.key === '/') {
+          ev.preventDefault();
+          document.getElementById('watchSearch').focus();
+        } else if (k === 'f') {
+          ev.preventDefault();
+          toggleFocusMode();
+        } else if (k === 'g') {
+          ev.preventDefault();
+          state.showChart = !state.showChart;
+          renderAll();
+        } else if (k === 'e') {
+          ev.preventDefault();
+          setTicketTab('entry');
+        } else if (k === 'p') {
+          ev.preventDefault();
+          setTicketTab('protect');
+        } else if (k === 'd') {
+          ev.preventDefault();
+          setTicketTab('unwind');
+        } else if (k === 't') {
+          ev.preventDefault();
+          setTicketTab('tp');
+        } else if (ev.key === '?') {
+          ev.preventDefault();
+          openModal('modalShortcuts');
+        } else if (['1', '2', '3', '4', '5'].indexOf(ev.key) !== -1) {
+          ev.preventDefault();
+          setDockTab(dockTabs[parseInt(ev.key, 10) - 1]);
+        }
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

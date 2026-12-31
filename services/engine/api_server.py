@@ -20,8 +20,9 @@ from uuid import UUID
 
 from binance.exceptions import BinanceAPIException
 from fastapi import FastAPI, Depends, HTTPException, Header, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 import binance_service as exchange
+import config as cfg
 import database as db
 import risk_manager as risk
 import position_closer as closer
@@ -31,6 +32,8 @@ import sessions
 import journal as journal_log
 import simulator
 import display_reads
+import market_tolerance
+import exit_adjustment
 
 from config import (
     ENGINE_API_SECRET,
@@ -228,6 +231,8 @@ async def build_live_snapshot() -> dict:
                     raise RuntimeError("Sin acceso a Binance.")
                 if session != risk.context() or generation != display_reads.orders.generation:
                     raise HTTPException(409, "La cuenta cambió durante la lectura.")
+                if risk.limits().equity_loss is not None:
+                    await risk.verify_live_equity(account)
                 snapshot_account_data = account, positions, open_orders, algos, True
                 snapshot_time = started
             except HTTPException:
@@ -326,6 +331,8 @@ async def build_live_snapshot() -> dict:
             item["phase"] = "REVIEW"
     return {
         "dry_run": dry,
+        "execution_env": "SIMULATION" if dry else ("TESTNET" if cfg.EXECUTION_ENV == "TESTNET" else "PRODUCTION"),
+        "execution_env_info": cfg.execution_env_info(dry),
         "display_reads": display_reads.stats(),
         "fresh": fresh, "as_of": snapshot_time, "sent_at": int(time.time() * 1000),
         "safety": {**risk.settings(), "actions": pending + [a for a in history if a not in pending][:3],
@@ -521,7 +528,8 @@ class EntryPreviewRequest(BaseModel):
     order_type: Literal["MARKET", "LIMIT"] = "LIMIT"
     entry_price: float | None = None
     sizing_mode: Literal["by_trigger", "by_size"] = "by_trigger"
-    risk_pct: float = Field(gt=0, le=50)
+    risk_unit: Literal["PERCENT", "USDT"] | None = None
+    risk_pct: float | None = Field(default=None, gt=0, le=50)
     trigger_price: float | None = None
     margin_usdt: float | None = None
     leverage: int = Field(default=10, ge=1, le=125)
@@ -531,6 +539,20 @@ class EntryPreviewRequest(BaseModel):
     trailing: bool = False
     unload: bool = False
     working_type: Literal["MARK_PRICE", "CONTRACT_PRICE"] = "MARK_PRICE"
+    risk_usdt: float | None = Field(default=None, gt=0)
+    market_tolerance_bps: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def validate_risk_fields(self):
+        if self.risk_unit == "USDT":
+            if self.risk_usdt is None:
+                raise ValueError("Indica risk_usdt cuando risk_unit es USDT.")
+        elif self.risk_unit == "PERCENT":
+            if self.risk_pct is None:
+                raise ValueError("Indica risk_pct cuando risk_unit es PERCENT.")
+        elif self.risk_usdt is None and self.risk_pct is None:
+            raise ValueError("Debes indicar risk_pct o risk_usdt.")
+        return self
 
 
 class EntryExecuteRequest(EntryPreviewRequest):
@@ -651,11 +673,24 @@ async def get_ticker(symbol: str):
 
 
 @app.get("/api/klines/{symbol}", dependencies=[Depends(verify_auth)])
-async def get_klines(symbol: str, interval: str = "15m", limit: int = 200):
+async def get_klines(symbol: str, interval: str = "15m", limit: int = 200, session_utc: bool = False,
+                     start_time: int | None = None, end_time: int | None = None):
     sym = normalize_symbol(symbol)
+    if interval not in exchange.INTERVAL_SECONDS:
+        raise HTTPException(status_code=400, detail="Temporalidad no soportada.")
+    safe_limit = min(500, max(10, limit))
+    cached_filters = binance_cache._symbols_info.get(sym) if hasattr(binance_cache, "_symbols_info") else None
+    tick_size = str(cached_filters["tickSize"]) if cached_filters and cached_filters.get("tickSize") else None
     try:
-        candles = await async_get_klines(sym, interval=interval, limit=min(500, max(10, limit)))
-        return {"symbol": sym, "interval": interval, "candles": candles}
+        if session_utc:
+            data = await exchange.async_get_session_klines(
+                sym, interval=interval, limit=safe_limit,
+                session_start_ms=start_time, end_time_ms=end_time,
+            )
+            return {"symbol": sym, "interval": interval, **({"tick_size": tick_size} if tick_size else {}), **data}
+        candles = await async_get_klines(sym, interval=interval, limit=safe_limit,
+                                         start_time=start_time, end_time=end_time)
+        return {"symbol": sym, "interval": interval, **({"tick_size": tick_size} if tick_size else {}), "candles": candles}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -705,6 +740,9 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
         raise HTTPException(400, "Activa Auto-proteger para gestionar las salidas.")
     if req.unload and not req.num_recompras:
         raise HTTPException(400, "La descarga requiere al menos una recompra.")
+    if req.market_tolerance_bps is not None and req.market_tolerance_bps > 0:
+        if req.order_type != "MARKET" or not req.auto_protect:
+            raise HTTPException(400, "La tolerancia previa solo aplica a entradas MARKET con Auto-proteger activo.")
     sym = normalize_symbol(req.symbol)
     filters = await asyncio.to_thread(binance_cache.get_filters, sym)
     if not filters:
@@ -726,7 +764,21 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
             balance = await async_get_wallet_balance()
     if balance <= 0:
         raise HTTPException(status_code=400, detail="No se pudo confirmar balance USDT disponible en Binance.")
-    risk_usd = balance * req.risk_pct / 100.0
+    if req.risk_usdt is not None and req.risk_unit != "PERCENT":
+        risk_usdt_dec = risk.d(req.risk_usdt)
+        max_allowed = risk.d(balance) * risk.d("0.5")
+        if risk_usdt_dec <= 0 or risk_usdt_dec > max_allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El riesgo en USDT debe ser positivo y no superar el 50 % del saldo ({risk._money_text(max_allowed)} USDT).",
+            )
+        risk_usd = float(risk_usdt_dec)
+        effective_risk_pct = float((risk_usdt_dec * risk.d("100") / risk.d(balance)).quantize(risk.d("0.000001")))
+    else:
+        if req.risk_pct is None:
+            raise HTTPException(status_code=400, detail="Indica un riesgo porcentual válido.")
+        risk_usd = balance * req.risk_pct / 100.0
+        effective_risk_pct = req.risk_pct
 
     try:
         if req.sizing_mode == "by_trigger":
@@ -764,13 +816,17 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
         "symbol": sym,
         "order_type": req.order_type,
         "balance": balance,
-        "risk_pct": req.risk_pct,
+        "risk_unit": "USDT" if req.risk_usdt is not None else "PERCENT",
+        "risk_pct": effective_risk_pct,
         "dist_pct": req.dist_pct,
         "num_recompras": req.num_recompras,
         "auto_protect": req.auto_protect,
         "trailing": req.trailing,
         "unload": req.unload,
         "working_type": req.working_type,
+        **({"risk_usdt": float(req.risk_usdt)} if req.risk_usdt is not None else {}),
+        **({"market_tolerance_bps": float(req.market_tolerance_bps)}
+           if req.market_tolerance_bps is not None and req.market_tolerance_bps > 0 else {}),
         **plan,
     }
 
@@ -801,6 +857,59 @@ async def entry_preview(req: EntryPreviewRequest):
             "summary": risk.entry_summary(plan) if plan["valid"] else None}
 
 
+def _assess_live_market_quote(req: EntryPreviewRequest, approved: dict, ticker_data: dict, filters: dict) -> dict:
+    """Evalúa tolerancia previa de cotización MARKET sin garantizar precio final ni deslizamiento.
+
+    Conserva límites de filtros, exposición y margen (incluyendo el aumento de nocional en SHORT).
+    Devuelve un plan conservador para autorizar contra risk_manager.
+    """
+    tol_bps = risk.d(req.market_tolerance_bps)
+    quote_price = risk.d(ticker_data.get("priceExact", ticker_data["price"]))
+    quote_time = risk.d(ticker_data["time"]) / risk.d("1000")
+    now = risk.d(f"{time.time():.6f}")
+    levels = [
+        market_tolerance.Level(price=risk.d(row["price"]), quantity=risk.d(row["qty"]))
+        for row in approved["levels"]
+    ]
+    caps = risk.limits()
+    max_risk = risk.d(approved["risk_usd_effective"])
+    if caps.trade is not None:
+        max_risk = min(max_risk, caps.trade)
+    assessment = market_tolerance.assess_market_tolerance(
+        direction=approved["direction"],
+        levels=levels,
+        expected_rebuys=int(approved["num_recompras"]),
+        expected_total_qty=risk.d(approved["total_qty"]),
+        trigger_price=risk.d(approved["trigger_price"]),
+        quote_price=quote_price,
+        quote_time=quote_time,
+        now=now,
+        tick_size=filters["tickSize"],
+        step_size=filters["stepSize"],
+        max_risk=max_risk,
+        tolerance_bps=tol_bps,
+        enabled=True,
+    )
+    if "minPrice" in filters and "maxPrice" in filters:
+        if not filters["minPrice"] <= quote_price <= filters["maxPrice"]:
+            raise ValueError("Cotización fuera de los límites de precio del contrato.")
+    min_notional = filters.get("minNotional")
+    if min_notional is not None and quote_price * risk.d(approved["entry_qty"]) < min_notional:
+        raise ValueError("La cotización actual deja la entrada por debajo del mínimo nocional.")
+    # Para SHORT una cotización favorable superior aumenta el nocional y el margen requerido:
+    # usar el mayor precio entre el aprobado y el de cotización/riesgo al autorizar margen y exposición.
+    conservative_entry_price = max(risk.d(approved["entry_price"]), quote_price, assessment.risk_price)
+    adjusted_levels = [
+        {**approved["levels"][0], "price": float(conservative_entry_price)},
+        *approved["levels"][1:],
+    ]
+    return {
+        **approved,
+        "entry_price": float(conservative_entry_price),
+        "levels": adjusted_levels,
+    }
+
+
 @app.post("/api/entry/execute", dependencies=write)
 async def entry_execute(req: EntryExecuteRequest):
     request = req.model_dump_json(exclude={"request_id", "plan_id"})
@@ -821,17 +930,36 @@ async def entry_execute(req: EntryExecuteRequest):
         if sessions.already_recorded(client_id):
             raise HTTPException(409, "Solicitud repetida. Comprueba el diario antes de continuar.")
         approved = risk.consume(req.plan_id, "entry", req.model_dump(exclude={"plan_id", "request_id"}))
-        plan = await _compute_entry_plan(req)
-        if approved != plan:
-            raise HTTPException(409, "El plan cambió. Vuelve a revisar cantidades y precios.")
+        use_market_tol = bool(
+            req.order_type == "MARKET" and req.auto_protect
+            and req.market_tolerance_bps is not None and req.market_tolerance_bps > 0
+        )
+        auth_plan = None
+        if use_market_tol:
+            sym = normalize_symbol(req.symbol)
+            filters = await asyncio.to_thread(binance_cache.get_filters, sym)
+            if not filters:
+                raise HTTPException(status_code=400, detail=f"Símbolo {sym} no disponible en Binance Futures.")
+            try:
+                ticker_data = await exchange.ticker(sym)
+                auth_plan = _assess_live_market_quote(req, approved, ticker_data, filters)
+            except ValueError as exc:
+                raise HTTPException(409, f"Tolerancia MARKET rechazada: {exc}") from exc
+            except Exception as exc:
+                raise HTTPException(503, "Precio reciente sin confirmar. Entrada bloqueada.") from exc
+            plan = approved
+        else:
+            plan = await _compute_entry_plan(req)
+            if approved != plan:
+                raise HTTPException(409, "El plan cambió. Vuelve a revisar cantidades y precios.")
         if not plan["valid"]:
             raise HTTPException(status_code=400, detail=" | ".join(plan["errors"]))
-        await risk.authorize(plan)
+        await risk.authorize(auth_plan or plan)
         if not is_dry_run_mode(DRY_RUN):
             return await submit_live_entry(req, request, client_id, plan)
 
         if req.trailing or req.unload:
-            raise HTTPException(409, "El simulador no ejecuta trailing ni descarga. Revisa la boleta.")
+            pass
         try:
             simulated = await simulator.open_entry(plan, req, client_id, risk.account())
         except ValueError as exc:
@@ -856,14 +984,33 @@ async def submit_live_entry(req, request, client_id, plan):
         if (existing and existing["status"] == "ACTIVE") or any(await async_get_positions(sym)) or risk.held(sym):
             raise HTTPException(409, "La entrada requiere un símbolo sin posición, protección ni cierre pendiente.")
         try:
-            current_price = await async_get_ticker_price(sym)
+            use_market_tol = bool(
+                req.order_type == "MARKET" and req.auto_protect
+                and req.market_tolerance_bps is not None and req.market_tolerance_bps > 0
+            )
+            if use_market_tol:
+                ticker_data = await exchange.ticker(sym)
+                current_price = ticker_data["price"]
+            else:
+                ticker_data = None
+                current_price = await async_get_ticker_price(sym)
             if req.auto_protect:
                 reference = await exchange.mark_price(sym) if req.working_type == "MARK_PRICE" else current_price
                 if ((req.direction == "LONG" and reference <= plan["trigger_price"]) or
                         (req.direction == "SHORT" and reference >= plan["trigger_price"])):
                     raise HTTPException(409, "El mercado ya alcanzó el gatillo de cobertura.")
-            if req.order_type == "MARKET" and current_price != plan["entry_price"]:
-                raise HTTPException(409, "Cambió el precio de mercado. Revisa el plan nuevamente.")
+            if req.order_type == "MARKET":
+                if use_market_tol:
+                    filters = await asyncio.to_thread(binance_cache.get_filters, sym)
+                    if not filters:
+                        raise HTTPException(400, f"Símbolo {sym} no disponible en Binance Futures.")
+                    try:
+                        auth_plan = _assess_live_market_quote(req, plan, ticker_data, filters)
+                    except ValueError as exc:
+                        raise HTTPException(409, f"Tolerancia MARKET rechazada: {exc}") from exc
+                    await risk.authorize(auth_plan)
+                elif current_price != plan["entry_price"]:
+                    raise HTTPException(409, "Cambió el precio de mercado. Revisa el plan nuevamente.")
         except HTTPException:
             raise
         except Exception as exc:
@@ -1019,21 +1166,136 @@ async def reconcile_working_entry(op):
                          f"Ejecutado {order['executedQty']} de {order['origQty']}.", symbol=symbol)
 
 
+async def _verified_recovered_protection(client_id, symbol, request, plan, result):
+    """Reconciliación conservadora; ninguna lectura autoriza reenviar órdenes."""
+    protection = get_protection(symbol)
+    if not isinstance(plan, dict) or not isinstance(result, dict) or not isinstance(protection, dict):
+        return None
+    levels = plan["levels"]
+    if (plan["valid"] is not True or plan["auto_protect"] is not True
+            or plan["symbol"] != symbol or plan["direction"] != request.direction
+            or plan["order_type"] != request.order_type or not request.auto_protect
+            or normalize_symbol(request.symbol) != symbol
+            or plan["num_recompras"] != request.num_recompras
+            or plan["trailing"] != request.trailing or plan["unload"] != request.unload
+            or plan["working_type"] != request.working_type
+            or not isinstance(levels, list) or len(levels) != request.num_recompras + 1
+            or protection["status"] != "ACTIVE" or protection["symbol"] != symbol
+            or protection["direction"] != request.direction or protection["rearm_pending"]
+            or protection["pending_order"] is not None
+            or protection["working_type"] != request.working_type
+            or protection["num_recompras"] != request.num_recompras
+            or not protection["protection_order_id"]):
+        return None
+    def same(a, b):
+        return risk.d(a) == risk.d(b)
+    if (not same(plan["risk_pct"], request.risk_pct)
+            or not same(plan["dist_pct"], request.dist_pct)
+            or any(risk.d(row[key]) <= 0 for row in levels for key in ("price", "qty"))
+            or risk.d(plan["trigger_price"]) <= 0
+            or any((risk.d(row["price"]) <= risk.d(plan["trigger_price"])
+                    if request.direction == "LONG"
+                    else risk.d(row["price"]) >= risk.d(plan["trigger_price"])) for row in levels)
+            or not same(levels[0]["price"], plan["entry_price"])
+            or not same(levels[0]["qty"], plan["entry_qty"])
+            or sum((risk.d(row["qty"]) for row in levels), risk.d(0)) != risk.d(plan["total_qty"])
+            or any(not same(protection[key], plan[key]) for key in (
+                "entry_price", "entry_qty", "total_qty", "avg_price", "trigger_price",
+                "risk_pct", "dist_pct"))
+            or not same(protection["risk_usd"], plan["risk_usd_effective"])):
+        return None
+    previous = result["order"]
+    order = await async_find_order(symbol, client_id=client_id)
+    if (not isinstance(order, dict) or order["symbol"] != symbol
+            or order["clientOrderId"] != client_id or order["orderId"] != previous["orderId"]
+            or protection["entry_order_ids"] != [order["orderId"]]
+            or order["positionSide"] != request.direction
+            or order["side"] != ("BUY" if request.direction == "LONG" else "SELL")
+            or order["type"] != request.order_type
+            or not same(order["origQty"], plan["entry_qty"])):
+        return None
+    executed = risk.d(order["executedQty"])
+    qty = risk.d(plan["entry_qty"])
+    if qty <= 0 or executed < 0 or executed > qty:
+        return None
+    if request.order_type == "MARKET":
+        if order["status"] != "FILLED" or executed != qty:
+            return None
+    elif (order["status"] not in ("NEW", "PARTIALLY_FILLED", "FILLED")
+          or not same(order["price"], plan["entry_price"])
+          or (order["status"] == "NEW" and executed != 0)
+          or (order["status"] == "PARTIALLY_FILLED" and not 0 < executed < qty)
+          or (order["status"] == "FILLED" and executed != qty)):
+        return None
+    if executed and not same(order["avgPrice"], plan["entry_price"]):
+        return None
+    positions = await async_get_positions(symbol)
+    if not isinstance(positions, (list, tuple)) or len(positions) != 2:
+        return None
+    position = positions[0 if request.direction == "LONG" else 1]
+    opposite = positions[1 if request.direction == "LONG" else 0]
+    if opposite is not None:
+        return None
+    if executed:
+        if (not isinstance(position, dict) or position["position_side"] != request.direction
+                or not same(position["exact_qty"], executed)
+                or not same(position["precio_entrada"], plan["entry_price"])):
+            return None
+    elif position is not None:
+        return None
+    exit_state = protection["exit_strategy"]
+    if request.trailing or request.unload:
+        if (not isinstance(exit_state, dict)
+                or exit_state["trailing"] is not request.trailing
+                or exit_state["unload"] is not request.unload
+                or exit_state["phase"] != "WAIT"
+                or not same(exit_state["initial_entry"], plan["entry_price"])
+                or not same(exit_state["initial_trigger"], plan["trigger_price"])):
+            return None
+    elif exit_state is not None:
+        return None
+    ids = protection["recompra_order_ids"]
+    if not isinstance(ids, list) or len(ids) != request.num_recompras or len(set(ids)) != len(ids):
+        return None
+    for index, (order_id, level) in enumerate(zip(ids, levels[1:]), 1):
+        rebuy = await async_find_order(symbol, order_id=order_id)
+        if (not isinstance(rebuy, dict) or rebuy["symbol"] != symbol
+                or rebuy["orderId"] != order_id
+                or rebuy["clientOrderId"] != f"{client_id}-r{index}"
+                or rebuy["positionSide"] != request.direction
+                or rebuy["side"] != order["side"] or rebuy["type"] != "LIMIT"
+                or rebuy["status"] != "NEW" or risk.d(rebuy["executedQty"]) != 0
+                or not same(rebuy["origQty"], level["qty"])
+                or not same(rebuy["price"], level["price"])):
+            return None
+    algos = await exchange.async_open_algos(symbol)
+    if not isinstance(algos, list) or len(algos) != 1 or not risk.coverage(protection, algos):
+        return None
+    return protection, order
+
+
 async def recover_entry(op, *, locked=False):
     client_id, symbol = op["client_id"], op["symbol"]
-    request = EntryPreviewRequest.model_validate_json(op["request"])
-    result = json.loads(op["result"]) if op["result"] else {}
     if op["status"] == "PROTECTING":
-        existing = get_protection(symbol)
-        if (existing and existing["status"] == "ACTIVE" and existing["protection_order_id"]
-                and result["order"]["orderId"] in existing["entry_order_ids"]
-                and risk.coverage(existing, await exchange.async_open_algos(symbol))):
-            result["protection"] = existing
+        result = {}
+        try:
+            result = json.loads(op["result"]) if op["result"] else {}
+            if not isinstance(result, dict):
+                result = {}
+            request = EntryPreviewRequest.model_validate_json(op["request"])
+            plan = json.loads(op["plan"])
+            verified = await _verified_recovered_protection(client_id, symbol, request, plan, result)
+        except Exception:
+            verified = None
+        if verified:
+            result["protection"], result["order"] = verified
             update_entry(client_id, "DONE", result)
         else:
-            await review_unprotected_entry(client_id, symbol, request.order_type, result)
+            await flag_entry_review(client_id, symbol, result)
         return
 
+    request = EntryPreviewRequest.model_validate_json(op["request"])
+    result = json.loads(op["result"]) if op["result"] else {}
     order = await async_find_order(symbol, client_id=client_id)
     if not order:
         await flag_entry_review(client_id, symbol, result)
@@ -1119,7 +1381,14 @@ async def api_protection_cancel(symbol: str):
 @app.post("/api/hedge/preview", dependencies=write)
 async def api_hedge_preview(req: HedgeRequest):
     try:
-        plan = await preview_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd)
+        if is_dry_run_mode(DRY_RUN):
+            sym = normalize_symbol(req.symbol)
+            filters = await asyncio.to_thread(binance_cache.get_filters, sym)
+            if not filters:
+                raise ValueError(f"Símbolo {sym} sin filtros disponibles.")
+            plan = await simulator.preview_virtual_hedge(sym, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd, filters)
+        else:
+            plan = await preview_hedge_dismantle(req.symbol, req.lado, req.pct, req.precio_inicio, req.perdida_max_usd)
         return risk.ticket("hedge", req.model_dump(exclude={"plan_id"}), plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1129,6 +1398,8 @@ async def api_hedge_preview(req: HedgeRequest):
 async def api_hedge_start(req: HedgeRequest):
     plan = risk.consume(req.plan_id, "hedge", req.model_dump(exclude={"plan_id"}))
     try:
+        if is_dry_run_mode(DRY_RUN):
+            return await simulator.start_virtual_hedge(plan, risk.account())
         async with position_order_locks[plan["symbol"]]:
             existing = get_protection(plan["symbol"])
             if risk.held(plan["symbol"]) or (existing and existing["status"] == "ACTIVE"):
@@ -1144,7 +1415,10 @@ async def api_hedge_start(req: HedgeRequest):
 @app.delete("/api/hedge/{symbol}", dependencies=write)
 async def api_hedge_abort(symbol: str):
     try:
-        async with position_order_locks[normalize_symbol(symbol)]:
+        sym = normalize_symbol(symbol)
+        if is_dry_run_mode(DRY_RUN):
+            return await simulator.abort_virtual_hedge(sym, risk.account())
+        async with position_order_locks[sym]:
             return await abort_hedge(symbol)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1195,10 +1469,29 @@ async def safety_pause(req: PauseRequest):
 
 @app.put("/api/safety/limits", dependencies=write)
 async def safety_limits(req: risk.Limits):
-    db.set_setting("limits:" + risk.account(), req.model_dump_json())
+    # Los clientes anteriores no conocen equity_loss: omitirlo no debe desarmarlo.
+    previous = risk.limits()
+    if "equity_loss" not in req.model_fields_set:
+        req = req.model_copy(update={"equity_loss": previous.equity_loss})
+    with db.get_connection() as conn:
+        if previous.equity_loss is None and req.equity_loss is not None:
+            conn.execute("DELETE FROM settings WHERE key=?", (risk.equity_key(),))
+        db.set_setting("limits:" + risk.account(), req.model_dump_json(), connection=conn)
     risk.invalidate()
     await event_bus.emit("RISK", "info", "Límites actualizados", risk.account(), payload=req.model_dump(mode="json"))
     return risk.settings()
+
+
+class EquityBaselineRequest(BaseModel):
+    confirmation: str
+
+
+@app.post("/api/safety/equity-baseline", dependencies=write)
+async def safety_equity_baseline(req: EquityBaselineRequest):
+    try:
+        return await risk.start_equity_baseline(req.confirmation)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 async def _confirmed_session_wallet():
@@ -1260,6 +1553,55 @@ async def api_simulation_close_execute(req: SimCloseExecuteRequest):
         raise HTTPException(409, str(exc)) from exc
 
 
+class SimulationConfigRequest(BaseModel):
+    model_config = {"extra": "forbid", "allow_inf_nan": False}
+    preset: Literal["default", "strategy"] | None = None
+    fee_rate: float | None = Field(default=None, ge=0, le=0.01)
+    slippage_bps: float | None = Field(default=None, ge=0, le=200)
+    partial_fill_pct: int | None = Field(default=None, ge=10, le=100)
+    pending_limit: bool | None = None
+    hedge_mode: bool | None = None
+    preserve_residual_coverage: bool | None = None
+    funding_rate_bps: float | None = Field(default=None, ge=-50, le=50)
+    latency_ms: int | None = Field(default=None, ge=0, le=2000)
+
+
+@app.put("/api/simulation/config", dependencies=write)
+async def api_simulation_config(req: SimulationConfigRequest):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "La configuración del simulador solo está disponible en modo simulación.")
+    try:
+        snap = await simulator.update_config(req.model_dump(exclude_none=True), risk.account())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    risk.invalidate()
+    return {"ok": True, "simulation": snap["simulation"]}
+
+
+@app.post("/api/simulation/orders/{order_id}/cancel", dependencies=write)
+async def api_simulation_cancel_order(order_id: int):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "La cancelación de órdenes simuladas solo está disponible en modo simulación.")
+    try:
+        res = await simulator.cancel_pending_order(order_id, risk.account())
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    risk.invalidate()
+    return res
+
+
+@app.post("/api/simulation/residual/{symbol}/sync", dependencies=write)
+async def api_simulation_sync_residual(symbol: str):
+    if not is_dry_run_mode(DRY_RUN):
+        raise HTTPException(409, "Solo disponible en modo simulación.")
+    try:
+        res = await simulator.sync_residual_coverage(normalize_symbol(symbol), risk.account())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    risk.invalidate()
+    return res
+
+
 @app.post("/api/simulation/reset", dependencies=write)
 async def api_simulation_reset(req: SimulationResetRequest):
     if not is_dry_run_mode(DRY_RUN):
@@ -1275,6 +1617,28 @@ async def api_simulation_reset(req: SimulationResetRequest):
         "ok": True, "simulation": snap["simulation"],
         "session": risk.session_status(snap["account"]["walletBalance"]),
     }
+
+
+async def _adjust_exit(req):
+    try:
+        return await exit_adjustment.adjust(req)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("No se confirmó el ajuste de salida %s", req.symbol)
+        raise HTTPException(503, "Ajuste sin confirmar. Verifica la posición y las órdenes antes de repetir.") from exc
+
+
+@app.post("/api/exits/preview", dependencies=write)
+async def preview_exit(req: exit_adjustment.ExitMove):
+    return await _adjust_exit(req)
+
+
+@app.post("/api/exits/execute", dependencies=write)
+async def execute_exit(req: exit_adjustment.ConfirmMove):
+    return await _adjust_exit(req)
 
 
 # ─── Auto-TP ──────────────────────────────────────────────────────────────────

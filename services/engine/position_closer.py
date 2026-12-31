@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
@@ -57,6 +58,110 @@ async def inventory(symbol):
              for side, leg in zip(("LONG", "SHORT"), legs) if leg}, orders, algos)
 
 
+def _residual_details(legs, orders, algos, p, h, tp, *, after=None, required_qty=None, checked_at=None):
+    """Datos observados y registrados para el asistente de cobertura residual, sin inventar valores."""
+    if not (p or h or tp):
+        return None
+    direction = p.get("direction") if p else None
+    registered_algo_id = p.get("protection_order_id") if p else None
+    observed = None
+    if registered_algo_id is not None:
+        observed = next((a for a in algos if a.get("algoId") == registered_algo_id), None)
+    if observed is None and len(algos) == 1:
+        observed = algos[0]
+    observed_algo = None
+    if isinstance(observed, dict):
+        observed_algo = {
+            "algo_id": observed.get("algoId"),
+            "quantity": str(observed["quantity"]) if observed.get("quantity") is not None else None,
+            "trigger_price": str(observed["triggerPrice"]) if observed.get("triggerPrice") is not None else None,
+            "working_type": observed.get("workingType"),
+            "side": observed.get("side"),
+            "position_side": observed.get("positionSide"),
+            "status": observed.get("algoStatus"),
+        }
+    remaining_qty = None
+    if after is not None and direction and direction in after:
+        remaining_qty = str(after[direction])
+    elif direction and direction in legs:
+        remaining_qty = str(legs[direction]["qty"])
+    req_qty_str = str(required_qty) if required_qty is not None else remaining_qty
+    registered_qty = str(p["total_qty"]) if p and p.get("total_qty") is not None else None
+    registered_trigger = str(p["trigger_price"]) if p and p.get("trigger_price") is not None else None
+    excess_qty = None
+    excess_source = None
+    try:
+        rem_dec = d(remaining_qty) if remaining_qty is not None else None
+        if rem_dec is not None:
+            if observed_algo and observed_algo["quantity"] is not None:
+                cov_dec = d(observed_algo["quantity"])
+                if cov_dec > rem_dec:
+                    excess_qty = str(cov_dec - rem_dec)
+                    excess_source = "observed"
+            elif registered_qty is not None:
+                cov_dec = d(registered_qty)
+                if cov_dec > rem_dec:
+                    excess_qty = str(cov_dec - rem_dec)
+                    excess_source = "registered"
+    except Exception:
+        excess_qty = None
+        excess_source = None
+    rebuy_ids = set(p.get("recompra_order_ids", [])) if p else set()
+    open_rebuys = sorted(str(o["orderId"]) for o in orders if o.get("orderId") in rebuy_ids)
+    open_tp = str(tp["order_id"]) if tp and tp.get("order_id") and any(
+        o.get("orderId") == tp["order_id"] for o in orders
+    ) else None
+    blockers = []
+    if checked_at is not None:
+        if h:
+            blockers.append("Existe un desmonte activo en el símbolo.")
+        if len(legs) > 1:
+            blockers.append("Hay dos patas abiertas simultáneamente; el motor no adopta cobertura automáticamente.")
+        if len(algos) == 0:
+            blockers.append("No se observó ninguna orden condicional activa en Binance.")
+        elif len(algos) > 1:
+            blockers.append(f"Se observaron {len(algos)} órdenes condicionales abiertas; se requiere una única cobertura compatible.")
+        elif observed_algo and req_qty_str is not None:
+            try:
+                if observed_algo["quantity"] is None or d(observed_algo["quantity"]) != d(req_qty_str):
+                    blockers.append(
+                        f"La cantidad de cobertura observada ({observed_algo['quantity'] or 'sin datos'}) "
+                        f"difiere del remanente ({req_qty_str})."
+                    )
+                if registered_trigger is not None and (
+                    observed_algo["trigger_price"] is None
+                    or d(observed_algo["trigger_price"]) != d(registered_trigger)
+                ):
+                    blockers.append(
+                        f"El gatillo observado ({observed_algo['trigger_price'] or 'sin datos'}) "
+                        f"difiere del registrado ({registered_trigger})."
+                    )
+            except Exception:
+                blockers.append("No se pudieron comparar las cantidades de cobertura observadas.")
+        if orders:
+            blockers.append(f"Quedan {len(orders)} orden(es) abierta(s) en el símbolo (recompras, TP o externas).")
+        if tp:
+            blockers.append("Hay un monitor Auto-TP activo pendiente de cierre o ajuste.")
+    return {
+        "direction": direction,
+        "registered_qty": registered_qty,
+        "registered_trigger": registered_trigger,
+        "registered_algo_id": registered_algo_id,
+        "working_type": p.get("working_type") if p else None,
+        "observed_algo": observed_algo,
+        "observed_algos_count": len(algos),
+        "open_rebuys": open_rebuys,
+        "open_tp": open_tp,
+        "has_hedge": bool(h),
+        "remaining_qty": remaining_qty,
+        "required_qty": req_qty_str,
+        "excess_qty": excess_qty,
+        "excess_source": excess_source,
+        "blockers": blockers,
+        "checked_at": checked_at,
+    }
+
+
 async def inspect(symbol, mode, target):
     legs, orders, algos = await inventory(symbol)
     p, h, tp, entries, normal, conditional = owners(symbol)
@@ -96,7 +201,8 @@ async def inspect(symbol, mode, target):
                        sorted(f"Algo {a['algoId']}" for a in algos if a["algoId"] in conditional),
             "generation": [x.get("created_at") for x in (p, h, tp)],
             "protection": p.get("protection_order_id"), "hedge": bool(h), "tp": tp.get("order_id"),
-            "covered": p.get("total_qty"), "trigger": p.get("trigger_price")}
+            "covered": p.get("total_qty"), "trigger": p.get("trigger_price"),
+            "residual": _residual_details(legs, orders, algos, p, h, tp, after=exposure)}
 
 
 async def account_scope():
@@ -299,7 +405,12 @@ async def settle(action, row, *, recovery=False):
             return
     if legs and (p or h or tp):
         # No hay sustitución atómica de Algo en Binance. No retirar el stop original.
-        row["required_qty"] = legs.get(p.get("direction"), {}).get("qty")
+        req_qty = legs.get(p.get("direction"), {}).get("qty")
+        row["required_qty"] = req_qty
+        row["residual"] = _residual_details(
+            legs, orders, algos, p, h, tp,
+            required_qty=req_qty, checked_at=datetime.now(timezone.utc).isoformat(),
+        )
         row.update(status="REVIEW", message="Exposición restante: ajusta cobertura, TP y grilla en Binance. "
                    "Automatizaciones del símbolo suspendidas hasta verificar.")
         return

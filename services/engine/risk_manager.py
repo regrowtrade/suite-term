@@ -1,23 +1,31 @@
 """Políticas del motor de un solo proceso. Las reducciones no pasan por el límite de entrada."""
 import asyncio
 import hashlib
+import json
 import time
-from decimal import Decimal
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
 from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 import binance_service as exchange
+import config as cfg
 import database as db
 import sessions
-from config import BINANCE_API_KEY, DRY_RUN, DRY_RUN_BALANCE
+from config import ACTIVE_API_KEY, DRY_RUN, DRY_RUN_BALANCE, EXECUTION_ENV
 from event_bus import event_bus
 
 gate = asyncio.Lock()
 _epoch = uuid4().hex
 _plans = {}
-LIVE_ACCOUNT = "Futures-" + hashlib.sha256(BINANCE_API_KEY.encode()).hexdigest()[:12]
+_live_equity_cache = None
+_ACCOUNT_PREFIX = "Testnet-" if EXECUTION_ENV == "TESTNET" else "Futures-"
+LIVE_ACCOUNT = _ACCOUNT_PREFIX + hashlib.sha256(ACTIVE_API_KEY.encode()).hexdigest()[:12]
+LIVE_TRADING_INCOME_TYPES = frozenset({"REALIZED_PNL", "COMMISSION", "FUNDING_FEE"})
+LIVE_EXTERNAL_FLOW_TYPES = frozenset({"TRANSFER"})
+MAX_LIVE_EQUITY_AGE_MS = 12000
 
 
 def account():
@@ -33,9 +41,10 @@ def context():
 
 
 def invalidate():
-    global _epoch
+    global _epoch, _live_equity_cache
     _epoch = uuid4().hex
     _plans.clear()
+    _live_equity_cache = None
 
 
 def ticket(kind, request, plan):
@@ -65,6 +74,7 @@ class Limits(BaseModel):
     leverage: int | None = Field(None, ge=1, le=125)
     positions: int | None = Field(None, ge=1)
     daily_loss: Decimal | None = Field(None, gt=0, max_digits=24, decimal_places=8)
+    equity_loss: Decimal | None = Field(None, gt=0, max_digits=24, decimal_places=8)
     daily_trades: int | None = Field(None, ge=1, le=10000)
     balance_reserve: Decimal | None = Field(None, gt=0, max_digits=24, decimal_places=8)
 
@@ -80,6 +90,9 @@ def _money_text(value):
 
 def session_block_reason(wallet, *, include_trades=True):
     """Devuelve el primer límite de sesión incumplido, sin inventar saldos."""
+    reason = equity_block_reason()
+    if reason:
+        return reason
     try:
         view = sessions.view(account(), wallet)
     except ValueError:
@@ -117,6 +130,9 @@ def session_status(wallet=None, available=None):
         }
     blocked = []
     caps = limits()
+    reason = equity_block_reason()
+    if reason:
+        blocked.append(reason)
     if view.get("status") == "corrupt":
         blocked.append("El estado de sesión no se puede leer.")
     elif view["status"] != "active" and (caps.daily_loss or caps.daily_trades):
@@ -205,16 +221,29 @@ async def check_grid(symbol, levels, trigger):
         raise ValueError("Recompras en pausa. Comprueba la exposición del símbolo.")
     caps = limits()
     dry = db.is_dry_run_mode(DRY_RUN)
-    if caps.daily_loss is not None or caps.balance_reserve is not None:
+    if dry:
+        reason = equity_block_reason()
+        if reason:
+            raise ValueError(reason)
+    elif caps.equity_loss is not None:
+        if not _has_live_equity_baseline() or not cfg.BINANCE_CONFIGURED:
+            raise ValueError(equity_status()["reason"])
+    summary = None
+    if caps.daily_loss is not None or caps.balance_reserve is not None or (not dry and caps.equity_loss is not None):
         if dry:
             from simulator import account_summary as simulated_account
             summary = simulated_account()
         else:
             summary = await exchange.async_get_account_summary()
+        if not dry and caps.equity_loss is not None:
+            live_eq = await verify_live_equity(summary, force=True)
+            if live_eq["reason"]:
+                raise ValueError(live_eq["reason"])
         wallet = summary.get("walletExact", summary.get("walletBalance"))
-        reason = session_block_reason(wallet, include_trades=False)
-        if reason:
-            raise ValueError(reason)
+        if caps.daily_loss is not None or caps.balance_reserve is not None:
+            reason = session_block_reason(wallet, include_trades=False)
+            if reason:
+                raise ValueError(reason)
     cost = sum(d(q) * d(price) for price, q in levels)
     opposite = sum(d(q) for _, q in levels) * d(trigger)
     budget = abs(cost - opposite)
@@ -260,12 +289,15 @@ def entry_costs(plan):
 
 def entry_summary(plan):
     cost, budget = entry_costs(plan)
-    target = d(plan["balance"]) * d(plan["risk_pct"]) / 100
+    is_usdt = plan.get("risk_usdt") is not None
+    target = d(plan["risk_usdt"]) if is_usdt else d(plan["balance"]) * d(plan["risk_pct"]) / 100
     return {
         "gross": str(cost), "margin": str(cost / plan["leverage"]),
         "initial_margin": str(d(plan["entry_price"]) * d(plan["entry_qty"]) / plan["leverage"]),
         "target": str(target), "over_target": plan["auto_protect"] and budget > target,
         "risk": str(budget) if plan["auto_protect"] else None,
+        "rounding_diff": str(budget - target) if plan["auto_protect"] else None,
+        "risk_unit": "USDT" if is_usdt else "PERCENT",
     }
 
 
@@ -274,6 +306,14 @@ async def authorize(plan):
     if paused("entries") or db.safety_actions(account(), pending=True):
         await reject("Entradas pausadas o acciones pendientes de revisión.", symbol)
     caps = limits()
+    dry = db.is_dry_run_mode(DRY_RUN)
+    if dry:
+        reason = equity_block_reason()
+        if reason:
+            await reject(reason, symbol)
+    elif caps.equity_loss is not None:
+        if not _has_live_equity_baseline() or not cfg.BINANCE_CONFIGURED:
+            await reject(equity_status()["reason"], symbol)
     cost, budget = entry_costs(plan)
     if caps.leverage and plan["leverage"] > caps.leverage:
         await reject("Se supera el apalancamiento autorizado.", symbol)
@@ -284,7 +324,6 @@ async def authorize(plan):
     if caps.trade and budget > caps.trade:
         await reject("Riesgo por operación excedido.", symbol)
     total = Decimal(0)
-    dry = db.is_dry_run_mode(DRY_RUN)
     if dry:
         try:
             from simulator import snapshot_view as simulated_snapshot
@@ -317,6 +356,10 @@ async def authorize(plan):
         except Exception as exc:
             await reject("No se pudo confirmar la cuenta en Binance. Entrada bloqueada.", symbol)
             raise exc  # pragma: no cover
+        if caps.equity_loss is not None:
+            live_eq = await verify_live_equity(summary, force=True)
+            if live_eq["reason"]:
+                await reject(live_eq["reason"], symbol)
         if mode != "HEDGE":
             await reject("La estrategia de entrada requiere Hedge Mode. Se conservan los cierres.", symbol)
         occupied = {row["symbol"] for row in positions + orders + algos}
@@ -351,6 +394,289 @@ async def authorize(plan):
         await reject("La reserva mínima de saldo se incumple tras el plan.", symbol)
 
 
+EQUITY_BASELINE_PHRASE = "INICIAR EQUITY"
+
+
+def equity_key():
+    return "equity-baseline:" + account()
+
+
+def _equity_number(value, *, baseline=False):
+    # No aceptar floats ni valores que puedan desbordar la precisión del cálculo.
+    if not isinstance(value, str) or len(value) > (180 if baseline else 100):
+        raise ValueError("Número de equity no verificable.")
+    number = d(value)
+    if (len(number.as_tuple().digits) > (150 if baseline else 50)
+            or number.as_tuple().exponent < (-100 if baseline else -50) or number.adjusted() > (90 if baseline else 40)):
+        raise ValueError("Número de equity fuera de precisión.")
+    return number
+
+
+def _sim_equity(state):
+    import simulator
+    if len(state["positions"]) > 10000:
+        raise ValueError("Demasiadas posiciones para verificar equity.")
+    with localcontext() as ctx:
+        ctx.prec = 200
+        value = _equity_number(state["balance"])
+        for pos in state["positions"]:
+            simulator._fresh_mark(state, pos)
+            price = _equity_number(state["last_prices"][pos["symbol"]]["price"])
+            avg = _equity_number(pos["avg_price"])
+            qty = _equity_number(pos["qty"])
+            value += (price - avg) * qty * (1 if pos["direction"] == "LONG" else -1)
+        return value
+
+
+def _parse_live_baseline():
+    try:
+        baseline = json.loads(db.get_setting(equity_key(), "null"))
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(baseline, dict) or baseline.get("version") != 2
+            or baseline.get("mode") != "live" or baseline.get("account") != LIVE_ACCOUNT):
+        return None
+    started_ms = baseline.get("started_ms")
+    started_at = baseline.get("started_at")
+    tran_ids = baseline.get("baseline_tran_ids", [])
+    if (type(started_ms) is not int or started_ms <= 0
+            or not isinstance(started_at, str) or not isinstance(tran_ids, list)
+            or any(not isinstance(item, str) for item in tran_ids)):
+        return None
+    try:
+        started = datetime.fromisoformat(started_at)
+        if started.tzinfo is None or started > datetime.now(timezone.utc):
+            return None
+        initial = _equity_number(baseline["equity"], baseline=True)
+        if initial <= 0:
+            return None
+    except (ValueError, TypeError, KeyError, ArithmeticError, InvalidOperation):
+        return None
+    return {**baseline, "_initial": initial, "_tran_ids": set(tran_ids)}
+
+
+def _has_live_equity_baseline():
+    return _parse_live_baseline() is not None
+
+
+def equity_status(*, state=None):
+    cap = limits().equity_loss
+    result = {"status": "disabled" if cap is None else "incomplete",
+              "baseline_equity": None, "current_equity": None, "loss": None,
+              "net_external_flow": None, "adjusted_baseline": None,
+              "started_at": None, "as_of": None, "reason": None}
+    if cap is None:
+        return result
+    result["reason"] = ("Pérdida de equity incompleta: línea base, cotizaciones o movimientos de capital "
+                        "no verificables; entradas y recompras bloqueadas.")
+    if not db.is_dry_run_mode(DRY_RUN):
+        baseline = _parse_live_baseline()
+        if not baseline or not _live_equity_cache:
+            return result
+        now_ms = int(time.time() * 1000)
+        cached = _live_equity_cache
+        if (cached.get("account") == LIVE_ACCOUNT
+                and cached.get("started_ms") == baseline["started_ms"]
+                and cached.get("baseline_equity") == baseline["equity"]
+                and cached.get("cap") == str(cap)
+                and isinstance(cached.get("as_of"), int)
+                and -1500 <= now_ms - cached["as_of"] < MAX_LIVE_EQUITY_AGE_MS):
+            return {k: cached["result"][k] for k in result}
+        return result
+    try:
+        import simulator
+        baseline = json.loads(db.get_setting(equity_key(), "null"))
+        if not isinstance(baseline, dict) or baseline.get("version") != 1:
+            return result
+        started = datetime.fromisoformat(baseline["started_at"])
+        if started.tzinfo is None or started > datetime.now(timezone.utc):
+            return result
+        state = state if state is not None else simulator._read_state()
+        if not state or not isinstance(state.get("generation"), str) or state["generation"] != baseline["generation"]:
+            return result
+        initial = _equity_number(baseline["equity"], baseline=True)
+        if initial <= 0:
+            return result
+        current = _sim_equity(state)
+        with localcontext() as ctx:
+            ctx.prec = 200
+            loss = max(Decimal(0), initial - current)
+        result.update(status="verified", baseline_equity=_money_text(initial),
+                      adjusted_baseline=_money_text(initial),
+                      current_equity=_money_text(current), loss=_money_text(loss),
+                      started_at=baseline["started_at"], reason=None)
+        if loss >= cap:
+            result["reason"] = (f"Pérdida máxima de equity alcanzada: {_money_text(loss)} USDT "
+                                f"frente al límite {_money_text(cap)} USDT.")
+    except (ValueError, TypeError, KeyError, ArithmeticError, InvalidOperation):
+        pass
+    return result
+
+
+async def verify_live_equity(account_summary=None, *, force=False):
+    """Verifica equity real (marginBalance) descontando únicamente flujos externos verificables (TRANSFER USDT)."""
+    global _live_equity_cache
+    cap = limits().equity_loss
+    if db.is_dry_run_mode(DRY_RUN) or cap is None:
+        return equity_status()
+    result = {"status": "incomplete",
+              "baseline_equity": None, "current_equity": None, "loss": None,
+              "net_external_flow": None, "adjusted_baseline": None,
+              "started_at": None, "as_of": None,
+              "reason": ("Pérdida de equity incompleta: línea base, cotizaciones o movimientos de capital "
+                         "no verificables; entradas y recompras bloqueadas.")}
+    if not cfg.BINANCE_CONFIGURED:
+        _live_equity_cache = None
+        return result
+    baseline = _parse_live_baseline()
+    if not baseline:
+        _live_equity_cache = None
+        return result
+    now_ms = int(time.time() * 1000)
+    if (not force and _live_equity_cache
+            and _live_equity_cache.get("account") == LIVE_ACCOUNT
+            and _live_equity_cache.get("started_ms") == baseline["started_ms"]
+            and _live_equity_cache.get("baseline_equity") == baseline["equity"]
+            and _live_equity_cache.get("cap") == str(cap)
+            and -1500 <= now_ms - _live_equity_cache["as_of"] < 2500):
+        return {k: _live_equity_cache["result"][k] for k in result}
+    try:
+        summary = account_summary if account_summary is not None else await exchange.async_get_account_summary()
+        if not isinstance(summary, dict):
+            raise ValueError("Resumen de cuenta de Binance sin confirmar.")
+        if summary.get("multiAssetsMargin") is True:
+            result["reason"] = "El control de equity real requiere modo de margen en activo único (USDT)."
+            _live_equity_cache = None
+            return result
+        raw_margin = summary.get("marginBalanceExact")
+        if raw_margin is None and summary.get("walletExact") is not None and summary.get("unrealizedExact") is not None:
+            with localcontext() as ctx:
+                ctx.prec = 200
+                current = _equity_number(str(summary["walletExact"])) + _equity_number(str(summary["unrealizedExact"]))
+        else:
+            current = _equity_number(str(raw_margin))
+        events = await exchange.async_get_income_events(baseline["started_ms"], now_ms)
+        net_external = Decimal(0)
+        with localcontext() as ctx:
+            ctx.prec = 200
+            for ev in events:
+                if ev["tranId"] in baseline["_tran_ids"]:
+                    continue
+                inc_type = ev["incomeType"]
+                if inc_type in LIVE_TRADING_INCOME_TYPES:
+                    # Ya reflejado en marginBalance: no duplicar PnL realizado, comisiones ni funding.
+                    continue
+                if inc_type in LIVE_EXTERNAL_FLOW_TYPES:
+                    if ev.get("asset") != "USDT":
+                        result["reason"] = (
+                            f"Transferencia en activo distinto de USDT ({ev.get('asset')}); "
+                            "equity real sin verificar."
+                        )
+                        _live_equity_cache = None
+                        return result
+                    net_external += _equity_number(str(ev["income"]))
+                    continue
+                result["reason"] = (
+                    f"Movimiento externo no clasificable ({inc_type} en {ev.get('asset')}); "
+                    "revisa la cuenta o fija una nueva línea base."
+                )
+                _live_equity_cache = None
+                return result
+            adjusted = baseline["_initial"] + net_external
+            if adjusted <= 0:
+                result["reason"] = (
+                    "Los retiros superaron o igualaron la línea base de equity; "
+                    "fija una nueva línea base para continuar."
+                )
+                _live_equity_cache = None
+                return result
+            loss = max(Decimal(0), adjusted - current)
+        result.update(
+            status="verified",
+            baseline_equity=_money_text(baseline["_initial"]),
+            net_external_flow=_money_text(net_external),
+            adjusted_baseline=_money_text(adjusted),
+            current_equity=_money_text(current),
+            loss=_money_text(loss),
+            started_at=baseline["started_at"],
+            as_of=now_ms,
+            reason=None,
+        )
+        if loss >= cap:
+            result["reason"] = (f"Pérdida máxima de equity alcanzada: {_money_text(loss)} USDT "
+                                f"frente al límite {_money_text(cap)} USDT.")
+        _live_equity_cache = {
+            "account": LIVE_ACCOUNT,
+            "started_ms": baseline["started_ms"],
+            "baseline_equity": baseline["equity"],
+            "cap": str(cap),
+            "as_of": now_ms,
+            "result": result,
+        }
+        return result
+    except Exception:
+        _live_equity_cache = None
+        return result
+
+
+def equity_block_reason(*, state=None):
+    return equity_status(state=state)["reason"]
+
+
+async def start_equity_baseline(confirmation):
+    if confirmation != EQUITY_BASELINE_PHRASE:
+        raise PermissionError("Confirmación de línea base de equity incorrecta.")
+    if limits().equity_loss is None:
+        raise ValueError("Configura primero el límite de pérdida máxima de patrimonio.")
+    if db.is_dry_run_mode(DRY_RUN):
+        import simulator
+        async with simulator._transaction() as conn:
+            state = simulator._load_or_create()
+            current = _sim_equity(state)
+            if current <= 0:
+                raise ValueError("El equity inicial debe ser positivo.")
+            # Los estados antiguos reciben identidad ahora; nunca se infiere una fecha anterior.
+            if not isinstance(state.get("generation"), str) or not state["generation"]:
+                state["generation"] = uuid4().hex
+                simulator._save_state(state, conn)
+            baseline = {"version": 1, "generation": state["generation"], "equity": _money_text(current),
+                        "started_at": datetime.now(timezone.utc).isoformat()}
+            db.set_setting(equity_key(), json.dumps(baseline, allow_nan=False), connection=conn)
+        invalidate()
+        return equity_status()
+    if not cfg.BINANCE_CONFIGURED:
+        raise ValueError("Binance no está configurado para verificar la línea base de equity real.")
+    summary = await exchange.async_get_account_summary()
+    if not isinstance(summary, dict):
+        raise ValueError("No se pudo confirmar el patrimonio de Binance.")
+    if summary.get("multiAssetsMargin") is True:
+        raise ValueError("El control de equity real requiere modo de margen en activo único (USDT).")
+    raw_margin = summary.get("marginBalanceExact")
+    if raw_margin is None and summary.get("walletExact") is not None and summary.get("unrealizedExact") is not None:
+        with localcontext() as ctx:
+            ctx.prec = 200
+            current = _equity_number(str(summary["walletExact"])) + _equity_number(str(summary["unrealizedExact"]))
+    else:
+        current = _equity_number(str(raw_margin))
+    if current <= 0:
+        raise ValueError("El equity inicial real debe ser positivo.")
+    now_ms = int(time.time() * 1000)
+    recent = await exchange.async_get_income_events(max(0, now_ms - 5000), now_ms + 1000)
+    baseline_tran_ids = sorted({str(item["tranId"]) for item in recent if item.get("tranId") is not None})
+    baseline = {
+        "version": 2,
+        "mode": "live",
+        "account": LIVE_ACCOUNT,
+        "equity": _money_text(current),
+        "started_at": datetime.fromtimestamp(now_ms / 1000, timezone.utc).isoformat(),
+        "started_ms": now_ms,
+        "baseline_tran_ids": baseline_tran_ids,
+    }
+    db.set_setting(equity_key(), json.dumps(baseline, allow_nan=False))
+    invalidate()
+    return await verify_live_equity(summary, force=True)
+
+
 def settings():
     return {"account": account(), "context": context(), "limits": limits().model_dump(mode="json"),
-            "entries": paused("entries"), "automation": paused("automation")}
+            "equity_loss": equity_status(), "entries": paused("entries"), "automation": paused("automation")}

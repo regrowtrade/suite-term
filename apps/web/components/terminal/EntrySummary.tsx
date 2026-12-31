@@ -1,10 +1,15 @@
 import type { EngineSnapshot, EntryEstimate } from '@/app/lib/engineClient';
+import { formatCurrency, formatPercentage, formatPnL, getNumberLocaleMode } from '@/app/lib/financialFormatters';
 
 export function amount(value?: number | string | null, digits = 8) {
   if (value == null || String(value).trim() === '' || !Number.isFinite(Number(value))) return '—';
   const n = Number(value);
-  if (n && Math.abs(n) < 10 ** -digits) return String(n);
-  return n.toLocaleString('es-ES', {maximumFractionDigits:digits});
+  const tag = getNumberLocaleMode() === 'intl' ? 'en-US' : 'es-ES';
+  if (n && Math.abs(n) < 10 ** -digits) {
+    const needed = Math.min(12, Math.ceil(-Math.log10(Math.abs(n))) + 2);
+    return n.toLocaleString(tag, { minimumFractionDigits: needed, maximumFractionDigits: needed });
+  }
+  return n.toLocaleString(tag, { maximumFractionDigits: digits });
 }
 
 export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
@@ -20,6 +25,19 @@ export function planIssue(p: EntryEstimate, snapshot: EngineSnapshot) {
     if (Number(exposure.open) + Number(risk) > Number(limits.aggregate)) return 'Se supera el riesgo agregado.';
   }
   if (snapshot.session?.blocked?.length) return snapshot.session.blocked[0];
+  if (limits.equity_loss != null) {
+    const equity = snapshot.safety.equity_loss;
+    if (equity?.reason) return equity.reason;
+    const liveVerified = !snapshot.dry_run
+      && equity?.status === 'verified'
+      && equity.adjusted_baseline != null
+      && typeof equity.as_of === 'number'
+      && Number.isFinite(equity.as_of);
+    const simVerified = snapshot.dry_run && equity?.status === 'verified';
+    if (!simVerified && !liveVerified) {
+      return 'Patrimonio sin verificar. Las entradas están bloqueadas.';
+    }
+  }
   if ((limits.daily_trades || limits.daily_loss) && snapshot.session?.status !== 'active') {
     return 'La sesión no está confirmada.';
   }
@@ -80,13 +98,48 @@ export function PlanRows({ plan: p, simulated }: { plan: EntryEstimate; simulate
 
 export function Totals({ plan: p }: { plan: EntryEstimate }) {
   const risk = p.summary?.risk;
+  const target = p.summary?.target;
+  const isFixedUsdt = p.risk_unit === 'USDT' || p.risk_usdt != null;
+  const rawDiff = p.summary?.rounding_diff != null
+    ? Number(p.summary.rounding_diff)
+    : risk != null && target != null
+      ? Number(risk) - Number(target)
+      : null;
+  const showDiff = rawDiff != null && Number.isFinite(rawDiff) && Math.abs(rawDiff) > 1e-8;
+  const effPct = risk != null && p.balance > 0 ? (Number(risk) * 100) / p.balance : null;
   return <dl className="ticket-totals">
-    <div><dt>Margen inicial</dt><dd>{amount(p.summary?.initial_margin)} USDT</dd></div>
-    {p.auto_protect && <div><dt>Margen con cobertura</dt><dd>{amount(p.summary?.margin, 4)} USDT</dd></div>}
-    <div><dt>Nocional bruto previsto</dt><dd>{amount(p.summary?.gross, 4)} USDT</dd></div>
-    <div><dt>Riesgo objetivo ({p.risk_pct} %)</dt><dd>{amount(p.summary?.target)} USDT</dd></div>
-    <div><dt>Riesgo al gatillo</dt><dd className="text-accent">{risk == null ? 'Sin cobertura' :
-      `${amount(risk)} USDT / ${amount(Number(risk) * 100 / p.balance, 4)} %`}</dd></div>
+    <div><dt>Margen inicial</dt><dd>{formatCurrency(p.summary?.initial_margin, { digits: 4, unit: 'USDT' })}</dd></div>
+    {p.auto_protect && <div><dt>Margen con cobertura</dt><dd>{formatCurrency(p.summary?.margin, { digits: 4, unit: 'USDT' })}</dd></div>}
+    <div><dt>Nocional bruto previsto</dt><dd>{formatCurrency(p.summary?.gross, { digits: 4, unit: 'USDT' })}</dd></div>
+    <div>
+      <dt>
+        Objetivo ({isFixedUsdt
+          ? `fijo · ${formatPercentage(p.risk_pct, { digits: 2 })}`
+          : formatPercentage(p.risk_pct, { digits: 2 })})
+      </dt>
+      <dd>{formatCurrency(target, { digits: 4, unit: 'USDT' })}</dd>
+    </div>
+    <div>
+      <dt>Riesgo al gatillo</dt>
+      <dd className={p.summary?.over_target ? 'text-bad' : 'text-accent'}>
+        {risk == null ? 'Sin cobertura' :
+          `${formatCurrency(risk, { digits: 4, unit: 'USDT' })} · ${formatPercentage(effPct, { digits: 2 })}`}
+      </dd>
+    </div>
+    {showDiff && (
+      <div>
+        <dt>Diferencia por redondeo</dt>
+        <dd className={rawDiff > 0 ? 'text-bad' : 'text-muted'}>
+          {formatPnL(rawDiff, { digits: 4, unit: 'USDT' })}
+        </dd>
+      </div>
+    )}
+    {p.auto_protect && p.clean_tp && (
+      <div>
+        <dt>TP previsto (1:1,5)</dt>
+        <dd className="text-ok">{amount(p.clean_tp.price, 12)}</dd>
+      </div>
+    )}
   </dl>;
 }
 

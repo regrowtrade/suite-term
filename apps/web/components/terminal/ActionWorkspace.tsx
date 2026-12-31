@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import {
-  PlusCircle,
   Shield,
   Layers,
   Target,
@@ -17,12 +16,14 @@ import {
   ProtectionPlanPreview,
   HedgePlanPreview,
   PositionGroup,
+  SafetyTarget,
 } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ChartPriceLineSpec } from './PriceLadderChart';
 import { WorkspaceTab } from './LivePositionsPanel';
 import { Switch } from '@/components/ui/Switch';
 import { EntryTicket } from './EntryTicket';
+import type { ChartDraft } from './chartPosition';
 import { shortcutBlocked } from './shortcuts';
 
 interface ActionWorkspaceProps {
@@ -30,9 +31,12 @@ interface ActionWorkspaceProps {
   livePrice: number | null;
   priceTime: number | null;
   pickedChartPrice: number | null;
+  chartDraft: ChartDraft | null;
+  clearChartDraft: () => void;
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   position: PositionGroup | null;
+  onCloseTarget?: (target: SafetyTarget) => void;
   onPreviewLinesChange: (lines: ChartPriceLineSpec[]) => void;
   onEstimate: (plan: EntryEstimate | null) => void;
   clock: number;
@@ -100,9 +104,12 @@ export function ActionWorkspace({
   livePrice,
   priceTime,
   pickedChartPrice,
+  chartDraft,
+  clearChartDraft,
   activeTab,
   onTabChange,
   position,
+  onCloseTarget,
   onPreviewLinesChange,
   onEstimate,
   clock,
@@ -111,7 +118,7 @@ export function ActionWorkspace({
   const cfg = snapshot?.config;
   const ctx = snapshot?.safety.context;
   const simulated = !!snapshot?.dry_run;
-  const currentTab: WorkspaceTab = simulated ? 'entry' : activeTab;
+  const currentTab: WorkspaceTab = simulated && activeTab !== 'entry' && activeTab !== 'hedge' ? 'entry' : activeTab;
   const version = useRef(0);
   const blocked = !engineOnline || !snapshot?.fresh;
   const hydratedCfgRef = useRef(false);
@@ -192,7 +199,7 @@ export function ActionWorkspace({
         : key === 'p' ? 'protect' : key === 'd' ? 'hedge' : key === 't' ? 'tp' : null;
       if (!next) return;
       event.preventDefault();
-      if (simulated && next !== 'entry') return;
+      if (simulated && next !== 'entry' && next !== 'hedge') return;
       if (submitting || next === currentTab) return;
       onTabChange(next);
       setFeedback(null);
@@ -387,22 +394,29 @@ export function ActionWorkspace({
         (1 + (singleLeg.side === 'LONG' ? 1 : -1) * (parseFloat(tpPct) / 100))
       : null;
 
-  const tabs: { id: WorkspaceTab; label: string; icon: typeof PlusCircle }[] = [
-    { id: 'entry', label: 'Entrada', icon: PlusCircle },
+  const tabs: { id: WorkspaceTab; label: string; icon: typeof Shield }[] = [
     { id: 'protect', label: 'Proteger', icon: Shield },
     { id: 'hedge', label: 'Desmonte', icon: Layers },
     { id: 'tp', label: 'Auto-TP', icon: Target },
   ];
+  const strategy = simulated || (position?.long && position.short) ? 'hedge' : position?.protection ? 'tp' : 'protect';
+  const selectTool = (tab: WorkspaceTab) => {
+    if (currentTab === tab) return;
+    onTabChange(tab);
+    setFeedback(null);
+    emitLines([]);
+  };
 
   return (
     <>
-      <div className="console-panel overflow-hidden flex flex-col">
-        {/* Segmented Console Tab Row (1px seams) */}
-        <div
-          role="tablist"
-          aria-label="Herramientas de ejecución"
-          className="grid grid-cols-4 border-b border-rule bg-paper-3 divide-x divide-rule"
-        >
+      <div className="ticket-workspace-root">
+        <div className="ticket-tabs" role="tablist" aria-label="Herramientas de ejecución">
+          <button type="button" role="tab" disabled={submitting} aria-selected={currentTab === 'entry'}
+            onClick={() => selectTool('entry')}>Orden</button>
+          <button type="button" role="tab" disabled={submitting} aria-selected={currentTab !== 'entry'}
+            onClick={() => selectTool(currentTab === 'entry' ? strategy : currentTab)}>Estrategias</button>
+        </div>
+        {currentTab !== 'entry' && <div className="grid grid-cols-3 border-b border-rule shrink-0" role="group" aria-label="Estrategia">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = currentTab === t.id;
@@ -410,16 +424,11 @@ export function ActionWorkspace({
               <button
                 key={t.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                title={simulated && t.id !== 'entry' ? 'Disponible al operar en real o desde los controles de cierre simulados' : undefined}
-                onClick={() => {
-                  onTabChange(t.id);
-                  setFeedback(null);
-                  emitLines([]);
-                }}
-                disabled={submitting || (simulated && t.id !== 'entry')}
-                className={`py-2.5 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                aria-pressed={active}
+                title={simulated && t.id !== 'entry' && t.id !== 'hedge' ? 'Disponible al operar en real o desde los controles simulados' : undefined}
+                onClick={() => selectTool(t.id)}
+                disabled={submitting || (simulated && t.id !== 'entry' && t.id !== 'hedge')}
+                className={`py-2 px-1 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-cool-soft text-cool'
                     : 'text-muted hover:text-ink hover:bg-paper-2'
@@ -430,36 +439,57 @@ export function ActionWorkspace({
               </button>
             );
           })}
-        </div>
+        </div>}
 
-        <div className="p-3.5 space-y-3 text-xs">
-          {simulated && (
-            <p className="rounded-pill border border-rule bg-paper-3 px-3 py-2 leading-relaxed text-muted">
-              Simulación: la protección, recompras, cobertura y TP se crean al confirmar la entrada en la cartera virtual.
-              Para reducir o cerrar una posición simulada usa sus controles en Posiciones activas.
-            </p>
-          )}
-          {snapshot ? <EntryTicket symbol={symbol} livePrice={livePrice} priceTime={priceTime} snapshot={snapshot} clock={clock}
-            active={currentTab === 'entry'} pickedChartPrice={pickedChartPrice} publish={onEstimate}
-            occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}/> :
-            <p className="text-accent">Esperando la configuración del motor…</p>}
-          {feedback && (
-            <div
-              role="status"
-              className={`px-3 py-2.5 rounded-pill border flex items-start gap-2 ${
-                feedback.type === 'ok'
-                  ? 'bg-ok-soft border-ok text-ok'
-                  : 'bg-bad-soft border-bad text-bad'
-              }`}
-            >
-              {feedback.type === 'ok' ? (
-                <CheckCircle2 size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-              ) : (
-                <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <span className="leading-snug text-ink">{feedback.text}</span>
-            </div>
-          )}
+        {/* Boleta de Entrada con pie fijo siempre visible */}
+        {snapshot ? (
+          <EntryTicket
+            symbol={symbol}
+            livePrice={livePrice}
+            priceTime={priceTime}
+            snapshot={snapshot}
+            clock={clock}
+            active={currentTab === 'entry'}
+            pickedChartPrice={pickedChartPrice}
+            chartDraft={chartDraft}
+            clearChartDraft={clearChartDraft}
+            publish={onEstimate}
+            position={position}
+            onSwitchTab={onTabChange}
+            onCloseTarget={onCloseTarget}
+            occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}
+          />
+        ) : (
+          currentTab === 'entry' && (
+            <div className="p-3 text-xs text-accent">Esperando la configuración del motor…</div>
+          )
+        )}
+
+        {/* Herramientas secundarias (Proteger, Desmonte, Auto-TP) */}
+        {currentTab !== 'entry' && (
+          <div className="ticket-scroll-body terminal-scroll space-y-3 text-xs">
+            {simulated && (
+              <p className="rounded-pill border border-rule bg-paper-3 px-2.5 py-1.5 leading-relaxed text-muted">
+                Simulación: protección, recompras y TP se gestionan en la cartera virtual.
+              </p>
+            )}
+            {feedback && (
+              <div
+                role="status"
+                className={`px-3 py-2 rounded-pill border flex items-start gap-2 ${
+                  feedback.type === 'ok'
+                    ? 'bg-ok-soft border-ok text-ok'
+                    : 'bg-bad-soft border-bad text-bad'
+                }`}
+              >
+                {feedback.type === 'ok' ? (
+                  <CheckCircle2 size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <span className="leading-snug text-ink">{feedback.text}</span>
+              </div>
+            )}
 
           {/* ── TAB 2: PROTEGER POSICIÓN ── */}
           {currentTab === 'protect' && (
@@ -823,7 +853,8 @@ export function ActionWorkspace({
               </button>
             </div>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
     </>
