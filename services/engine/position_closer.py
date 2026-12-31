@@ -47,6 +47,8 @@ def owners(symbol):
     normal = set(p.get("recompra_order_ids", [])) | set(h.get("order_ids", []))
     normal.update(i for i in (tp.get("order_id"), h.get("tp_order_id")) if i)
     algos = {i for i in (p.get("protection_order_id"), h.get("sl_order_id")) if i}
+    from manual_exits import registry
+    algos.update(int(row["algo_id"]) for row in registry(symbol).values() if row["algo_id"])
     return p, h, tp, entries, normal, algos
 
 

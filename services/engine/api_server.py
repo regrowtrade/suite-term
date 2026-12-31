@@ -34,6 +34,7 @@ import simulator
 import display_reads
 import market_tolerance
 import exit_adjustment
+import manual_exits
 
 from config import (
     ENGINE_API_SECRET,
@@ -274,7 +275,7 @@ async def build_live_snapshot() -> dict:
             "openOrdersCount": 0,
         })
         entry[pos["side"].lower()] = pos
-        entry["unrealizedProfit"] = round(entry["unrealizedProfit"] + pos["unrealizedProfit"], 4)
+        entry["unrealizedProfit"] = round(entry["unrealizedProfit"] + pos["unrealizedProfit"], 8)
         entry["markPrice"] = pos["markPrice"]
 
     # Contar órdenes abiertas por símbolo
@@ -301,7 +302,9 @@ async def build_live_snapshot() -> dict:
                 "openOrdersCount": sum(o["symbol"] == sym for o in open_orders),
             }
 
+    registered = manual_exits.registry()
     for sym, item in by_symbol.items():
+        item["manual_exits"] = manual_exits.snapshot([a for a in algos if a.get("symbol") == sym], registered)
         if item["phase"] in ("PENDING_ENTRY", "REVIEW"):
             continue
         has_long = item["long"] is not None
@@ -456,6 +459,7 @@ async def lifespan(_app: FastAPI):
     _spawn(sync_worker_task())
     _spawn(telemetry_broadcaster_task())
     _spawn(simulation_task())
+    _spawn(manual_exits.reconcile_task())
 
     await event_bus.emit(
         "SYSTEM",
@@ -1401,6 +1405,8 @@ async def api_hedge_start(req: HedgeRequest):
         if is_dry_run_mode(DRY_RUN):
             return await simulator.start_virtual_hedge(plan, risk.account())
         async with position_order_locks[plan["symbol"]]:
+            if manual_exits.registry(plan["symbol"]):
+                raise ValueError("Revisa las salidas manuales antes de iniciar el desmonte.")
             existing = get_protection(plan["symbol"])
             if risk.held(plan["symbol"]) or (existing and existing["status"] == "ACTIVE"):
                 raise ValueError("Revisa el cierre pendiente.")
@@ -1619,16 +1625,26 @@ async def api_simulation_reset(req: SimulationResetRequest):
     }
 
 
-async def _adjust_exit(req):
+async def _adjust_exit(req, handler=exit_adjustment.adjust):
     try:
-        return await exit_adjustment.adjust(req)
+        return await handler(req)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:
         logger.exception("No se confirmó el ajuste de salida %s", req.symbol)
-        raise HTTPException(503, "Ajuste sin confirmar. Verifica la posición y las órdenes antes de repetir.") from exc
+        raise HTTPException(503, "Cambio sin confirmar o parcial. Verifica las órdenes en Binance antes de repetir.") from exc
+
+
+@app.post("/api/exits/manual/preview", dependencies=write)
+async def preview_manual(req: manual_exits.ManualExit):
+    return await _adjust_exit(req, manual_exits.manage)
+
+
+@app.post("/api/exits/manual/execute", dependencies=write)
+async def execute_manual(req: manual_exits.ConfirmManual):
+    return await _adjust_exit(req, manual_exits.manage)
 
 
 @app.post("/api/exits/preview", dependencies=write)

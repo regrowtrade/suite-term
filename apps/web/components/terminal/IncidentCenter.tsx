@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, ChevronRight, Info, ShieldAlert, X } from 'lucide-react';
 import { useEngine } from '@/app/hooks/useEngineStream';
+import { manualStopStatus } from '@/app/lib/engineClient';
 import { useSafetyAlerts } from './SafetyCenter';
 import { formatDuration, formatTimestamp, useNumberLocale } from '@/app/lib/financialFormatters';
 
@@ -117,6 +118,7 @@ export function IncidentCenter({
     if (safetyAlerts.fresh && snapshot) {
       for (const pos of snapshot.positions) {
         if (pos.phase === 'UNPROTECTED' && (pos.long || pos.short)) {
+          if (manualStopStatus(pos)==='full') continue;
           push({
             id: `unprotected-${pos.symbol}`,
             severity: 'CRITICAL',

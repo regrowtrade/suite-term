@@ -29,6 +29,13 @@ def init_db():
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
+            CREATE TABLE IF NOT EXISTS manual_exits (
+                client_id TEXT PRIMARY KEY, account TEXT NOT NULL, symbol TEXT NOT NULL,
+                direction TEXT NOT NULL, role TEXT NOT NULL, algo_id TEXT, active INTEGER DEFAULT 1
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS manual_by_account ON manual_exits(account, symbol, active)")
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS active_hedges (
                 symbol TEXT PRIMARY KEY,
                 lado TEXT NOT NULL,

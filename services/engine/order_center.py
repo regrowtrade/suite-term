@@ -14,6 +14,7 @@ from fastapi import HTTPException
 import binance_service as exchange
 import database as db
 import risk_manager as risk
+import manual_exits
 from config import BINANCE_CONFIGURED, DRY_RUN
 
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
@@ -26,6 +27,8 @@ ROLE_LABELS = {
     "hedge_tp": "TP de desmonte",
     "hedge_sl": "SL de desmonte",
     "tp": "Auto-TP",
+    "manual_tp": "TP manual",
+    "manual_sl": "SL manual",
     "external": "Externa",
     "unknown": "Propia sin clasificar",
 }
@@ -242,10 +245,20 @@ def classify_orders(symbol, open_orders, open_algos, history_orders, history_alg
             raise RuntimeError("Respuesta de órdenes sin confirmar.")
         return [_order_item(raw, normalized, order_roles, order_clients) for raw in items]
 
+    registered = manual_exits.registry(normalized, history=True)
+
     def algos(items):
         if not isinstance(items, list):
             raise RuntimeError("Respuesta de órdenes condicionales sin confirmar.")
-        return [_algo_item(raw, normalized, algo_roles, algo_clients) for raw in items]
+        result = []
+        for raw in items:
+            item = _algo_item(raw, normalized, algo_roles, algo_clients)
+            record = manual_exits.owned(raw, registered)
+            if record:
+                role = "manual_" + record["role"]
+                item.update(owner="own", role=role, role_label=ROLE_LABELS[role])
+            result.append(item)
+        return result
 
     open_items = orders(open_orders)
     algo_items = algos(open_algos)

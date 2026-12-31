@@ -279,7 +279,8 @@ async def place_protection(symbol: str, direction: str, entry_price: float,
                     entry_price != authorized["entry_price"] or entry_qty != authorized["entry_qty"]):
                 raise ValueError("Cambió la posición. Revisa de nuevo la protección.")
         if not entry_request_id:
-            if await async_open_algos(symbol):
+            from manual_exits import registry
+            if registry(symbol) or await async_open_algos(symbol):
                 raise ValueError("Hay órdenes condicionales abiertas. Revisa su compatibilidad en Binance.")
             if num_recompras and risk.paused("entries"):
                 raise ValueError("Entradas pausadas. Solicita una protección sin recompras.")

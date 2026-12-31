@@ -37,6 +37,7 @@ interface ActionWorkspaceProps {
   onTabChange: (tab: WorkspaceTab) => void;
   position: PositionGroup | null;
   onCloseTarget?: (target: SafetyTarget) => void;
+  onManual?: () => void;
   onPreviewLinesChange: (lines: ChartPriceLineSpec[]) => void;
   onEstimate: (plan: EntryEstimate | null) => void;
   clock: number;
@@ -110,6 +111,7 @@ export function ActionWorkspace({
   onTabChange,
   position,
   onCloseTarget,
+  onManual,
   onPreviewLinesChange,
   onEstimate,
   clock,
@@ -457,6 +459,7 @@ export function ActionWorkspace({
             position={position}
             onSwitchTab={onTabChange}
             onCloseTarget={onCloseTarget}
+            onManual={onManual}
             occupied={!!position || !!snapshot.working_entries?.some(e => e.symbol === symbol)}
           />
         ) : (

@@ -42,6 +42,7 @@ type Props = {
   position?: PositionGroup | null;
   onSwitchTab?: (tab: WorkspaceTab) => void;
   onCloseTarget?: (target: SafetyTarget) => void;
+  onManual?: () => void;
   publish: (plan: EntryEstimate | null) => void;
 };
 
@@ -102,7 +103,7 @@ function validatePlan(plan: EntryEstimate, inputs: EntryInputs) {
 type Submit = (plan: EntryPlanPreview, now: number) => Promise<void>;
 
 export function EntryTicket({
-  symbol, livePrice, priceTime, pickedChartPrice, chartDraft, clearChartDraft, occupied, active, snapshot, clock, position, onSwitchTab, onCloseTarget, publish,
+  symbol, livePrice, priceTime, pickedChartPrice, chartDraft, clearChartDraft, occupied, active, snapshot, clock, position, onSwitchTab, onCloseTarget, onManual, publish,
 }: Props) {
   const { engineOnline, refreshSnapshot } = useEngine();
   const [localeMode] = useNumberLocale();
@@ -737,7 +738,8 @@ export function EntryTicket({
               <span className="text-muted">Nueva entrada bloqueada</span>
             </div>
             <div className="flex flex-wrap gap-1">
-              {!snapshot.dry_run && !position.protection && singleLeg && onSwitchTab && (
+              {singleLeg && onManual && <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={onManual}>TP / SL</button>}
+              {!snapshot.dry_run && !position.manual_exits?.length && !position.protection && singleLeg && onSwitchTab && (
                 <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={() => onSwitchTab('protect')}>
                   Proteger
                 </button>
@@ -747,7 +749,7 @@ export function EntryTicket({
                   Desmonte
                 </button>
               )}
-              {!snapshot.dry_run && singleLeg && onSwitchTab && (
+              {!snapshot.dry_run && !position.manual_exits?.length && singleLeg && onSwitchTab && (
                 <button type="button" className="btn-quiet min-h-6 px-2 text-[10px]" onClick={() => onSwitchTab('tp')}>
                   Auto-TP
                 </button>

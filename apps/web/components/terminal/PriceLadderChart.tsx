@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DrawingEditor } from './DrawingEditor';
 import { roundLevel, type PositionDrawing } from './chartPosition';
 import { ChartExitReview, type ExitLevel } from './ChartExitReview';
+import type { ManualOrder } from '@/app/lib/engineClient';
 import { usePageVisible } from '@/app/hooks/usePanelRead';
 import {
   createChart,
@@ -50,6 +51,10 @@ export type PriceLineRole = 'ok' | 'bad' | 'accent' | 'cool' | 'muted';
 export type PriceLineBasis = 'confirmed' | 'planned' | 'unverified';
 export type PriceLineGroup = 'position' | 'order' | 'rebuy' | 'coverage' | 'tp' | 'liquidation' | 'plan' | 'external';
 type LevelPanel = 'positions' | 'open' | 'conditional' | 'simulation';
+type DraggableExit = ExitLevel | {
+  manual: ManualOrder; role: 'manual_sl' | 'manual_tp'; order_id: string; previous: string;
+  entry: number; quantity: number; direction: ManualOrder['direction'];
+};
 
 export interface ChartPriceLineSpec {
   price: number;
@@ -61,7 +66,8 @@ export interface ChartPriceLineSpec {
   lineWidth?: 1 | 2;
   panel?: LevelPanel;
   pnl?: number;
-  exit?: ExitLevel;
+  exit?: DraggableExit;
+  manualEntry?: boolean;
 }
 
 interface PriceLadderChartProps {
@@ -75,6 +81,7 @@ interface PriceLadderChartProps {
   onSelectPrice?: (price: number) => void;
   onInspect?: (panel: LevelPanel) => void;
   onExitRefresh?: () => void;
+  onManual?: (order?:ManualOrder, price?:number) => void;
   wallet?: number | null;
   riskPct?: number;
   onPrepare?: (drawing: PositionDrawing, risk: number) => void;
@@ -257,6 +264,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   onSelectPrice,
   onInspect,
   onExitRefresh,
+  onManual,
   wallet = null,
   riskPct = 1,
   onPrepare,
@@ -346,13 +354,17 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const [chartTickSize, setChartTickSize] = useState<string | null>(null);
   const [exitReview,setExitReview] = useState<{level:ExitLevel; price:number} | null>(null);
   const [exitGhost,setExitGhost] = useState<{y:number; price:number; label:string; pnl:number} | null>(null);
-  const exitDrag = useRef<{level:ExitLevel; pointer:number; start:number; offset:number; price?:number} | null>(null);
+  const exitDrag = useRef<{level:DraggableExit; pointer:number; start:number; offset:number; price?:number} | null>(null);
   const movedExit = useRef(false);
   const cancelExitDrag = () => {
     exitDrag.current=null;
     setExitGhost(null);
   };
-  function startExitDrag(event:React.PointerEvent<HTMLButtonElement>, level?:ExitLevel) {
+  function openExit(level:DraggableExit, price:number) {
+    if ('manual' in level) onManual?.(level.manual,price);
+    else setExitReview({level,price});
+  }
+  function startExitDrag(event:React.PointerEvent<HTMLButtonElement>, level?:DraggableExit) {
     movedExit.current=false;
     if (!level || event.button!==0 || !event.isPrimary || !chartTickSize || activeTool!=='cursor' || event.shiftKey) return;
     const y=seriesRef.current?.priceToCoordinate(Number(level.previous));
@@ -1418,12 +1430,13 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                     onPointerUp={e=>{
                       const drag=exitDrag.current;
                       if (!drag || e.pointerId!==drag.pointer) return;
-                      if (drag.price && drag.price!==Number(drag.level.previous)) setExitReview({level:drag.level,price:drag.price});
+                      if (drag.price && drag.price!==Number(drag.level.previous)) openExit(drag.level,drag.price);
                       cancelExitDrag();
                     }}
                     onClick={() => {
                       if (movedExit.current) { movedExit.current=false; return; }
-                      if (exit) { setExitReview({level:exit,price:level.price}); return; }
+                      if (exit) { openExit(exit,level.price); return; }
+                      if (level.manualEntry && onManual) { onManual(); return; }
                       if (!panel) return;
                       setMaximized(false);
                       onInspect?.(panel);
@@ -1433,6 +1446,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
                     {level.pnl != null && <span className={`measured ${level.pnl < 0 ? 'text-bad' : level.pnl > 0 ? 'text-ok' : 'text-ink'}`}>
                       {formatPnL(level.pnl, { digits: 2, mode: localeMode, unit: 'USDT' })}
                     </span>}
+                    {level.manualEntry && <span className="text-cool">TP / SL</span>}
                     <span className="measured">{price}</span>
                   </button>
                 );
@@ -1443,7 +1457,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             <span>{exitGhost.label} → {formatPrice(exitGhost.price,{tickSize:chartTickSize,mode:localeMode})} · Bruto {formatPnL(exitGhost.pnl,{unit:'USDT',mode:localeMode,digits:3})}</span>
           </div>}
           {exitReview && chartTickSize && <ChartExitReview level={exitReview.level} proposed={exitReview.price} tick={chartTickSize}
-            current={filteredPriceLines.some(({exit})=>exit && exit.context===exitReview.level.context &&
+            current={filteredPriceLines.some(({exit})=>exit && !('manual' in exit) && exit.context===exitReview.level.context &&
               exit.order_id===exitReview.level.order_id && exit.role===exitReview.level.role &&
               exit.direction===exitReview.level.direction && exit.previous===exitReview.level.previous &&
               exit.entry===exitReview.level.entry && exit.quantity===exitReview.level.quantity && exit.dry_run===exitReview.level.dry_run)}

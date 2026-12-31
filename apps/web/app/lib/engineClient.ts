@@ -116,6 +116,7 @@ export type OperationalPhase =
   | 'DISMANTLING';
 
 export interface PositionGroup {
+  manual_exits?: ManualOrder[];
   symbol: string;
   long: BinancePositionLeg | null;
   short: BinancePositionLeg | null;
@@ -132,7 +133,56 @@ export interface PositionGroup {
 
 export type OrderRole =
   | 'entry' | 'rebuy' | 'coverage' | 'grid' | 'hedge_tp' | 'hedge_sl'
-  | 'tp' | 'external' | 'unknown';
+  | 'tp' | 'manual_tp' | 'manual_sl' | 'external' | 'unknown';
+
+export interface ManualOrder {
+  id: string;
+  direction: 'LONG' | 'SHORT';
+  role: 'tp' | 'sl';
+  price: string;
+  quantity: string;
+  working_type: 'MARK_PRICE' | 'CONTRACT_PRICE';
+}
+
+export function manualStopStatus(pos: PositionGroup) {
+  const leg = pos.long ?? pos.short;
+  if (pos.phase !== 'UNPROTECTED' || !leg || (pos.long && pos.short)) return null;
+  const stops = pos.manual_exits?.filter(order=>order.role==='sl') ?? [];
+  if (!stops.length) return null;
+  if (stops.length!==1 || stops[0].direction!==leg.side) return 'review';
+  const size = Number(stops[0].quantity);
+  if (size===Math.abs(leg.amount) && size>0) return 'full';
+  return size>0 && size<Math.abs(leg.amount) ? 'partial' : 'review';
+}
+
+export interface ManualLevel {
+  unit: 'price' | 'pct' | 'usdt' | 'be' | 'fees' | 'cancel';
+  value?: string;
+  order_id?: string;
+}
+
+export interface ManualRequest {
+  symbol: string;
+  direction: ManualOrder['direction'];
+  dry_run: boolean;
+  percent: 25 | 50 | 75 | 100;
+  working_type: ManualOrder['working_type'];
+  tp?: ManualLevel;
+  sl?: ManualLevel;
+}
+
+export interface ManualPlan {
+  plan_id: string;
+  expires_at: number;
+  symbol: string;
+  direction: ManualOrder['direction'];
+  dry_run: boolean;
+  entry: string;
+  size: string;
+  changes: (Pick<ManualOrder, 'quantity' | 'role' | 'price' | 'working_type'> & {
+    id: string | null; action: 'create' | 'replace' | 'cancel'; pnl: string | null;
+  })[];
+}
 
 export interface SymbolOrder {
   kind: 'order' | 'algo';
@@ -721,6 +771,10 @@ export const engineApi = {
     request<MarketQuotesResponse>(`api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`, { signal }),
   getSymbolOrders: (symbol: string, signal?: AbortSignal) =>
     request<SymbolOrdersResponse>(`api/orders/${encodeURIComponent(symbol)}`, { signal }),
+  previewManual: (payload: ManualRequest, ctx: string) =>
+    request<ManualPlan>('api/exits/manual/preview', write(ctx, payload)),
+  executeManual: (payload: ManualRequest & {plan_id: string}, ctx: string) =>
+    request<{ok: boolean; symbol: string; dry_run: boolean}>('api/exits/manual/execute', write(ctx, payload)),
   previewExit: (payload: ExitMove, ctx: string) =>
     request<ExitPreview>('api/exits/preview', write(ctx, payload)),
   executeExit: (payload: ExitMove & {plan_id: string}, ctx: string) =>

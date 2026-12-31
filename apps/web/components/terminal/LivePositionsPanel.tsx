@@ -12,11 +12,11 @@ import {
   AlertTriangle,
   ArrowUpDown,
   Columns3,
+  Ellipsis,
 } from 'lucide-react';
-import { ExitStrategy, PositionGroup, SafetyTarget, engineApi } from '@/app/lib/engineClient';
+import { ExitStrategy, PositionGroup, SafetyTarget, engineApi, manualStopStatus } from '@/app/lib/engineClient';
 import { useEngine } from '@/app/hooks/useEngineStream';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
-import { amount } from './EntrySummary';
 import { formatLeverage, formatPercentage, formatPnL, formatPrice, formatQuantity, useNumberLocale } from '@/app/lib/financialFormatters';
 
 type PositionLeg = NonNullable<PositionGroup['long']>;
@@ -28,6 +28,7 @@ interface LivePositionsPanelProps {
   selectedSymbol: string;
   onSelectSymbol: (symbol: string) => void;
   onAction: (symbol: string, tab: WorkspaceTab) => void;
+  onManual: (pos: PositionGroup) => void;
   embedded?: boolean;
 }
 
@@ -53,7 +54,7 @@ const COL_STORAGE = 'regrow.terminal.posCols.v1';
 const DEFAULT_COLS: Record<ColumnKey, boolean> = {
   entry: true,
   mark: true,
-  exposure: true,
+  exposure: false,
   liq: false,
   protection: true,
 };
@@ -62,7 +63,7 @@ const COL_LABELS: Record<ColumnKey, string> = {
   mark: 'Mark',
   exposure: 'Exposición B/N',
   liq: 'Liquidación',
-  protection: 'Protección / TP',
+  protection: 'Estado de protección',
 };
 
 function readColumns(): Record<ColumnKey, boolean> {
@@ -142,6 +143,7 @@ export function LivePositionsPanel({
   selectedSymbol,
   onSelectSymbol,
   onAction,
+  onManual,
   embedded = false,
 }: LivePositionsPanelProps) {
   const [localeMode] = useNumberLocale();
@@ -190,7 +192,8 @@ export function LivePositionsPanel({
       if (filter === 'long') return !!pos.long && !pos.short;
       if (filter === 'short') return !!pos.short && !pos.long;
       if (filter === 'hedged') return !!(pos.long && pos.short);
-      if (filter === 'attention') return pos.phase === 'REVIEW' || pos.phase === 'UNPROTECTED';
+      if (filter === 'attention') return pos.phase === 'REVIEW' ||
+        (pos.phase === 'UNPROTECTED' && manualStopStatus(pos)!=='full');
       return true;
     });
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -241,9 +244,9 @@ export function LivePositionsPanel({
 
   return (
     <>
-      <div className={embedded ? 'overflow-hidden' : 'console-panel overflow-hidden'}>
+      <div className={embedded ? 'position-panel' : 'console-panel overflow-hidden'}>
         <div className={embedded ? 'position-tools' : 'px-3 py-2 bg-paper-2 border-b border-rule flex flex-wrap items-center justify-between gap-1.5'}>
-          <div className={embedded && !simulated ? 'sr-only' : 'flex items-center gap-1.5'}>
+          <div className={embedded ? 'sr-only' : 'flex items-center gap-1.5'}>
             <h2 className="text-xs font-medium text-ink">{simulated ? 'Posiciones simuladas' : 'Posiciones activas'}</h2>
             <span className="chip measured py-0 px-1.5 text-[10px]">{fresh ? snapshot.active_counts.positions : '—'}</span>
             {simulated && <span className="chip chip-accent py-0 px-1.5 text-[10px]">Virtual</span>}
@@ -369,8 +372,8 @@ export function LivePositionsPanel({
         ) : visiblePositions.length === 0 ? (
           <p className="p-4 text-xs text-muted">Ninguna posición coincide con el filtro activo.</p>
         ) : (
-          <div className="overflow-x-auto terminal-scroll">
-            <table className="w-full border-collapse text-[11px]" aria-label="Tabla de posiciones abiertas">
+          <div className="position-scroll terminal-scroll">
+            <table className="position-table w-full border-collapse" aria-label="Tabla de posiciones abiertas">
               <thead className="sticky top-0 z-10 bg-paper-3 border-b border-rule text-[10px] text-muted">
                 <tr>
                   <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">
@@ -378,7 +381,7 @@ export function LivePositionsPanel({
                       Símbolo <ArrowUpDown size={10} aria-hidden="true" />
                     </button>
                   </th>
-                  {cols.entry && <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">Patas / Entrada</th>}
+                  {cols.entry && <><th>Tamaño</th><th>Entrada</th></>}
                   {cols.mark && <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Mark</th>}
                   {cols.exposure && (
                     <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">
@@ -390,10 +393,11 @@ export function LivePositionsPanel({
                   {cols.liq && <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Liq.</th>}
                   <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">
                     <button type="button" onClick={() => toggleSort('pnl')} className="inline-flex items-center gap-0.5 cursor-pointer hover:text-ink">
-                      PnL <ArrowUpDown size={10} aria-hidden="true" />
+                        PnL (USDT) / ROI <ArrowUpDown size={10} aria-hidden="true" />
                     </button>
                   </th>
-                  {cols.protection && <th className="py-1 px-1.5 text-left font-medium whitespace-nowrap">Estado / TP</th>}
+                  {cols.protection && <th>Estado</th>}
+                  <th>TP / SL</th>
                   <th className="py-1 px-1.5 text-right font-medium whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
@@ -405,6 +409,15 @@ export function LivePositionsPanel({
                   const isBusy = busySymbol === pos.symbol;
                   const exp = legExposure(pos);
                   const twoLegs = !!(pos.long && pos.short);
+                  const legs = [pos.long, pos.short].filter((l): l is PositionLeg => !!l);
+                  const margin = legs.reduce((sum,l)=>sum+Math.abs(l.amount)*l.entryPrice/(l.leverage || pos.leverage || 0),0);
+                  const roi = margin>0 && Number.isFinite(margin) ? pnl/margin*100 : null;
+                  const manual = pos.manual_exits ?? [];
+                  const sl = manualStopStatus(pos);
+                  const fullStop = sl==='full';
+                  const status = !fresh ? 'Sin verificar' : sl==='review' ? 'Revisar SL' : sl ? fullStop ? 'SL activo' : 'SL parcial'
+                    : pos.phase==='PROTECTED' ? 'Protegida' : pos.phase==='REVIEW' ? 'Revisar' : meta.label;
+                  const price = (value: number|string|null) => formatPrice(value,{mode:localeMode,maxDigits:10});
                   const hedgeSpread = twoLegs && pos.long && pos.short
                     ? (Math.abs(pos.long.entryPrice - pos.short.entryPrice) /
                         Math.max(pos.long.entryPrice, pos.short.entryPrice)) * 100
@@ -416,100 +429,85 @@ export function LivePositionsPanel({
                     <tr
                       key={pos.symbol}
                       onClick={() => onSelectSymbol(pos.symbol)}
-                      className={`cursor-pointer border-l-2 align-top transition-colors ${
+                      className={`cursor-pointer border-l-2 transition-colors ${
                         isSelected
                           ? 'border-l-cool bg-cool-soft/25'
                           : 'border-l-transparent bg-paper-2 hover:bg-paper'
                       }`}
                     >
-                      <td className="py-1.5 px-1.5 whitespace-nowrap">
+                      <td className="position-pair">
                         <div className="flex items-center gap-1">
+                          {legs.map(l=><span key={l.side} className={l.side==='LONG'?'text-ok':'text-bad'}>{l.side[0]}</span>)}
                           <button type="button" className="measured text-xs text-ink hover:text-cool cursor-pointer font-medium"
                             aria-label={`Ver gráfico de ${pos.symbol}`}>{pos.symbol}</button>
                           {pos.leverage && <span className="chip measured py-0 px-1 text-[9px]">{formatLeverage(pos.leverage)}</span>}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                          <span className={`chip py-0 px-1.5 text-[10px] ${fresh ? meta.chipClass : 'chip-accent'}`}>
-                            {fresh ? (simulated && pos.phase === 'PROTECTED' ? 'Sim.' : meta.label) : 'Último estado'}
-                          </span>
-                          {twoLegs && hedgeSpread !== null && (
-                            <span className="measured text-[10px] text-muted" title="Diferencia entre entradas LONG y SHORT">
-                              Δ {formatPercentage(hedgeSpread, { digits: 2, mode: localeMode })}
-                            </span>
-                          )}
-                        </div>
                       </td>
 
-                      {cols.entry && (
-                        <td className="py-1.5 px-1.5">
-                          <div className="space-y-0.5">
-                            {pos.long && (
-                              <div className="flex items-center gap-1 whitespace-nowrap">
-                                <span className="chip chip-ok py-0 px-1 text-[9px]">L</span>
-                                <span className="measured text-ink">
-                                  {formatQuantity(pos.long.amount, { mode: localeMode })} @ {formatPrice(pos.long.entryPrice, { mode: localeMode })}
-                                </span>
-                                {twoLegs && (
-                                  <span className={`measured text-[10px] ${pos.long.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                                    ({formatPnL(pos.long.unrealizedProfit, { digits: 2, mode: localeMode })})
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            {pos.short && (
-                              <div className="flex items-center gap-1 whitespace-nowrap">
-                                <span className="chip chip-bad py-0 px-1 text-[9px]">S</span>
-                                <span className="measured text-ink">
-                                  {formatQuantity(pos.short.amount, { mode: localeMode })} @ {formatPrice(pos.short.entryPrice, { mode: localeMode })}
-                                </span>
-                                {twoLegs && (
-                                  <span className={`measured text-[10px] ${pos.short.unrealizedProfit >= 0 ? 'text-ok' : 'text-bad'}`}>
-                                    ({formatPnL(pos.short.unrealizedProfit, { digits: 2, mode: localeMode })})
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            {!pos.long && !pos.short && <span className="text-muted">—</span>}
-                          </div>
-                        </td>
-                      )}
+                      {cols.entry && <>
+                        <td data-label="Tamaño">{legs.map(l=><div key={l.side}>{twoLegs && `${l.side[0]} `}{formatQuantity(l.amount,{mode:localeMode})}</div>)}</td>
+                        <td data-label="Entrada">{legs.map(l=><div key={l.side}>{price(l.entryPrice)}</div>)}</td>
+                      </>}
 
                       {cols.mark && (
-                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap measured text-ink-2">
-                          {fresh && pos.markPrice != null ? formatPrice(pos.markPrice, { mode: localeMode }) : '—'}
+                        <td data-label="Mark">
+                          {fresh ? price(pos.markPrice) : '—'}
                         </td>
                       )}
 
                       {cols.exposure && (
-                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
-                          <div className="measured text-ink">
-                            {fresh && exp.gross != null ? `${amount(exp.gross, 2)}` : '—'}
-                          </div>
-                          <div className="measured text-[10px] text-muted">
-                            {fresh && exp.net != null ? `${exp.net > 0 ? '+' : ''}${amount(exp.net, 2)}` : '—'}
-                          </div>
+                        <td data-label="Exp. B/N">
+                          {fresh && exp.gross != null ? `${formatQuantity(exp.gross,{mode:localeMode,maxDigits:2})} / ${formatPnL(exp.net,{mode:localeMode})}` : '—'}
                         </td>
                       )}
 
                       {cols.liq && (
-                        <td className="py-1.5 px-1.5 text-right whitespace-nowrap measured text-muted">
+                        <td data-label="Liq.">
                           {[pos.long, pos.short].filter((l): l is PositionLeg => !!l).map((l) => (
                             <div key={l.side}>
-                              {l.side[0]}: {l.liquidationPrice != null && l.liquidationPrice > 0 ? amount(l.liquidationPrice, 4) : '—'}
+                              {l.side[0]}: {l.liquidationPrice != null && l.liquidationPrice > 0 ? price(l.liquidationPrice) : '—'}
                             </div>
                           ))}
                         </td>
                       )}
 
-                      <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
+                      <td className="position-pnl" title="PnL en USDT · ROI estimado sobre margen inicial a precio de entrada">
                         <span className={`measured text-xs font-medium ${pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-muted'}`}>
-                          {fresh && (pos.long || pos.short) && Number.isFinite(pnl) ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '—'}
+                          {fresh && legs.length>0 ? formatPnL(pnl,{mode:localeMode,digits:5}) : '—'}
+                          {fresh && roi!=null && <small> {formatPercentage(roi,{mode:localeMode,digits:2})}</small>}
                         </span>
-                        {twoLegs && <div className="text-[9px] text-muted">L+S</div>}
                       </td>
 
-                      {cols.protection && (
-                        <td className="py-1.5 px-1.5 max-w-[175px]">
+                      {cols.protection && <td className="position-state" onClick={e=>e.stopPropagation()}>
+                        <button type="button" popoverTarget={`manage-${pos.symbol}`}
+                          className={`chip ${!fresh ? 'chip-accent' : sl ? fullStop?'chip-ok':'chip-accent' : meta.chipClass}`}>
+                          {status}{pos.protection?.exit_strategy?.reason && ' ⚠'}
+                        </button>
+                      </td>}
+                      <td className="position-levels" onClick={e=>e.stopPropagation()}>
+                        {legs.length===1 && <button type="button" disabled={!fresh || isBusy}
+                          aria-label={`TP / SL de ${pos.symbol}`} onClick={()=>onManual(pos)}>
+                          {manual.length ? (['tp','sl'] as const).map(role=>{
+                            const row=manual.find(o=>o.role===role);
+                            return <span key={role} className={role==='tp'?'text-ok':'text-bad'}>{row ? price(row.price) : `+ ${role.toUpperCase()}`}</span>;
+                          }) : pos.protection || pos.tp ? 'Ver TP / SL' : '+ TP / SL'}
+                        </button>}
+                        {twoLegs && <button type="button" popoverTarget={`manage-${pos.symbol}`}>Desmonte</button>}
+                      </td>
+                      <td className="position-commands" onClick={e=>e.stopPropagation()}>
+                        {legs.length>0 && <button type="button" disabled={!fresh || isBusy} className="text-ink-2 hover:text-bad"
+                          onClick={()=>onCloseTarget({scope:'SYMBOL',symbol:pos.symbol})}>{twoLegs?'Cerrar L+S':'Cerrar'}</button>}
+                        <button type="button" aria-label={`Gestionar ${pos.symbol}`} title="Detalles y cierres parciales"
+                          popoverTarget={`manage-${pos.symbol}`}><Ellipsis size={16}/></button>
+                        <div id={`manage-${pos.symbol}`} popover="auto" className="position-actions text-left"
+                          onClick={event => {
+                            if ((event.target as Element).closest('button')) event.currentTarget.hidePopover();
+                          }}>
+                          <div className="flex items-center justify-between gap-4 text-xs">
+                            <span className="measured text-ink">{pos.symbol} · {status}</span>
+                            <button type="button" className="text-muted cursor-pointer">Volver</button>
+                          </div>
+                          {twoLegs && <p>Δ entradas {formatPercentage(hedgeSpread,{mode:localeMode})} · {legs.map(l=>`${l.side} ${formatPnL(l.unrealizedProfit,{digits:5,mode:localeMode})}`).join(' / ')}</p>}
                           <div className="space-y-0.5 text-[10px] text-muted leading-snug">
                             {pos.protection && (
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -540,20 +538,6 @@ export function LivePositionsPanel({
                                 Cerrando <strong className="measured uppercase">{pos.hedge.lado}</strong> · <strong className="measured text-cool">{filledOrders}/{totalOrders}</strong> · SL <strong className={`measured ${fresh && pos.hedge.sl_confirmed ? 'text-ok' : 'text-accent'}`}>{pos.hedge.sl_price ?? 'N/A'}</strong>
                               </div>
                             )}
-                          </div>
-                        </td>
-                      )}
-
-                      <td className="py-1.5 px-1.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <button type="button" className="text-xs cursor-pointer text-cool hover:underline py-1"
-                          popoverTarget={`manage-${pos.symbol}`}>Gestionar</button>
-                        <div id={`manage-${pos.symbol}`} popover="auto" className="position-actions"
-                          onClick={event => {
-                            if ((event.target as Element).closest('button')) event.currentTarget.hidePopover();
-                          }}>
-                          <div className="flex items-center justify-between gap-4 text-xs">
-                            <span className="measured text-ink">{pos.symbol}</span>
-                            <button type="button" className="text-muted cursor-pointer">Volver</button>
                           </div>
                           {[pos.long, pos.short].map((leg) => leg && (
                             <div key={leg.side} className="flex items-center justify-end gap-0.5">
@@ -600,7 +584,7 @@ export function LivePositionsPanel({
 
                             {!simulated ? (
                               <fieldset disabled={!fresh} className="flex items-center justify-end gap-1">
-                                {pos.phase === 'UNPROTECTED' && (
+                                {pos.phase === 'UNPROTECTED' && !manual.length && (
                                   <button type="button" onClick={() => onAction(pos.symbol, 'protect')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
                                     <Shield size={10} aria-hidden="true" /> Proteger
                                   </button>
@@ -610,7 +594,7 @@ export function LivePositionsPanel({
                                     <Layers size={10} aria-hidden="true" /> Desmonte
                                   </button>
                                 )}
-                                {(pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
+                                {!manual.length && (pos.phase === 'UNPROTECTED' || pos.phase === 'PROTECTED') && (
                                   <button type="button" onClick={() => onAction(pos.symbol, 'tp')} className="btn-quiet min-h-5 px-1.5 text-[10px] leading-none">
                                     <Target size={10} className="text-cool" aria-hidden="true" /> TP
                                   </button>
