@@ -2,6 +2,9 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DrawingEditor } from './DrawingEditor';
+import { ChartLegend, IndicatorDialog, type LegendSources } from './ChartIndicators';
+import { IND_STORAGE_KEY, candleEnd, parseStudies, type IndicatorPrefs, type Study } from './chartStudies';
+import { ChartNavigation } from './ChartNavigation';
 import { roundLevel, type PositionDrawing } from './chartPosition';
 import { ChartExitReview, type ExitLevel } from './ChartExitReview';
 import type { ManualOrder } from '@/app/lib/engineClient';
@@ -13,6 +16,8 @@ import {
   HistogramSeries,
   LineSeries,
   ColorType,
+  CrosshairMode,
+  PriceScaleMode,
   LineStyle,
   IChartApi,
   ISeriesApi,
@@ -90,8 +95,20 @@ interface PriceLadderChartProps {
 
 const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d', '1w', '1M'] as const;
 const INTRADAY_VWAP_MAX_SEC = 14400;
-const IND_STORAGE_KEY = 'regrow.terminal.indicators.v1';
 const TF_STORAGE_KEY = 'regrow.terminal.timeframe.v1';
+const CURSOR_KEY = 'regrow.terminal.chartCursor';
+const CURSORS = [
+  [CrosshairMode.Normal, 'Cruceta libre'],
+  [CrosshairMode.MagnetOHLC, 'Imán OHLC'],
+  [CrosshairMode.Hidden, 'Flecha'],
+] as const;
+
+function readCursor(): CrosshairMode {
+  try {
+    const saved = Number(localStorage.getItem(CURSOR_KEY));
+    return CURSORS.find(([id]) => id === saved)?.[0] ?? CrosshairMode.Normal;
+  } catch { return CrosshairMode.Normal; }
+}
 const GROUPS_STORAGE_KEY = 'regrow.terminal.levelGroups.v1';
 
 const GROUP_LABELS: Record<PriceLineGroup, string> = {
@@ -159,55 +176,11 @@ function readTimeframe(): (typeof INTERVALS)[number] {
   }
 }
 
-interface IndicatorPrefs {
-  volume: boolean;
-  ema: boolean;
-  emaPeriod: number;
-  sma: boolean;
-  smaPeriod: number;
-  emaCross: boolean;
-  boll: boolean;
-  bollPeriod: number;
-  bollStd: number;
-  vwap: boolean;
-  showLevels: boolean;
-}
-
-const DEFAULT_IND: IndicatorPrefs = {
-  volume: true,
-  ema: false,
-  emaPeriod: 20,
-  sma: false,
-  smaPeriod: 50,
-  emaCross: false,
-  boll: false,
-  bollPeriod: 20,
-  bollStd: 3,
-  vwap: false,
-  showLevels: true,
-};
-
 function readIndicatorPrefs(): IndicatorPrefs {
-  if (typeof window === 'undefined') return DEFAULT_IND;
   try {
-    const raw = window.localStorage.getItem(IND_STORAGE_KEY);
-    if (!raw) return DEFAULT_IND;
-    const parsed = JSON.parse(raw);
-    return {
-      volume: typeof parsed.volume === 'boolean' ? parsed.volume : DEFAULT_IND.volume,
-      ema: typeof parsed.ema === 'boolean' ? parsed.ema : DEFAULT_IND.ema,
-      emaPeriod: typeof parsed.emaPeriod === 'number' && parsed.emaPeriod >= 2 && parsed.emaPeriod <= 200 ? parsed.emaPeriod : DEFAULT_IND.emaPeriod,
-      sma: typeof parsed.sma === 'boolean' ? parsed.sma : DEFAULT_IND.sma,
-      smaPeriod: typeof parsed.smaPeriod === 'number' && parsed.smaPeriod >= 2 && parsed.smaPeriod <= 200 ? parsed.smaPeriod : DEFAULT_IND.smaPeriod,
-      emaCross: typeof parsed.emaCross === 'boolean' ? parsed.emaCross : DEFAULT_IND.emaCross,
-      boll: typeof parsed.boll === 'boolean' ? parsed.boll : DEFAULT_IND.boll,
-      bollPeriod: typeof parsed.bollPeriod === 'number' && parsed.bollPeriod >= 5 && parsed.bollPeriod <= 100 ? parsed.bollPeriod : DEFAULT_IND.bollPeriod,
-      bollStd: typeof parsed.bollStd === 'number' && parsed.bollStd >= 1 && parsed.bollStd <= 5 ? parsed.bollStd : DEFAULT_IND.bollStd,
-      vwap: typeof parsed.vwap === 'boolean' ? parsed.vwap : DEFAULT_IND.vwap,
-      showLevels: typeof parsed.showLevels === 'boolean' ? parsed.showLevels : DEFAULT_IND.showLevels,
-    };
+    return parseStudies(window.localStorage.getItem(IND_STORAGE_KEY));
   } catch {
-    return DEFAULT_IND;
+    return parseStudies(null);
   }
 }
 
@@ -233,6 +206,12 @@ function resolveTokenColor(varName: string): string {
 }
 
 function readChartPalette() {
+  if (document.documentElement.dataset.mode !== 'light') {
+    return {
+      paper3: '#17171f', muted: '#929bab', rule: '#343641', cool: '#4d91ff',
+      ok: 'rgb(14, 203, 129)', bad: 'rgb(246, 70, 93)', accent: '#f7c74f', ink2: '#e0e3ea',
+    };
+  }
   return {
     paper3: resolveTokenColor('--color-paper-3'),
     muted: resolveTokenColor('--color-muted'),
@@ -289,7 +268,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const candlesRef = useRef<CandleItem[]>([]);
   const vwapEngineRef = useRef<SessionVwapEngine>(new SessionVwapEngine('15m'));
   const paletteRef = useRef<ReturnType<typeof readChartPalette> | null>(null);
-  const pricePrecisionRef = useRef<number>(2);
+  const tickRef = useRef<string | null>(null);
+  const legendSources = useRef<LegendSources | null>(null);
   const onLastPriceRef = useRef(onLastPrice);
   const onSelectPriceRef = useRef(onSelectPrice);
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
@@ -300,7 +280,6 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const {drawings,past,future} = history;
   const [tools,setTools] = useState({magnet:false,hidden:false,locked:false});
   const editDrawing = useRef<(() => void) | null>(null);
-  const [ohlc,setOhlc] = useState<number[] | null>(null);
   const [remaining,setRemaining] = useState('');
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const selected = drawings.find(d=>d.id===selectedDrawingId);
@@ -327,18 +306,27 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const [stream, setStream] = useState('Conectando');
   const visible = usePageVisible();
   const [candlesRev, setCandlesRev] = useState(0);
-  const [ind, setInd] = useState<IndicatorPrefs>(() => readIndicatorPrefs());
+  const [prefs, setInd] = useState<IndicatorPrefs>(readIndicatorPrefs);
+  const ind = { ...prefs };
+  for (const key of prefs.hidden) ind[key] = false;
+  const [indicatorDialog, setIndicatorDialog] = useState<Study | 'all' | null>(null);
   const [levelGroups, setLevelGroups] = useState<Record<PriceLineGroup, boolean>>(() => readLevelGroups());
-  const [menu, setMenu] = useState<'indicators' | 'levels' | null>(null);
+  const [menu, setMenu] = useState<'levels' | 'cursor' | null>(null);
+  const [cursor, setCursor] = useState(readCursor);
   useEffect(() => {
     if (!menu && !maximized) return;
     const close = (event: PointerEvent) => {
-      if (!controlsRef.current?.contains(event.target as Node) && !(event.target as Element).closest('.chart-level-list')) setMenu(null);
+      if (!(event.target instanceof Element)) return;
+      if (menu === 'cursor') {
+        if (!event.target.closest('.chart-cursors, [data-tool="cursor"]')) setMenu(null);
+      } else if (!controlsRef.current?.contains(event.target) && !event.target.closest('.chart-level-list')) setMenu(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (menu) setMenu(null);
-      else setMaximized(false);
+      else if (activeTool === 'cursor' && !selected) setMaximized(false);
+      else return;
+      event.preventDefault();
     };
     document.addEventListener('pointerdown', close);
     document.addEventListener('keydown', escape);
@@ -346,10 +334,18 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       document.removeEventListener('pointerdown', close);
       document.removeEventListener('keydown', escape);
     };
-  }, [menu, maximized]);
+  }, [menu, maximized, activeTool, selected]);
   const [vwapStatus, setVwapStatus] = useState<VwapStatus>('idle');
   const [vwapMethod, setVwapMethod] = useState<'quote_volume' | 'typical_price'>('typical_price');
   const [vwapRetryNonce, setVwapRetryNonce] = useState(0);
+  const supportsVwap = INTERVAL_SECONDS[interval] <= INTRADAY_VWAP_MAX_SEC;
+  const studyControls = {
+    prefs,
+    vwapLabel: !supportsVwap ? 'VWAP · hasta 4h' : vwapStatus === 'verified'
+      ? `VWAP ${vwapMethod === 'quote_volume' ? 'Vol.' : 'HLC3'} · UTC`
+      : vwapStatus === 'unverified' ? 'VWAP sin verificar' : 'VWAP sincronizando…',
+    retry: supportsVwap && vwapStatus === 'unverified' ? () => setVwapRetryNonce(n => n + 1) : undefined,
+  };
   const [candleBounds, setCandleBounds] = useState<{ min: number; max: number } | null>(null);
   const [chartTickSize, setChartTickSize] = useState<string | null>(null);
   const [exitReview,setExitReview] = useState<{level:ExitLevel; price:number} | null>(null);
@@ -481,12 +477,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     const update=()=>{
       const last=candlesRef.current.at(-1);
       if (!last) return;
-      const date = new Date(last.time*1000);
-      const end = interval==='1M' ? date.setUTCMonth(date.getUTCMonth()+1)/1000 : last.time + INTERVAL_SECONDS[interval];
+      const end = candleEnd(last.time, interval, INTERVAL_SECONDS[interval]);
       const secs = Math.max(0,Math.ceil(end-Date.now()/1000));
       const pad = (n:number)=>String(n).padStart(2,'0');
       setRemaining(`${secs>=3600?`${Math.floor(secs/3600)}:`:''}${pad(Math.floor(secs/60)%60)}:${pad(secs%60)}`);
     };
+    update();
     const timer=window.setInterval(update,1000);
     return ()=>window.clearInterval(timer);
   },[interval,stream,visible]);
@@ -496,15 +492,13 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     if (!containerRef.current) return;
     const pal = readChartPalette();
     paletteRef.current = pal;
-    const monoFamily = getComputedStyle(document.documentElement)
-      .getPropertyValue('--font-outlier')
-      .trim();
-
+    const offset = (width: number) => width < 480 ? 8 : width < 900 ? 18 : 32;
+    let rightOffset = offset(containerRef.current.clientWidth);
     const chart = createChart(containerRef.current, {
       layout: {
         background: { type: ColorType.Solid, color: pal.paper3 },
         textColor: pal.muted,
-        fontFamily: monoFamily || 'monospace',
+        fontFamily: 'Arial, sans-serif',
         fontSize: 11,
       },
       grid: {
@@ -512,8 +506,9 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         horzLines: { visible: false },
       },
       crosshair: {
-        vertLine: { color: pal.cool, width: 1, style: LineStyle.Dashed },
-        horzLine: { color: pal.cool, width: 1, style: LineStyle.Dashed },
+        mode: CrosshairMode.Normal,
+        vertLine: { color: pal.muted, width: 1, style: LineStyle.LargeDashed },
+        horzLine: { color: pal.muted, width: 1, style: LineStyle.LargeDashed },
       },
       rightPriceScale: {
         borderColor: pal.rule,
@@ -524,8 +519,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         borderColor: pal.rule,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 13,
-        barSpacing: 7,
+        rightOffset,
+        barSpacing: 5,
         minBarSpacing: 1.5,
       },
       handleScroll: {
@@ -555,6 +550,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     });
 
     const series = chart.addSeries(CandlestickSeries, {
+      priceLineStyle: LineStyle.Dotted,
       upColor: pal.ok,
       downColor: pal.bad,
       borderVisible: false,
@@ -574,32 +570,31 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       color: pal.cool,
       lineWidth: 1,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
     });
     const smaSeries = chart.addSeries(LineSeries, {
       color: pal.accent,
       lineWidth: 1,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
     });
     const vwapSeries = chart.addSeries(LineSeries, {
       color: pal.ink2,
       lineWidth: 1,
-      lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
     });
     const emaFastSeries = chart.addSeries(LineSeries, {
-      color: '#f59e0b',
+      color: '#eabf21',
       lineWidth: 1,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
     });
     const emaSlowSeries = chart.addSeries(LineSeries, {
-      color: '#a855f7',
+      color: '#377dff',
       lineWidth: 1,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
     });
     const bollUpperSeries = chart.addSeries(LineSeries, {
       color: pal.cool,
@@ -624,19 +619,26 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     });
     markersRef.current = createSeriesMarkers(series, []);
 
-    chart.subscribeCrosshairMove(param=>{
-      const bar=param.seriesData.get(series);
-      setOhlc(bar && 'open' in bar ? [bar.open,bar.high,bar.low,bar.close] : null);
-    });
+    legendSources.current = {
+      chart, price: series, lines: {
+        volume: [volSeries], vwap: [vwapSeries], ema: [emaSeries], sma: [smaSeries],
+        emaCross: [emaFastSeries, emaSlowSeries], boll: [bollUpperSeries, bollMidSeries, bollLowerSeries],
+      },
+    };
     chart.subscribeClick((param) => {
       if (activeToolRef.current !== 'cursor') return;
       if (param.sourceEvent?.shiftKey) return;
       setSelectedDrawingId(null);
       if (!param.point || !onSelectPriceRef.current) return;
-      const price = series.coordinateToPrice(param.point.y);
+      let price: number | null = series.coordinateToPrice(param.point.y);
+      const candle = param.seriesData.get(series);
+      if (price != null && candle && 'open' in candle && chart.options().crosshair.mode === CrosshairMode.MagnetOHLC) {
+        const raw = price;
+        price = [candle.open, candle.high, candle.low, candle.close].reduce((a,b) => Math.abs(a-raw) < Math.abs(b-raw) ? a : b);
+      }
       if (price && Number.isFinite(price) && price > 0) {
-        const prec = Math.max(0, Math.min(8, pricePrecisionRef.current));
-        const clean = Number(price.toFixed(prec));
+        const clean = roundLevel(price, tickRef.current);
+        if (clean <= 0) return;
         onSelectPriceRef.current(clean);
         setPickedFlash(clean);
       }
@@ -659,6 +661,15 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
           chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
+          const next = offset(width);
+          if (next !== rightOffset) {
+            const scale = chart.timeScale();
+            const position = scale.scrollPosition();
+            const browsing = Math.abs(position - rightOffset) > 1;
+            scale.applyOptions({ rightOffset: next });
+            if (browsing) scale.scrollToPosition(position, false);
+            rightOffset = next;
+          }
         } else if (width > 0) {
           chart.applyOptions({ width: Math.floor(width) });
         }
@@ -679,8 +690,8 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           horzLines: { visible: false },
         },
         crosshair: {
-          vertLine: { color: nextPal.cool, width: 1, style: LineStyle.Dashed },
-          horzLine: { color: nextPal.cool, width: 1, style: LineStyle.Dashed },
+          vertLine: { color: nextPal.muted },
+          horzLine: { color: nextPal.muted },
         },
         rightPriceScale: { borderColor: nextPal.rule },
         timeScale: { borderColor: nextPal.rule },
@@ -708,6 +719,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       modeObserver.disconnect();
       resizeObserver.disconnect();
       lineRefs.current = [];
+      legendSources.current = null;
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
@@ -723,6 +735,10 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       vwapSeriesRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    chartRef.current?.applyOptions({ crosshair: { mode: cursor } });
+  }, [cursor]);
 
   useEffect(() => {
     if (pickedFlash === null) return;
@@ -741,7 +757,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     let lastExchangeTime = 0;
     let lastBar = 0;
     const barSeconds = INTERVAL_SECONDS[interval] ?? 900;
-    const allowVwapSession = ind.vwap && barSeconds <= INTRADAY_VWAP_MAX_SEC;
+    const allowVwapSession = prefs.vwap && barSeconds <= INTRADAY_VWAP_MAX_SEC;
     const reconnect = () => {
       if (!active || retry) return;
       setStream('Reconectando');
@@ -766,7 +782,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       if (allowVwapSession) setVwapStatus('syncing');
       setError(null);
       try {
-        const res = await engineApi.getKlines(symbol, interval, 240, { sessionUtc: allowVwapSession });
+        const res = await engineApi.getKlines(symbol, interval, 500, { sessionUtc: allowVwapSession });
         if (!active || !seriesRef.current) return;
         if (res.symbol !== symbol || res.interval !== interval || !res.candles.length) {
           throw new Error('Histórico sin verificar');
@@ -785,7 +801,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         vwapEngineRef.current = engine;
         const vState = engine.getState();
         setVwapMethod(vState.method);
-        setVwapStatus(ind.vwap ? (vState.verified ? 'verified' : 'unverified') : 'idle');
+        setVwapStatus(allowVwapSession ? (vState.verified ? 'verified' : 'unverified') : 'idle');
 
         const formatted = res.candles.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -799,7 +815,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           samplePrices.push(c.open, c.high, c.low, c.close);
         }
         const pf = computeChartPriceFormat(samplePrices, res.tick_size);
-        pricePrecisionRef.current = pf.precision;
+        tickRef.current = res.tick_size ?? String(pf.minMove);
         setChartTickSize(res.tick_size ?? null);
         const seriesPriceFormat = { type: 'price' as const, precision: pf.precision, minMove: pf.minMove };
         seriesRef.current.applyOptions({ priceFormat: seriesPriceFormat });
@@ -812,10 +828,19 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         bollLowerSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
         vwapSeriesRef.current?.applyOptions({ priceFormat: seriesPriceFormat });
 
-        const range = lastBar ? chartRef.current?.timeScale().getVisibleRange() : null;
+        const range = lastBar ? chartRef.current?.timeScale().getVisibleLogicalRange() : null;
+        const previousIndex = range ? chartRef.current?.timeScale().timeToIndex(lastBar as UTCTimestamp) : null;
         seriesRef.current.setData(formatted);
-        if (range) chartRef.current?.timeScale().setVisibleRange(range);
-        else chartRef.current?.timeScale().scrollToRealTime();
+        if (range && previousIndex != null) {
+          const index = chartRef.current?.timeScale().timeToIndex(lastBar as UTCTimestamp);
+          if (index != null) {
+            const shift = index - previousIndex;
+            chartRef.current?.timeScale().setVisibleLogicalRange({from: range.from + shift, to: range.to + shift});
+          }
+        } else {
+          chartRef.current?.priceScale('right').setAutoScale(true);
+          chartRef.current?.timeScale().scrollToRealTime();
+        }
         setCandlesRev((r) => r + 1);
 
         if (formatted.length > 0) {
@@ -849,7 +874,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             const quoteVolume = parseFloat(k.q);
             if (bar.time < lastBar || !Object.values(bar).every(v => Number.isFinite(v) && v > 0)
                 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close)) return;
-            if (bar.time > lastBar + barSeconds) return reconnect();
+            if (bar.time > candleEnd(lastBar, interval, barSeconds)) return reconnect();
             lastBar = bar.time;
             lastExchangeTime = msg.E;
             lastEvent = Date.now();
@@ -875,7 +900,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             const vwapUpdate = vwapEngineRef.current.update(nextCandle);
             if (vwapUpdate.gapDetected) {
               setVwapStatus('unverified');
-            } else if (ind.vwap) {
+            } else if (allowVwapSession) {
               const st = vwapEngineRef.current.getState();
               setVwapMethod(st.method);
               setVwapStatus(st.verified ? 'verified' : 'unverified');
@@ -890,7 +915,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       } catch (err) {
         if (!active) return;
         setError(err instanceof Error ? err.message : 'No se pudieron cargar las velas');
-        if (ind.vwap) setVwapStatus('unverified');
+        if (allowVwapSession) setVwapStatus('unverified');
         setLoading(false);
         reconnect();
       }
@@ -903,7 +928,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       clearTimeout(retry);
       ws?.close();
     };
-  }, [symbol, interval, reloadNonce, visible, ind.vwap, vwapRetryNonce]);
+  }, [symbol, interval, reloadNonce, visible, prefs.vwap, vwapRetryNonce]);
 
   // 3. Sincronizar indicadores (Volumen, EMA, SMA, VWAP de sesión UTC)
   useEffect(() => {
@@ -943,7 +968,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             position: sig.direction === 'bull' ? 'belowBar' : 'aboveBar',
             color: sig.direction === 'bull' ? pal.ok : pal.bad,
             shape: sig.direction === 'bull' ? 'arrowUp' : 'arrowDown',
-            text: sig.direction === 'bull' ? '7/25' : '7/25',
+            size: 0.6,
           }))
         );
       } else {
@@ -1075,7 +1100,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
     if (!chart) return;
     chart.priceScale('right').applyOptions({ autoScale: true });
     chart.timeScale().fitContent();
-    if (candleBounds && ind.showLevels && filteredPriceLines.length) {
+    if (candleBounds && ind.showLevels && filteredPriceLines.length && chart.priceScale('right').options().mode === PriceScaleMode.Normal) {
       const prices = filteredPriceLines.map(level => level.price);
       const min = Math.min(candleBounds.min, ...prices);
       const max = Math.max(candleBounds.max, ...prices);
@@ -1092,7 +1117,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   };
 
   const wrapperClass = maximized
-    ? 'fixed inset-3 z-[420] console-panel flex flex-col overflow-hidden bg-paper-2'
+    ? 'fixed inset-0 z-[420] flex flex-col overflow-hidden bg-paper-2'
     : fillContainer
       ? 'flex flex-col h-full min-h-0 overflow-hidden bg-paper-2'
       : 'console-panel overflow-hidden';
@@ -1104,7 +1129,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Temporalidades */}
           <div className="flex items-center gap-0.5 bg-paper-3 p-0.5 rounded-pill border border-rule" role="group" aria-label="Temporalidad">
-            {INTERVALS.filter(tf => ['1m','5m','15m','1h','4h','1d'].includes(tf)).map((tf) => (
+            {INTERVALS.map((tf) => (
               <button
                 key={tf}
                 aria-pressed={interval === tf}
@@ -1131,128 +1156,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           <span className="h-3.5 w-px bg-rule shrink-0" aria-hidden="true" />
 
           {/* Indicadores */}
-          <button type="button" className="chart-trigger" aria-expanded={menu === 'indicators'} aria-label="Indicadores"
-            onClick={() => setMenu(menu === 'indicators' ? null : 'indicators')}>
+          <button type="button" className="chart-trigger" aria-haspopup="dialog" aria-expanded={!!indicatorDialog} aria-label="Indicadores"
+            onClick={() => { setMenu(null); setIndicatorDialog('all'); }}>
             <Layers size={14} /><span>Indicadores</span>
           </button>
-          {menu === 'indicators' && <div className="chart-flyout chart-indicators" role="group" aria-label="Indicadores del gráfico">
-            <button
-              type="button"
-              aria-pressed={ind.volume}
-              onClick={() => updateInd({ volume: !ind.volume })}
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.volume ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
-            >
-              Vol
-            </button>
-            <button
-              type="button"
-              aria-pressed={ind.ema}
-              onClick={() => updateInd({ ema: !ind.ema })}
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.ema ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'}`}
-            >
-              EMA {ind.emaPeriod}
-            </button>
-            {ind.ema && (
-              <select
-                aria-label="Período EMA"
-                value={ind.emaPeriod}
-                onChange={(e) => updateInd({ emaPeriod: Number(e.target.value) })}
-                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
-              >
-                {[9, 20, 50, 100, 200].map((p) => <option key={p} value={p}>{p}</option>)}
-              </select>
-            )}
-            <button
-              type="button"
-              aria-pressed={ind.sma}
-              onClick={() => updateInd({ sma: !ind.sma })}
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${ind.sma ? 'bg-accent-soft text-accent' : 'text-muted hover:text-ink'}`}
-            >
-              SMA {ind.smaPeriod}
-            </button>
-            {ind.sma && (
-              <select
-                aria-label="Período SMA"
-                value={ind.smaPeriod}
-                onChange={(e) => updateInd({ smaPeriod: Number(e.target.value) })}
-                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
-              >
-                {[20, 50, 100, 200].map((p) => <option key={p} value={p}>{p}</option>)}
-              </select>
-            )}
-            <button
-              type="button"
-              aria-pressed={ind.emaCross}
-              onClick={() => updateInd({ emaCross: !ind.emaCross })}
-              title="EMA Cross 7 (ámbar) y 25 (violeta) con señales de cruce"
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer whitespace-nowrap ${
-                ind.emaCross ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
-              }`}
-            >
-              EMA 7/25
-            </button>
-            <button
-              type="button"
-              aria-pressed={ind.boll}
-              onClick={() => updateInd({ boll: !ind.boll })}
-              title={`Bandas de Bollinger (${ind.bollPeriod}, σ=${ind.bollStd})`}
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer whitespace-nowrap ${
-                ind.boll ? 'bg-cool-soft text-cool' : 'text-muted hover:text-ink'
-              }`}
-            >
-              BB {ind.bollPeriod},{ind.bollStd}
-            </button>
-            {ind.boll && (
-              <select
-                aria-label="Desviación estándar Bollinger"
-                value={ind.bollStd}
-                onChange={(e) => updateInd({ bollStd: Number(e.target.value) })}
-                className="bg-paper-2 border border-rule rounded-chip px-1 py-0 text-[10px] measured"
-                title="Desviación estándar de Bollinger"
-              >
-                {[1.5, 2, 2.5, 3, 3.5].map((s) => <option key={s} value={s}>σ{s}</option>)}
-              </select>
-            )}
-            <button
-              type="button"
-              aria-pressed={ind.vwap}
-              onClick={() => updateInd({ vwap: !ind.vwap })}
-              title={
-                ind.vwap
-                  ? vwapStatus === 'verified'
-                    ? `VWAP de sesión UTC completo (${vwapMethod === 'quote_volume' ? 'quoteVolume/baseVolume' : 'HLC/3 ponderado'})`
-                    : vwapStatus === 'syncing'
-                      ? 'Sincronizando historial desde 00:00 UTC…'
-                      : 'Historial desde 00:00 UTC incompleto; indicador sin verificar'
-                  : 'Activar VWAP de sesión UTC (desde 00:00 UTC)'
-              }
-              className={`px-1.5 py-0.5 rounded-chip cursor-pointer ${
-                ind.vwap
-                  ? vwapStatus === 'unverified'
-                    ? 'bg-accent-soft text-accent'
-                    : 'bg-cool-soft text-cool'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              {ind.vwap
-                ? vwapStatus === 'syncing'
-                  ? 'VWAP sincronizando'
-                  : vwapStatus === 'unverified'
-                    ? 'VWAP sin verificar'
-                    : 'VWAP UTC'
-                : 'VWAP'}
-            </button>
-            {ind.vwap && vwapStatus === 'unverified' && (
-              <button
-                type="button"
-                onClick={() => setVwapRetryNonce((n) => n + 1)}
-                className="px-1.5 py-0.5 rounded-chip text-accent hover:text-ink cursor-pointer underline"
-                title="Reintentar sincronización del VWAP desde 00:00 UTC"
-              >
-                Reintentar
-              </button>
-            )}
-          </div>}
+          {indicatorDialog && <IndicatorDialog {...studyControls} update={updateInd}
+            initial={indicatorDialog === 'all' ? null : indicatorDialog} close={() => setIndicatorDialog(null)}/>}
 
           {pickedFlash !== null && (
             <span className="chip chip-accent absolute top-full left-1/2 z-20 pointer-events-none">
@@ -1362,12 +1271,17 @@ export const PriceLadderChart = memo(function PriceLadderChart({
 
       {/* Canvas + barra vertical de dibujo */}
       <div
-        className={`relative flex w-full min-w-0 bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-[170px]' : ''}`}
+        className={`relative flex w-full min-w-0 bg-paper-3 ${fillContainer || maximized ? 'flex-1 min-h-0' : ''}`}
         style={fillContainer || maximized ? undefined : { height: '380px' }}
       >
         <ChartDrawingToolbar
+          arrow={cursor === CrosshairMode.Hidden}
           activeTool={activeTool}
           onSelectTool={tool=>{
+            if (tool === 'cursor' && activeTool === 'cursor') {
+              setMenu(menu === 'cursor' ? null : 'cursor');
+              return;
+            }
             setActiveTool(activeTool===tool?'cursor':tool);
             setSelectedDrawingId(null);
             if (tool!=='cursor') setTools(prev=>({...prev,hidden:false}));
@@ -1393,11 +1307,20 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           }}
         />
 
-        <div className="relative flex-1 min-w-0 h-full">
+        <div className="relative flex-1 min-w-0 h-full chart-plot" data-drawing={activeTool !== 'cursor'}
+          data-arrow={cursor === CrosshairMode.Hidden}>
           <div ref={containerRef} className="w-full h-full" />
-          {ohlc && !selected && activeTool==='cursor' && <div className="drawing-ohlc">
-            {ohlc.map((v,i)=><span key={i}>{'OHLC'[i]} <b className="measured">{formatPrice(v,{tickSize:chartTickSize,mode:localeMode})}</b></span>)}
+          {menu === 'cursor' && <div className="chart-flyout chart-cursors" role="group" aria-label="Opciones del cursor">
+            {CURSORS.map(([id, label]) => <button type="button" key={id} aria-pressed={cursor === id}
+              onClick={() => {
+                setCursor(id);
+                setMenu(null);
+                try { localStorage.setItem(CURSOR_KEY, String(id)); } catch { /* Solo esta sesión. */ }
+              }}>{label}</button>)}
           </div>}
+          {!loading && !error && <ChartLegend {...studyControls} sources={legendSources} candles={candlesRef}
+            symbol={symbol} interval={interval} tickSize={chartTickSize} mode={localeMode}
+            update={updateInd} configure={setIndicatorDialog}/>}
           {selected && !tools.locked && !tools.hidden && activeTool==='cursor' && (
             <DrawingEditor key={selected.id} drawing={selected} wallet={wallet} tickSize={chartTickSize} symbol={symbol}
               editRef={editDrawing}
@@ -1483,12 +1406,12 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             onDrawingsChange={updateDrawings}
             selectedId={selectedDrawingId}
             onSelectDrawing={setSelectedDrawingId}
-            redrawSignal={candlesRev + themeTick}
+            ready={!loading && !error}
           />
 
           {/* Aviso honesto cuando el flujo de velas está desconectado o difiere de cabecera */}
           {!loading && !error && (stream !== 'En vivo' || priceDivergencePct !== null) && (
-            <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none text-[10px]">
+            <div className="absolute bottom-7 right-2 z-[17] flex flex-wrap items-center gap-1.5 pointer-events-none text-[10px]">
               {stream !== 'En vivo' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-chip border border-accent bg-paper-2/95 text-accent">
                   <AlertTriangle size={11} aria-hidden="true" />
@@ -1525,6 +1448,9 @@ export const PriceLadderChart = memo(function PriceLadderChart({
           )}
         </div>
       </div>
+
+      <ChartNavigation chartRef={chartRef} seriesRef={seriesRef} remaining={stream === 'En vivo' && remaining ? remaining : stream}
+        live={formattedLive} center={centerLivePrice} ready={!loading && !error}/>
 
       {/* Escalera compacta de niveles activos (una sola línea desplazable con indicador de fuera de rango) */}
       {filteredPriceLines.length > 0 && ind.showLevels && menu === 'levels' && (
