@@ -527,6 +527,17 @@
 .drawing-levels { display: flex; flex-wrap: wrap; gap: 5px; }
 .drawing-settings dl { border-block: 1px solid var(--color-rule); padding-block: 8px; }
 .drawing-settings dd { font-size: 13px; }
+.manual-exits dt { color: var(--color-muted); }
+.manual-exits dd,.manual-summary { font-variant-numeric: tabular-nums; }
+.manual-inputs { display: grid; grid-template-columns: minmax(0,1fr) 96px; gap: 8px; }
+.manual-inputs input { min-width: 0; }
+.manual-sizes { display: flex; gap: 5px; margin-top: 5px; }
+.manual-sizes button {
+  flex: 1; min-height: 30px; background: var(--color-paper-3); color: var(--color-muted);
+  border: 1px solid transparent; border-radius: var(--radius-chip);
+}
+.manual-sizes button[aria-pressed=true] { color: var(--color-cool); border-color: currentColor; background: var(--color-cool-soft); }
+.manual-summary { display: grid; gap: 4px; padding: 10px; background: var(--color-paper); border-radius: var(--radius-chip); }
 .drawing-risk { display: grid; gap: 8px; }
 .drawing-risk > label { font-size: 13px; color: var(--color-ink); }
 .drawing-risk strong { color: var(--color-cool); font-weight: 500; }
@@ -824,9 +835,48 @@
   background: transparent;
 }
 #positions [role="group"] button { font-size: 11px; }
-#positions table { font-size: 12px; }
-#positions table th { background: var(--color-paper-2); font-size: 11px; }
-#positions table td { vertical-align: middle; }
+@media (min-width: 860px) {
+  .terminal-grid:has(.bottom-dock[data-expanded=true][data-collapsed=false]) { position: relative; }
+  .terminal-layout .terminal-grid .bottom-dock[data-expanded=true]:not([data-collapsed=true]) {
+    grid-area: auto; position: absolute; inset: 0; z-index: 70; height: 100%; max-height: none; width: 100%;
+  }
+}
+.terminal-layout .bottom-dock .dock-body:has(> #positions) { padding: 0; overflow: hidden; }
+#positions,.position-panel { height: 100%; min-height: 0; }
+.position-panel { display: flex; flex-direction: column; container-type: inline-size; }
+.position-scroll { overflow: auto; flex: 1; min-height: 0; }
+.position-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+.position-table :is(th,td) { white-space: nowrap; text-align: right; padding: 0 9px; vertical-align: middle; }
+.position-table :is(th,td):first-child { text-align: left; padding-left: 13px; }
+.position-table th { background: var(--color-paper-2); font-size: 11px; height: 24px; font-weight: 400; }
+.position-table td { height: 32px; line-height: 16px; }
+.position-table button { cursor: pointer; }
+.position-table button:disabled { opacity: .5; cursor: default; }
+.position-pair div { font-weight: 600; }
+.position-pair .chip,.position-pnl small,.position-state button { font-size: 11px; }
+.position-pnl small { opacity: .85; margin-left: 3px; }
+.position-levels button { display: inline-flex; gap: 6px; align-items: center; min-height: 26px; color: var(--color-cool); }
+.position-levels button span+span { border-left: 1px solid var(--color-rule-2); padding-left: 6px; }
+.position-commands > button { display: inline-flex; align-items: center; vertical-align: middle; min-height: 28px; padding: 0 5px; }
+.position-table .position-actions { white-space: normal; }
+@container (max-width: 940px) {
+  .position-table :is(th,td) { padding-inline: 5px; font-size: 11px; }
+  .position-pnl small { display: block; font-size: 10px; }
+  .position-levels button { flex-direction: column; justify-content: center; gap: 0; }
+  .position-levels button span+span { border: none; padding: 0; }
+}
+@container (max-width: 760px) {
+  .position-table thead { display: none; }
+  .position-table,.position-table tbody { display: block; }
+  .position-table tbody tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 6px; gap: 4px 0; align-items: center; }
+  .position-table tbody td { display: block; padding: 0 4px; text-align: left; white-space: normal; height: auto; overflow-wrap: anywhere; }
+  .position-table td[data-label]::before { content: attr(data-label); display: block; color: var(--color-muted); }
+  .position-pair { grid-column: 1 / 3; grid-row: 1; }
+  .position-table tbody .position-pnl { grid-column: 3; grid-row: 1; text-align: right; }
+  .position-state { grid-column: 1; }
+  .position-table tbody .position-commands { grid-column: 3; text-align: right; }
+  .position-commands > button,.position-levels button { min-height: 34px; }
+}
 #positions table .chip { border-color: transparent; background: transparent; padding-inline: 0; }
 .position-actions {
   margin: auto;
@@ -1039,6 +1089,10 @@
 }
 
 @media (max-width: 859px) {
+  .bottom-dock:has(#positions) { min-height: 60dvh; }
+  .dock-tabs-bar .dock-expand { display: none; }
+  .manual-exits input, .manual-exits select { font-size: 16px; }
+  .manual-exits button { min-height: 36px; }
   .terminal-layout {
     padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
   }

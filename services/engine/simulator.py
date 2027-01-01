@@ -41,6 +41,8 @@ ROLE_LABELS = {
     "rebuy": "Recompra",
     "coverage": "Cobertura",
     "tp": "Auto-TP",
+    "manual_tp": "TP manual",
+    "manual_sl": "SL manual",
     "grid": "Grilla desmonte",
     "hedge_sl": "SL desmonte",
     "hedge_tp": "TP desmonte",
@@ -209,7 +211,12 @@ def _validate_state(state):
                     continue
                 if order["symbol"] not in seen_symbols:
                     raise ValueError
-                if _d(order["trigger_price"] if order["role"] in ("coverage", "hedge_sl") else order["price"]) <= 0:
+                if order["role"] in ("manual_sl", "manual_tp"):
+                    leg = _position(state, order["symbol"], order["position_side"])
+                    if (not leg or not order["reduce_only"] or _d(order["quantity"]) > _d(leg["qty"])
+                            or order["side"] != ("SELL" if leg["direction"] == "LONG" else "BUY")):
+                        raise ValueError
+                if _d(order["trigger_price"] if order["kind"] == "algo" else order["price"]) <= 0:
                     raise ValueError
         for pos in state["positions"]:
             sym = pos["symbol"]
@@ -224,7 +231,7 @@ def _validate_state(state):
                     raise ValueError
             elif pos.get("trigger_price") or [
                 o for o in _orders_for(state, sym, open_only=True)
-                if o["role"] not in ("entry", "grid", "hedge_sl", "hedge_tp")
+                if o["role"] not in ("entry", "grid", "hedge_sl", "hedge_tp", "manual_sl", "manual_tp")
             ]:
                 raise ValueError
     except (KeyError, ValueError, TypeError) as exc:
@@ -385,7 +392,11 @@ def _exposure(state):
         else:
             pos = legs[0]
             trigger = pos.get("trigger_price")
-            if not trigger or _d(trigger) <= 0 or pos.get("residual_review"):
+            stops = _orders_for(state, sym, "manual_sl", open_only=True)
+            if len(stops) == 1 and _d(stops[0]["quantity"]) == _d(pos["qty"]):
+                loss = (_d(pos["avg_price"]) - _d(stops[0]["trigger_price"])) * _sign(pos["direction"])
+                risk += max(Decimal(0), loss * _d(pos["qty"]))
+            elif not trigger or _d(trigger) <= 0 or pos.get("residual_review"):
                 unknown = True
             else:
                 risk += _reserved_plan(state, pos)[1]
@@ -434,6 +445,12 @@ def _orders_for(state, symbol, role=None, open_only=False):
         and (role is None or order.get("role") == role)
         and (not open_only or order.get("status") in ("NEW", "PARTIALLY_FILLED"))
     ]
+
+
+def _manual_levels(orders):
+    return [{"id": str(o["id"]), "role": o["role"][7:], "direction": o["position_side"],
+             "quantity": o["quantity"], "price": o["trigger_price"], "working_type": o["working_type"]}
+            for o in orders if o["role"] in ("manual_tp", "manual_sl")]
 
 
 def _positions_snapshot(state):
@@ -556,6 +573,7 @@ def _positions_snapshot(state):
             "hedge": hedge_public,
             "tp": tp,
             "openOrdersCount": len(open_orders),
+            "manual_exits": _manual_levels(open_orders),
             "simulated": True,
         })
 
@@ -720,6 +738,9 @@ def _resize_orders(state, pos, now_ms, *, keep_coverage=False):
             order["quantity"] = _fmt(qty)
             order["trigger_price"] = _fmt(_d(trigger)) if trigger else order["trigger_price"]
             order["updated_at"] = now_ms
+    for order in _orders_for(state, symbol, open_only=True):
+        if order["role"] in ("manual_tp", "manual_sl") and _d(order["quantity"]) > qty:
+            order.update(quantity=_fmt(qty), updated_at=now_ms)
     for order in _orders_for(state, symbol, "tp", open_only=True):
         if order.get("manual"):
             order["quantity"] = _fmt(qty)
@@ -796,7 +817,7 @@ def _apply_full_close(state, pos, exit_price, reason, now_ms, account, *, order=
             state["hedges"][pos["symbol"]]["status"] = "STOPPED"
     label = {
         "TP": "TP simulado ejecutado",
-        "SL": "Cobertura simulada ejecutada",
+        "SL": "Stop loss simulado ejecutado" if order and order["role"] == "manual_sl" else "Cobertura simulada ejecutada",
         "TRAILING_SL": "Trailing simulado ejecutado",
         "HEDGE_SL": "SL de desmonte simulado ejecutado",
         "MANUAL": "Cierre simulado ejecutado",
@@ -1197,6 +1218,29 @@ def _process_tick(state, pos, price, now_ms, account, connection):
     fee_rate = _d(state["fee_rate"])
     partial_pct = Decimal(str(_cfg(state)["partial_fill_pct"]))
 
+    for order in _orders_for(state, symbol, open_only=True):
+        if order["role"] not in ("manual_tp", "manual_sl"):
+            continue
+        tp = order["role"] == "manual_tp"
+        if (price - _d(order["trigger_price"])) * _sign(pos["direction"]) * (1 if tp else -1) < 0:
+            continue
+        qty = _d(order["quantity"])
+        fill = _apply_slippage(price, order["side"], state)
+        reason = "TP" if tp else "SL"
+        if qty == _d(pos["qty"]):
+            return [_apply_full_close(state, pos, fill, reason, now_ms, account, order=order, connection=connection)]
+        trade, fees, _ = _record_trade(state, pos, qty, fill, reason, now_ms)
+        pos["qty"] = _fmt(_d(pos["qty"]) - qty)
+        pos["fees_paid"] = _fmt(_d(pos["fees_paid"]) - fees)
+        order.update(status="FILLED", executed_qty=_fmt(qty), average_price=_fmt(fill), updated_at=now_ms)
+        _resize_orders(state, pos, now_ms)
+        title = f"{reason} parcial simulado"
+        detail = f"{symbol} · {_fmt(qty)} @ {_fmt(fill)} · neto {trade['net_pnl']} USDT"
+        journal.record(account, "SIMULATION", "info", title, detail, symbol=symbol,
+                       payload={"event": "SIM_EXIT_PARTIAL", "trade": trade}, connection=connection)
+        return [{"severity": "info", "title": title, "message": detail, "symbol": symbol,
+                 "payload": {"event": "SIM_EXIT_PARTIAL"}}]
+
     # Recompras límite: llenado total o parcial por tick según configuración.
     for order in list(_orders_for(state, symbol, "rebuy", open_only=True)):
         limit_price = _d(order["price"])
@@ -1344,6 +1388,35 @@ async def open_entry(plan, req, client_id, account="Simulación"):
         )
         opened = next(item for item in _positions_snapshot(state) if item["symbol"] == symbol)
     return {"opened": True, "position": opened}
+
+
+async def manual_exits(req, filters, review, execute):
+    async with _transaction() as conn:
+        state = _load_or_create()
+        pos = _position(state, req.symbol, req.direction)
+        orders = _orders_for(state, req.symbol, open_only=True)
+        levels = _manual_levels(orders)
+        if (not pos or pos.get("auto_protect") or len(_positions_for(state, req.symbol)) != 1
+                or len(orders) != len(levels) or pos.get("residual_review")):
+            raise ValueError("Hay cobertura, recompras u otras órdenes. Revisa la estrategia del par.")
+        plan = review(req, filters, pos["avg_price"], pos["qty"], _fresh_mark(state, pos),
+                      _d(state["fee_rate"]), pos["entry_client_id"], levels)
+        if not execute:
+            return plan
+        now = _now_ms()
+        for change in plan["changes"]:
+            if change["id"]:
+                old = next(o for o in orders if str(o["id"]) == change["id"])
+                old.update(status="CANCELED", updated_at=now)
+            if change["action"] == "cancel":
+                continue
+            _new_order(state, now, symbol=req.symbol, kind="algo", role="manual_" + change["role"],
+                       side="SELL" if req.direction == "LONG" else "BUY", position_side=req.direction,
+                       type="STOP_MARKET" if change["role"] == "sl" else "TAKE_PROFIT_MARKET",
+                       status="NEW", price=None, trigger_price=change["price"], quantity=change["quantity"],
+                       reduce_only=True, working_type=req.working_type)
+        _save_state(state, conn)
+        return plan
 
 
 async def adjust_exit(req, review, execute):

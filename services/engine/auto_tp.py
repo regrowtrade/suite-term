@@ -201,6 +201,9 @@ async def start_manual_tp(symbol: str, take_profit_pct: float) -> dict:
         }
 
     async with position_order_locks[symbol]:
+        from manual_exits import registry
+        if registry(symbol):
+            raise ValueError("Hay salidas manuales. Revísalas en TP / SL antes de activar Auto-TP.")
         if risk.held(symbol):
             raise ValueError("Cierre pendiente de revisión.")
         protection = get_protection(symbol)

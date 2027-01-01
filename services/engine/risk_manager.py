@@ -204,6 +204,24 @@ def exposure(positions, protections, algos, orders):
                 or any(l["side"] != p["direction"] or d(l["amount"]) > d(p["total_qty"]) for l in legs)):
             unknown = True
         risk += max(d(p["risk_usd"]), abs(d(p["avg_price"]) - d(p["trigger_price"])) * d(p["total_qty"]))
+    if by_symbol and algos:
+        from manual_exits import registry, snapshot
+        registered = registry()
+        for sym, legs in list(by_symbol.items()):
+            if len(legs) != 1 or held(sym):
+                continue
+            leg = legs[0]
+            rows = [a for a in algos if a["symbol"] == sym]
+            levels = snapshot(rows, registered)
+            stops = [o for o in levels if o["role"] == "sl"]
+            qty = d(leg.get("exact_qty", leg["amount"]))
+            if (len(stops) != 1 or len(levels) != len(rows) or d(stops[0]["quantity"]) != qty
+                    or any(o["direction"] != leg["side"] or d(o["quantity"]) > qty for o in levels)):
+                continue
+            sign = 1 if leg["side"] == "LONG" else -1
+            risk += max(Decimal(0), sign * (d(leg["entryPrice"]) - d(stops[0]["price"])) * qty)
+            conditional.update((sym, a["algoId"]) for a in rows)
+            del by_symbol[sym]
     unknown |= bool(by_symbol) or any((a["symbol"], a["algoId"]) not in conditional for a in algos)
     unknown |= any((o["symbol"], o["orderId"]) not in known and
                    str(o.get("reduceOnly")).lower() != "true" for o in orders)
@@ -362,6 +380,9 @@ async def authorize(plan):
                 await reject(live_eq["reason"], symbol)
         if mode != "HEDGE":
             await reject("La estrategia de entrada requiere Hedge Mode. Se conservan los cierres.", symbol)
+        from manual_exits import registry
+        if registry(symbol):
+            await reject("El símbolo tiene salidas manuales pendientes de reconciliación.", symbol)
         occupied = {row["symbol"] for row in positions + orders + algos}
         if symbol in occupied:
             await reject("El símbolo ya tiene posición u órdenes abiertas.", symbol)

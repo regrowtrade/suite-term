@@ -19,6 +19,8 @@ import {
   ChevronUp,
   Keyboard,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   List,
   MoreHorizontal,
   Radar,
@@ -34,6 +36,7 @@ import {
   PriceLineRole,
 } from '@/components/terminal/PriceLadderChart';
 import { LivePositionsPanel, WorkspaceTab } from '@/components/terminal/LivePositionsPanel';
+import { ManualExits, type ManualSelection } from '@/components/terminal/ManualExits';
 import { ActionWorkspace } from '@/components/terminal/ActionWorkspace';
 import type { ChartDraft } from '@/components/terminal/chartPosition';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
@@ -111,7 +114,7 @@ interface LayoutPrefs {
 const DEFAULT_LAYOUT: LayoutPrefs = {
   leftWidth: 232,
   rightWidth: 320,
-  dockHeight: 174,
+  dockHeight: 188,
   workspace: 'trading',
   radar: true,
   dockCollapsed: false,
@@ -162,6 +165,8 @@ function TerminalContent() {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [target, setTarget] = useState<SafetyTarget | null>(null);
+  const [manual,setManual] = useState<ManualSelection|null>(null);
+  const [expandedDock,setExpandedDock] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
   const [mobilePosSheetOpen, setMobilePosSheetOpen] = useState(false);
@@ -348,6 +353,7 @@ function TerminalContent() {
     if (currentPosition?.long) {
       lines.push({
         price: currentPosition.long.entryPrice,
+        manualEntry: verified && !currentPosition.short,
         title: `${verified ? snapshot.dry_run ? 'Sim. ' : '' : 'Sin verificar '}LONG ${currentPosition.long.amount}`,
         pnl: verified ? currentPosition.long.unrealizedProfit : undefined,
         group: 'position',
@@ -369,6 +375,7 @@ function TerminalContent() {
     if (currentPosition?.short) {
       lines.push({
         price: currentPosition.short.entryPrice,
+        manualEntry: verified && !currentPosition.long,
         title: `${verified ? snapshot.dry_run ? 'Sim. ' : '' : 'Sin verificar '}SHORT ${currentPosition.short.amount}`,
         pnl: verified ? currentPosition.short.unrealizedProfit : undefined,
         group: 'position',
@@ -463,7 +470,21 @@ function TerminalContent() {
       }
     }
 
+    for (const order of currentPosition?.manual_exits ?? []) {
+      const leg=order.direction==='LONG'?currentPosition?.long:currentPosition?.short;
+      const stop=order.role==='sl';
+      lines.push({
+        price:Number(order.price), title:`${stop?'SL':'TP'} ${order.quantity}`,
+        role:stop?'bad':'ok', group:stop?'coverage':'tp', dashed:true,
+        panel:snapshot?.dry_run?'simulation':'conditional', basis:verified?'confirmed':'unverified',
+        exit:verified && leg && !snapshot.safety.automation ? {
+          manual:order, role:stop?'manual_sl':'manual_tp', order_id:order.id, previous:order.price,
+          entry:leg.entryPrice, quantity:Number(order.quantity), direction:order.direction,
+        }:undefined,
+      });
+    }
     for (const order of actualOrders) {
+      if (order.role==='manual_tp'||order.role==='manual_sl') continue;
       const rawPrice = order.trigger_price && Number(order.trigger_price) > 0
         ? order.trigger_price
         : order.price && Number(order.price) > 0 ? order.price : null;
@@ -556,6 +577,7 @@ function TerminalContent() {
   }, [symbol]);
 
   const handlePositionAction = (sym: string, tab: WorkspaceTab) => {
+    setExpandedDock(false);
     updateLayout({ workspace: 'trading' });
     setSymbol(sym);
     setActiveTab(tab);
@@ -567,6 +589,7 @@ function TerminalContent() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (shortcutBlocked(event)) return;
+      if (event.key==='Escape') setExpandedDock(false);
       const key = event.key.toLowerCase();
       if (key === 'escape' && layout.workspace !== 'trading') {
         updateLayout({ workspace: 'trading' });
@@ -929,6 +952,9 @@ function TerminalContent() {
                 onSelectPrice={setPickedChartPrice}
                 onInspect={openPanel}
                 onExitRefresh={()=>{ symbolOrders.refresh(); void refreshSnapshot(); }}
+                onManual={(order,price)=>{
+                  if (verified && currentPosition) setManual({position:currentPosition,context:snapshot.safety.context,dry:snapshot.dry_run,order,price});
+                }}
                 wallet={verified ? snapshot.account?.walletBalance : null}
                 riskPct={snapshot?.config.risk_pct}
                 onPrepare={verified ? (drawing,riskUsdt)=>{
@@ -994,7 +1020,7 @@ function TerminalContent() {
           />
 
           {/* Dock Inferior con Pestañas + Colapso Rápido (estilo Finandy / Binance) */}
-          <div className="bottom-dock" data-collapsed={layout.dockCollapsed ? 'true' : 'false'}>
+          <div className="bottom-dock" data-expanded={expandedDock} data-collapsed={layout.dockCollapsed ? 'true' : 'false'}>
             <div className="dock-tabs-bar">
               <div className="flex items-center gap-0.5" role="tablist" aria-label="Paneles operativos inferiores">
                 {dockTabs.slice(0, 3).map((t) => (
@@ -1028,6 +1054,12 @@ function TerminalContent() {
                     Filtros
                   </button>
                 )}
+                {!layout.dockCollapsed && <button type="button" aria-pressed={expandedDock}
+                  className="dock-expand inline-flex p-1 text-muted hover:text-ink cursor-pointer"
+                  aria-label={expandedDock?'Restaurar panel':'Ampliar panel'} title={expandedDock?'Restaurar panel':'Ampliar panel'}
+                  onClick={()=>setExpandedDock(v=>!v)}>
+                  {expandedDock?<Minimize2 size={13}/>:<Maximize2 size={13}/>}
+                </button>}
                 <button
                   type="button"
                   onClick={toggleChart}
@@ -1040,7 +1072,7 @@ function TerminalContent() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateLayout((p) => ({ ...p, dockCollapsed: !p.dockCollapsed }))}
+                  onClick={() => {setExpandedDock(false);updateLayout((p) => ({ ...p, dockCollapsed: !p.dockCollapsed }));}}
                   aria-expanded={!layout.dockCollapsed}
                   aria-label={layout.dockCollapsed ? 'Expandir panel inferior' : 'Contraer panel inferior'}
                   title={layout.dockCollapsed ? 'Expandir panel inferior' : 'Contraer panel inferior'}
@@ -1058,8 +1090,12 @@ function TerminalContent() {
                   <LivePositionsPanel
                     key={snapshot?.safety.context}
                     onCloseTarget={setTarget}
+                    onManual={position=>{
+                      if (snapshot) setManual({position,context:snapshot.safety.context,dry:snapshot.dry_run});
+                    }}
                     selectedSymbol={symbol}
                     onSelectSymbol={(next) => {
+                      setExpandedDock(false);
                       applySymbol(next);
                       if (!showChart) toggleChart();
                       setMobileTab('chart');
@@ -1190,12 +1226,26 @@ function TerminalContent() {
             }}
             position={currentPosition}
             onCloseTarget={setTarget}
+            onManual={()=>{
+              if (verified && currentPosition) setManual({position:currentPosition,context:snapshot.safety.context,dry:snapshot.dry_run});
+            }}
             onPreviewLinesChange={updatePreviewLines}
             onEstimate={setEstimate}
             clock={clock}
           />
         </aside>
       </div>
+
+      {manual && <ManualExits selection={manual} close={()=>setManual(null)}
+        refresh={()=>{symbolOrders.refresh();void refreshSnapshot();}}
+        strategy={()=>{handlePositionAction(manual.position.symbol,'tp');setManual(null);}}
+        chart={()=>{
+          applySymbol(manual.position.symbol);
+          setExpandedDock(false);
+          if (!showChart) toggleChart();
+          setMobileTab('chart');
+          setManual(null);
+        }}/>}
 
       {/* CÁPSULA MÓVIL DE POSICIÓN ACTIVA EN VISTA GRÁFICO + HOJA INFERIOR SEGURA */}
       {mobileTab === 'chart' && currentPosition && (currentPosition.long || currentPosition.short) && (

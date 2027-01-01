@@ -2,7 +2,7 @@
 
 import { memo } from 'react';
 import { Layers, ShieldAlert, ShieldCheck, SlidersHorizontal } from 'lucide-react';
-import type { PositionGroup, SafetyTarget } from '@/app/lib/engineClient';
+import { manualStopStatus, type PositionGroup, type SafetyTarget } from '@/app/lib/engineClient';
 import type { WorkspaceTab } from './LivePositionsPanel';
 import {
   formatLeverage,
@@ -99,7 +99,10 @@ export const ActivePositionBar = memo(function ActivePositionBar({
 
   const pos = position!;
   const twoLegs = Boolean(pos.long && pos.short);
-  const meta = PHASE_SHORT[pos.phase];
+  const stop = manualStopStatus(pos);
+  const full = stop==='full';
+  const meta = stop
+    ? {label:full?'SL activo':stop==='partial'?'SL parcial':'Revisar SL', cls:full?'chip-ok':'chip-accent'} : PHASE_SHORT[pos.phase];
   const pnl = pos.unrealizedProfit;
   const pnlCls = pnl > 0 ? 'text-ok' : pnl < 0 ? 'text-bad' : 'text-ink';
   const refPrice = livePrice ?? pos.markPrice;
@@ -211,7 +214,7 @@ export const ActivePositionBar = memo(function ActivePositionBar({
             {verified ? formatPnL(pnl, { digits: 2, unit: 'USDT', mode: localeMode }) : 'Sin verificar'}
           </span>
           <span className={`chip ${verified ? meta.cls : 'chip-accent'} inline-flex items-center gap-1`}>
-            {pos.phase === 'PROTECTED'
+            {pos.phase === 'PROTECTED' || full
               ? <ShieldCheck size={11} aria-hidden="true" />
               : pos.phase === 'UNPROTECTED' || pos.phase === 'REVIEW'
                 ? <ShieldAlert size={11} aria-hidden="true" />

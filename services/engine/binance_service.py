@@ -651,6 +651,17 @@ async def async_cancel_sl_order(symbol: str, order_id: int):
     return await _trade(binance_client.futures_cancel_algo_order, symbol=symbol, algoId=order_id)
 
 
+async def async_manual_exit(symbol, direction, mode, order_type, quantity, price, working_type, client_id):
+    if mode not in (direction, "BOTH") or direction not in ("LONG", "SHORT"):
+        raise ValueError("Modo de cierre inválido.")
+    return await _trade(
+        binance_client.futures_create_algo_order, symbol=symbol, algoType="CONDITIONAL",
+        side="SELL" if direction == "LONG" else "BUY", positionSide=mode,
+        type=order_type, quantity=quantity, triggerPrice=price, workingType=working_type,
+        clientAlgoId=client_id, **({"reduceOnly": "true"} if mode == "BOTH" else {}),
+    )
+
+
 async def async_amend_limit(symbol, order_id, side, quantity, price):
     """Modificar el precio conservando ID, lado y cantidad de la orden límite."""
     return await _trade(binance_client.futures_modify_order, symbol=symbol, orderId=order_id,
