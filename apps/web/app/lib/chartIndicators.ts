@@ -119,10 +119,16 @@ export function computeBollingerBands(
   return { upper, middle, lower };
 }
 
-export interface EmaCrossSignal {
+interface EmaSample {
   time: number;
+  fast: number;
+  slow: number;
+}
+
+export interface EmaCrossSignal {
   direction: 'bull' | 'bear';
-  price: number;
+  from: EmaSample;
+  to: EmaSample;
 }
 
 export interface EmaCrossResult {
@@ -147,24 +153,21 @@ export function computeEmaCross(
   const fastByTime = new Map<number, number>();
   for (const pt of fast) fastByTime.set(pt.time, pt.value);
 
-  const candleByTime = new Map<number, OhlcCandle>();
-  for (const c of candles) candleByTime.set(c.time, c);
-
-  let prevDiff: number | null = null;
+  let previous: EmaSample | null = null;
   for (const sPt of slow) {
     const fVal = fastByTime.get(sPt.time);
     if (fVal === undefined) continue;
+    const current = { time: sPt.time, fast: fVal, slow: sPt.value };
     const diff = fVal - sPt.value;
-    if (prevDiff !== null) {
+    if (previous) {
+      const prevDiff = previous.fast - previous.slow;
       if (prevDiff <= 0 && diff > 0) {
-        const c = candleByTime.get(sPt.time);
-        crosses.push({ time: sPt.time, direction: 'bull', price: c ? c.low : sPt.value });
+        crosses.push({ direction: 'bull', from: previous, to: current });
       } else if (prevDiff >= 0 && diff < 0) {
-        const c = candleByTime.get(sPt.time);
-        crosses.push({ time: sPt.time, direction: 'bear', price: c ? c.high : sPt.value });
+        crosses.push({ direction: 'bear', from: previous, to: current });
       }
     }
-    prevDiff = diff;
+    previous = current;
   }
 
   return { fast, slow, crosses };

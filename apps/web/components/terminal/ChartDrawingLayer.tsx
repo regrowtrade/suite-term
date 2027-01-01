@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import {
   MousePointer2,
+  Plus,
   Ruler,
   Minus,
   TrendingUp,
@@ -14,9 +15,10 @@ import {
   ArrowUpRight, ArrowDownRight, Equal, Magnet, Lock, LockOpen, Eye, EyeOff, Undo2, Redo2,
 } from 'lucide-react';
 import { movePosition, positionError, positionScenario, positionStats, roundLevel, type PositionDrawing } from './chartPosition';
+import { fibLevels } from './chartFibonacci';
 import { shortcutBlocked } from './shortcuts';
 import { formatPercentage, formatPrice, type NumberLocaleMode } from '@/app/lib/financialFormatters';
-import { INTERVAL_SECONDS, type OhlcCandle } from '@/app/lib/chartIndicators';
+import { INTERVAL_SECONDS, type EmaCrossSignal, type OhlcCandle } from '@/app/lib/chartIndicators';
 
 export type DrawingTool =
   | 'cursor'
@@ -44,6 +46,7 @@ type DrawingStyle = {
   left?: boolean;
   right?: boolean;
   reverse?: boolean;
+  bands?: boolean;
   ratios?: number[];
 };
 export type ChartDrawing = DrawingStyle & (
@@ -61,19 +64,6 @@ interface DragState {
   originPoint: DrawingPoint;
   originDrawing: ChartDrawing;
 }
-
-export const FIB_LEVELS = [
-  { ratio: 0, color: 'var(--color-muted)' },
-  { ratio: 0.236, color: 'var(--color-bad)' },
-  { ratio: 0.382, color: 'var(--color-accent)' },
-  { ratio: 0.5, color: 'var(--color-ok)' },
-  { ratio: 0.618, color: 'var(--color-cool)' },
-  { ratio: 0.705, color: 'var(--color-cool)' },
-  { ratio: 0.786, color: 'var(--color-accent)' },
-  { ratio: 1, color: 'var(--color-muted)' },
-  { ratio: 1.272, color: 'var(--color-accent)' },
-  { ratio: 1.618, color: 'var(--color-ok)' },
-];
 
 const STORAGE_KEY = 'regrow.terminal.drawings.v1';
 
@@ -137,6 +127,7 @@ export function makeId(prefix: string): string {
 }
 
 interface ChartDrawingToolbarProps {
+  arrow: boolean;
   activeTool: DrawingTool;
   onSelectTool: (tool: DrawingTool) => void;
   selectedId: string | null;
@@ -164,6 +155,7 @@ const TOOLS: { id: DrawingTool; label: string; hint: string; icon: typeof MouseP
 ];
 
 export function ChartDrawingToolbar({
+  arrow,
   activeTool,
   onSelectTool,
   selectedId,
@@ -180,7 +172,7 @@ export function ChartDrawingToolbar({
       aria-orientation="vertical"
     >
       {TOOLS.map((tool) => {
-        const Icon = tool.icon;
+        const Icon = tool.id === 'cursor' && !arrow ? Plus : tool.icon;
         const active = activeTool === tool.id;
         return (
           <button
@@ -189,7 +181,7 @@ export function ChartDrawingToolbar({
             aria-pressed={active}
             aria-label={tool.label}
             data-tool={tool.id}
-            title={`${tool.label} — ${tool.hint}`}
+            title={active && tool.id === 'cursor' ? 'Opciones del cursor' : `${tool.label} — ${tool.hint}`}
             onClick={() => onSelectTool(tool.id)}
             className={`w-6 h-6 flex items-center justify-center rounded-chip border transition-colors cursor-pointer shrink-0 ${
               active
@@ -197,7 +189,7 @@ export function ChartDrawingToolbar({
                 : 'border-transparent text-muted hover:text-ink hover:bg-paper-3'
             }`}
           >
-            <Icon size={16} aria-hidden="true" />
+            <Icon size={19} strokeWidth={1.5} aria-hidden="true" />
           </button>
         );
       })}
@@ -256,11 +248,12 @@ interface ChartDrawingOverlayProps {
   activeTool: DrawingTool;
   onToolChange: (tool: DrawingTool) => void;
   drawings: ChartDrawing[];
+  emaCrosses: EmaCrossSignal[];
   onDrawingsChange: (next: ChartDrawing[]) => void;
   selectedId: string | null;
   onSelectDrawing: (id: string | null) => void;
   onEdit: () => void;
-  redrawSignal: number;
+  ready: boolean;
   magnet: boolean;
   locked: boolean;
   wallet: number | null;
@@ -278,11 +271,12 @@ export function ChartDrawingOverlay({
   activeTool,
   onToolChange,
   drawings,
+  emaCrosses,
   onDrawingsChange,
   selectedId,
   onSelectDrawing,
   onEdit,
-  redrawSignal,
+  ready,
   magnet, locked, wallet, riskPct,
 }: ChartDrawingOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -326,7 +320,7 @@ export function ChartDrawingOverlay({
     };
     svg.addEventListener('wheel', zoom, { passive: false });
     return () => svg.removeEventListener('wheel', zoom);
-  }, [chartRef, size.width, size.height]);
+  }, [chartRef, size.width, size.height, ready]);
 
   const [previousTool, setPreviousTool] = useState(activeTool);
   if (previousTool !== activeTool) {
@@ -372,14 +366,14 @@ export function ChartDrawingOverlay({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || !ready) return;
 
     const updateSize = () => {
-      const candles = candlesRef.current;
+      const lastTime = candlesRef.current.at(-1)?.time ?? 0;
       setSize({
         width: el.clientWidth, height: el.clientHeight,
         chart: chartRef.current, series: seriesRef.current,
-        lastIndex: candles.length - 1, lastTime: candles.at(-1)?.time ?? 0,
+        lastIndex: chartRef.current?.timeScale().timeToIndex(lastTime as UTCTimestamp) ?? -1, lastTime,
       });
     };
 
@@ -396,29 +390,17 @@ export function ChartDrawingOverlay({
     };
 
     trigger();
-    const chart = chartRef.current;
-    const timeScale = chart?.timeScale();
-    if (timeScale) {
-      timeScale.subscribeVisibleLogicalRangeChange(trigger);
-      timeScale.subscribeSizeChange(trigger);
-    }
-
-    el.addEventListener('pointermove', trigger, { passive: true });
-    el.addEventListener('wheel', trigger, { passive: true });
-    el.addEventListener('pointerup', trigger, { passive: true });
+    const series = seriesRef.current;
+    const chartElement = chartRef.current?.chartElement();
+    const primitive = { updateAllViews: trigger };
+    series?.attachPrimitive(primitive);
 
     return () => {
       ro.disconnect();
       if (raf) window.cancelAnimationFrame(raf);
-      if (timeScale) {
-        timeScale.unsubscribeVisibleLogicalRangeChange(trigger);
-        timeScale.unsubscribeSizeChange(trigger);
-      }
-      el.removeEventListener('pointermove', trigger);
-      el.removeEventListener('wheel', trigger);
-      el.removeEventListener('pointerup', trigger);
+      if (chartElement?.isConnected) series?.detachPrimitive(primitive);
     };
-  }, [chartRef, seriesRef, candlesRef, containerRef, redrawSignal]);
+  }, [chartRef, seriesRef, candlesRef, containerRef, ready]);
 
   const coordToPoint = useCallback(
     (clientX: number, clientY: number): DrawingPoint | null => {
@@ -443,9 +425,9 @@ export function ChartDrawingOverlay({
         const logical = ts.coordinateToLogical(x);
         const candles = candlesRef.current;
         if (logical !== null && candles.length > 0) {
-          const lastIdx = candles.length - 1;
-          const deltaBars = logical - lastIdx;
-          time = candles[lastIdx].time + Math.round(deltaBars) * barSeconds;
+          const last = candles[candles.length - 1].time;
+          const lastIdx = ts.timeToIndex(last as UTCTimestamp);
+          if (lastIdx != null) time = last + Math.round(logical - lastIdx) * barSeconds;
         }
       }
 
@@ -524,7 +506,7 @@ export function ChartDrawingOverlay({
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
     };
-  }, [activeTool, coordToPoint, size.width, size.height]);
+  }, [activeTool, coordToPoint, size.width, size.height, ready]);
 
   // Una sola operación de historial y almacenamiento por arrastre.
   useEffect(() => {
@@ -594,7 +576,7 @@ export function ChartDrawingOverlay({
 
   const priceScaleWidth = size.chart?.priceScale('right').width() ?? 0;
   const plotWidth = Math.max(0, size.width - priceScaleWidth);
-  const plotHeight = Math.max(0, size.height - 24);
+  const plotHeight = size.chart?.panes()[0]?.getHeight() ?? Math.max(0, size.height - 24);
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (activeTool === 'cursor') return;
@@ -749,37 +731,38 @@ export function ChartDrawingOverlay({
     const d = opts?.drawing;
     const xLeft = d?.left ? 0 : Math.min(c1.x, c2.x);
     const xRight = d?.right ? plotWidth : Math.max(c1.x, c2.x);
-    const width = Math.max(40, xRight - xLeft);
-    const range = p2.price - p1.price;
+    const width = Math.max(1, xRight - xLeft);
     const interactive = !opts?.isPreview && !isDrawingMode && opts?.drawing;
+    const levels = fibLevels(p1.price, p2.price, d?.ratios, d?.reverse).flatMap(level => {
+      const y = priceToY(level.price);
+      return y == null ? [] : [{ ...level, y, color: d?.color ?? level.color }];
+    });
+    const outside = xLeft > 125;
+    const move = (e: React.PointerEvent) => { if (d) startDrag(e, d, 'body'); };
 
     return (
-      <g key={opts?.drawing?.id ?? 'fib-preview'}>
+      <g key={opts?.drawing?.id ?? 'fib-preview'} data-drawing="fib" onDoubleClick={interactive ? onEdit : undefined}>
+        {d?.bands !== false && levels.slice(1).map(({ y, color, ratio }, i) =>
+          <rect key={ratio} x={xLeft} width={width} y={Math.min(y, levels[i].y)}
+            height={Math.abs(y - levels[i].y)} fill={color} fillOpacity={(d?.opacity ?? 0.95) * 0.19}
+            className="pointer-events-none"/>)}
         {/* Diagonal anchor line */}
         <line x1={c1.x} y1={c1.y} x2={c2.x} y2={c2.y} stroke="var(--color-muted)" strokeWidth={1} strokeDasharray="3 3" className="pointer-events-none" />
-        {/* Invisible drag rect */}
-        {interactive && (
-          <rect
-            x={xLeft}
-            y={Math.min(c1.y, c2.y)}
-            width={width}
-            height={Math.max(10, Math.abs(c2.y - c1.y))}
-            fill="transparent"
-            className="pointer-events-all cursor-move"
-            onPointerDown={(e) => startDrag(e, opts.drawing!, 'body')}
-          />
-        )}
-        {(d?.ratios ?? FIB_LEVELS.map(l => l.ratio)).map(ratio => {
-          const price = d?.reverse ? p1.price + range * ratio : p2.price - range * ratio;
-          const color = d?.color ?? FIB_LEVELS.find(l => l.ratio === ratio)?.color ?? 'var(--color-cool)';
-          const y = priceToY(price);
-          if (y === null) return null;
+        {interactive && <line x1={c1.x} y1={c1.y} x2={c2.x} y2={c2.y} stroke="transparent" strokeWidth={10}
+          className="pointer-events-stroke cursor-move" onPointerDown={move}/>}
+        {levels.map(({ ratio, price, y, color }, i) => {
+          const close = i > 0 && Math.abs(levels[i-1].y - y) < 13;
           return (
             <g key={ratio} className="pointer-events-none">
               <line x1={xLeft} y1={y} x2={xLeft + width} y2={y} stroke={color} strokeDasharray={d?.dash}
                 strokeWidth={d?.width ?? 1} opacity={opts?.isPreview ? 0.75 : d?.opacity ?? 0.95} />
-              <text x={Math.max(xLeft + 4, 4)} y={y - 3} fontSize={10} fill={color} className="measured">
-                {Number((ratio * 100).toFixed(3))}% ({fmtPrice(price)})
+              {interactive && <line x1={xLeft} y1={y} x2={xLeft + width} y2={y} stroke="transparent"
+                strokeWidth={7} className="pointer-events-stroke cursor-move" onPointerDown={move}/>}
+              <text x={outside ? xLeft - 7 : Math.max(xLeft + 4, 4)} y={outside ? y + 4 : y - 3}
+                dx={close ? (outside ? -115 : 115) : 0} textAnchor={outside ? 'end' : 'start'}
+                fontSize={11} fill={color} stroke="var(--color-paper-3)" strokeWidth={2} paintOrder="stroke"
+                className={interactive ? 'pointer-events-all cursor-move' : 'pointer-events-none'} onPointerDown={move}>
+                {ratio} ({fmtPrice(price)})
               </text>
             </g>
           );
@@ -834,20 +817,26 @@ export function ChartDrawingOverlay({
     const stats = positionStats(d, wallet);
     const x = Math.min(a.x,b.x), w = Math.abs(b.x-a.x);
     if (x > plotWidth || x + w < 0) return null;
-    const labelX = Math.max(2, Math.min(plotWidth-264, x+7));
     const good = 'var(--color-ok)', bad = 'var(--color-bad)';
     const movable = !isDrawingMode && !preview && !locked;
     const editable = movable && !d.locked;
     const stopColor = d.initialStop != null ? good : bad;
+    // Deja libres los dos tiradores de entrada cuando hay espacio en la zona de beneficio.
+    const entryY = Math.abs(target - a.y) > 36 && d.initialStop == null
+      ? a.y + Math.sign(target - a.y) * 16 : a.y;
     const pct = (v: number) => `${(Math.abs(v-d.entry)/d.entry*100).toFixed(2)}%`;
     const {rr,levels} = stats ?? positionScenario(d);
-    const text = (y:number, value:string, color:string, name: 'target'|'stop'|'entry') =>
-      <g className={movable?'pointer-events-all cursor-ns-resize':'pointer-events-none'} data-level={name}
+    const text = (y:number, value:string, color:string, name: 'target'|'stop'|'entry') => {
+      const labelWidth = Math.min(plotWidth, value.length * 6.25 + 16);
+      const labelX = Math.max(0, Math.min(plotWidth-labelWidth, x+(w-labelWidth)/2));
+      return <g className={movable?'pointer-events-all cursor-ns-resize':'pointer-events-none'} data-level={name}
         onPointerDown={e=>startDrag(e,d,name)}>
         <title>Arrastra para ajustar · Doble clic para editar el riesgo</title>
-        <rect x={labelX} y={y-9} width={Math.min(265,value.length*6.35+12)} height={18} rx={3} fill="var(--color-paper-2)" stroke={color} strokeWidth={0.7}/>
-        <text x={labelX+5} y={y+3.5} className="measured" fontSize={10} fill={color}>{value}</text>
+        <rect x={labelX} y={y-10} width={labelWidth} height={20} rx={3} fill={color}/>
+        <text x={labelX+labelWidth/2} y={y+3.5} textAnchor="middle" fontFamily="Arial, sans-serif" fontSize={11} fontWeight={600}
+          textLength={Math.max(1,labelWidth-12)} lengthAdjust="spacingAndGlyphs" fill="var(--color-paper-3)">{value}</text>
       </g>;
+    };
     return <g key={d.id} data-drawing={d.kind} onDoubleClick={editable ? onEdit : undefined}>
       {[target, b.y].map((y,i) => <rect key={i} x={x} width={w} y={Math.min(a.y,y)} height={Math.abs(a.y-y)}
         fill={i ? stopColor : good} fillOpacity={d.opacity ?? 0.21} stroke={i ? stopColor : good} strokeWidth={d.width ?? 1} strokeDasharray={d.dash}
@@ -860,8 +849,8 @@ export function ChartDrawingOverlay({
       {movable && ([['entry',a.y],['target',target],['stop',b.y]] as const).map(([name,y])=>
         <line key={name} x1={x} x2={x+w} y1={y} y2={y} stroke="transparent" strokeWidth="10"
           className="pointer-events-stroke cursor-ns-resize" onPointerDown={e=>startDrag(e,d,name)}/>)}
-      {text(target + Math.sign(target-a.y)*11,`TP ${fmtPrice(d.target)}  ${pct(d.target)}${stats ? `  +${stats.reward.toFixed(2)} USDT` : ''}`,good,'target')}
-      {text(a.y,`Plan ${d.kind.toUpperCase()} ${fmtPrice(d.entry)}  1:${rr.toFixed(2)}${stats ? `  Cant. ${Number(stats.qty.toPrecision(5))}` : ''}`,'var(--color-ink)','entry')}
+      {text(target + Math.sign(target-a.y)*16,`TP ${fmtPrice(d.target)}  ${pct(d.target)}${stats ? `  +${stats.reward.toFixed(2)} USDT` : ''}`,good,'target')}
+      {text(entryY,`Plan ${d.kind.toUpperCase()} ${fmtPrice(d.entry)} · 1:${rr.toFixed(2)}${stats ? ` · Cant. ${Number(stats.qty.toPrecision(5))}` : ''}`,'var(--color-ink)','entry')}
       {text(d.initialStop != null && Math.abs(b.y-a.y)>22 ? b.y :
         d.kind==='long'?Math.max(b.y+11,a.y+20):Math.min(b.y-11,a.y-20),`${d.mode==='stop'?'SL':'Gatillo'} ${fmtPrice(d.stop)}  ${pct(d.stop)}${stats ? `  ${stats.stopPnl>0?'+':''}${stats.stopPnl.toFixed(2)} USDT` : ''}`,stopColor,'stop')}
       {handle(d,'entry',a.x,a.y)}{handle(d,'target',a.x,target)}
@@ -869,12 +858,13 @@ export function ChartDrawingOverlay({
     </g>;
   };
 
-  if (size.width <= 0 || size.height <= 0) return null;
+  if (!ready || size.width <= 0 || size.height <= 0) return null;
 
   const isDrawingMode = activeTool !== 'cursor' || quickMeasure;
   const projection = (activeTool === 'long' || activeTool === 'short') && draftStart && hoverPoint ? positionAt(draftStart, hoverPoint) : null;
   const hint = activeTool === 'long' || activeTool === 'short'
     ? !draftStart ? 'Marca la entrada' : `Marca el stop ${activeTool === 'long' ? 'debajo' : 'encima'} de la entrada`
+    : activeTool === 'fib' ? draftStart ? 'Marca el final del retroceso' : 'Marca el inicio del retroceso'
     : activeTool === 'channel' ? !draftStart ? 'Marca el origen' : !channelEnd ? 'Define la inclinación' : 'Ajusta la anchura' : '';
   const activeRuler =
     activeTool === 'ruler' && draftStart && hoverPoint
@@ -902,6 +892,19 @@ export function ChartDrawingOverlay({
       </defs>
 
       <g clipPath="url(#regrow-chart-plot-clip)" className={locked ? 'drawing-locked' : undefined}>
+        {emaCrosses.map(({ direction, from, to }) => {
+          // Interpolar en pantalla para seguir el cruce entre velas incluso en escala logarítmica.
+          const a = pointToCoord({ time: from.time, price: from.fast });
+          const b = pointToCoord({ time: to.time, price: to.fast });
+          const slowA = priceToY(from.slow), slowB = priceToY(to.slow);
+          if (!a || !b || slowA == null || slowB == null || b.x < 0 || a.x > plotWidth) return null;
+          const start = Math.abs(a.y - slowA), end = Math.abs(b.y - slowB);
+          const t = start + end === 0 ? 0.5 : start / (start + end);
+          return <circle key={to.time} data-ema-cross={direction} r={3}
+            cx={a.x + (b.x - a.x) * t} cy={a.y + (b.y - a.y) * t}
+            fill={direction === 'bull' ? 'var(--color-ok)' : 'var(--color-bad)'}
+            stroke="var(--color-paper-3)" strokeWidth={0.8} className="pointer-events-none"/>;
+        })}
         {drawings.map((item) => {
           const d = moving?.id === item.id ? moving : item;
           const isSelected = d.id === selectedId && !d.locked && !locked;
@@ -1032,12 +1035,26 @@ export function ChartDrawingOverlay({
         {projection && !positionError(projection) && renderPosition(projection,true)}
         {activeTool === 'channel' && draftStart && hoverPoint && renderTrend({id:'preview',kind:'channel',
           p1:draftStart, p2:channelEnd ?? hoverPoint, offset:channelEnd ? channelOffset(draftStart,channelEnd,hoverPoint) : 0},true)}
-        {hint && <text x={10} y={plotHeight-12} fill="var(--color-ink)" fontSize={12} stroke="var(--color-paper-3)" strokeWidth={3} paintOrder="stroke">{hint}</text>}
+        {hint && <text x={45} y={plotHeight-12} fill="var(--color-ink)" fontSize={12} stroke="var(--color-paper-3)" strokeWidth={3} paintOrder="stroke">{hint}</text>}
         {activeTool === 'fib' && draftStart && hoverPoint && renderFib(draftStart, hoverPoint, { isPreview: true })}
 
         {/* Regla de medir (en vivo o congelada) */}
         {activeRuler && renderRuler(activeRuler.p1, activeRuler.p2)}
       </g>
+      {isDrawingMode && hoverPoint && (() => {
+        const pos = pointToCoord(hoverPoint);
+        if (!pos || pos.x < 0 || pos.x > plotWidth || pos.y < 0 || pos.y > plotHeight) return null;
+        const { x, y } = pos;
+        const time = size.chart?.options().localization.timeFormatter?.(hoverPoint.time as UTCTimestamp);
+        const tx = Math.max(0, Math.min(plotWidth - 130, x - 65));
+        return <g className="pointer-events-none" fill="var(--color-ink)" fontSize={11} textAnchor="middle">
+          <path d={`M0 ${y}H${plotWidth} M${x} 0V${plotHeight}`} stroke="var(--color-muted)" strokeDasharray="6 5"/>
+          <rect x={plotWidth} width={priceScaleWidth} y={y-9} height={18} fill="var(--color-rule-2)"/>
+          <text x={plotWidth+priceScaleWidth/2} y={y+4}>{fmtPrice(hoverPoint.price)}</text>
+          <rect x={tx} width={130} y={plotHeight} height={22} fill="var(--color-rule-2)"/>
+          <text x={tx+65} y={plotHeight+14}>{time}</text>
+        </g>;
+      })()}
     </svg>
   );
 }

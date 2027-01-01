@@ -1,8 +1,9 @@
 'use client';
 
 import { useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { Copy, Lock, LockOpen, Settings2, Trash2, X } from 'lucide-react';
-import { FIB_LEVELS, makeId, type ChartDrawing } from './ChartDrawingLayer';
+import { Copy, GripVertical, Lock, LockOpen, Settings2, Trash2, X } from 'lucide-react';
+import { makeId, type ChartDrawing } from './ChartDrawingLayer';
+import { FIB_LEVELS } from './chartFibonacci';
 import { movePosition, positionError, positionStats, roundLevel, type PositionDrawing } from './chartPosition';
 import { getNumberLocaleMode, parseUserDecimal } from '@/app/lib/financialFormatters';
 
@@ -79,6 +80,7 @@ export function DrawingEditor({drawing, editRef, wallet, tickSize, symbol, onSav
     setDraft({...position, riskUsdt:inUsdt ? value : undefined, riskPct:inUsdt ? 1 : value});
   }
   const levels = draft.ratios ?? ratios;
+  const grip = useRef<{ x: number; y: number } | null>(null);
   const setLevels = (values:number[]) => setDraft({...draft,ratios:[...new Set(values)].sort((a,b)=>a-b)});
   const show = () => {
     if (drawing.locked || dialog.current?.open) return;
@@ -102,18 +104,37 @@ export function DrawingEditor({drawing, editRef, wallet, tickSize, symbol, onSav
   function template(save:boolean) {
     try {
       if (save) {
-        localStorage.setItem(TEMPLATE,JSON.stringify({levels,reverse:!!draft.reverse,right:!!draft.right}));
+        localStorage.setItem(TEMPLATE,JSON.stringify({levels,reverse:!!draft.reverse,right:!!draft.right,bands:draft.bands}));
         setNotice('Plantilla guardada en este navegador.');
       } else {
         const data = JSON.parse(localStorage.getItem(TEMPLATE) ?? 'null');
         if (!Array.isArray(data?.levels) || !data.levels.length || !data.levels.every(Number.isFinite)) throw Error();
-        setDraft({...draft,ratios:data.levels,reverse:!!data.reverse,right:!!data.right});
+        setDraft({...draft,ratios:data.levels,reverse:!!data.reverse,right:!!data.right,bands:data.bands !== false});
         setNotice('Plantilla cargada.');
       }
     } catch { setNotice('No se pudo acceder a la plantilla.'); }
   }
   return <>
     <div className="drawing-selection" role="toolbar" aria-label="Editar dibujo">
+      <span className="drawing-grip" title="Arrastrar barra de edición"
+        onPointerDown={e => {
+          const box = e.currentTarget.parentElement!.getBoundingClientRect();
+          grip.current = { x: e.clientX - box.left, y: e.clientY - box.top };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onLostPointerCapture={() => { grip.current = null; }}
+        onPointerMove={e => {
+          if (!grip.current) return;
+          const bar = e.currentTarget.parentElement!;
+          const box = bar.parentElement!.getBoundingClientRect();
+          bar.style.left = `clamp(0px, ${e.clientX - box.left - grip.current.x}px, 100% - ${bar.offsetWidth}px)`;
+          bar.style.top = `clamp(0px, ${e.clientY - box.top - grip.current.y}px, 100% - ${bar.offsetHeight}px)`;
+          bar.style.transform = 'none';
+        }}><GripVertical size={16}/></span>
+      {drawing.kind !== 'long' && drawing.kind !== 'short' && <select aria-label="Grosor de línea" disabled={drawing.locked}
+        value={drawing.width ?? 1} onChange={e => onSave({...drawing, width:Number(e.target.value)})}>
+        {[1,2,3,4].map(n => <option key={n} value={n}>{n} px</option>)}
+      </select>}
       <button type="button" disabled={drawing.locked} onClick={show} aria-label="Configurar dibujo" title="Configurar dibujo">
         <Settings2 size={15}/>{'entry' in drawing && `Editar riesgo · ${drawing.riskUsdt != null ? `${drawing.riskUsdt} USDT` : `${drawing.riskPct}%`}`}
       </button>
@@ -222,8 +243,9 @@ export function DrawingEditor({drawing, editRef, wallet, tickSize, symbol, onSav
         </div>}
         {draft.kind==='fib' && <>
           <label><input type="checkbox" checked={!!draft.reverse} onChange={e=>setDraft({...draft,reverse:e.target.checked})}/> Invertir Fibonacci</label>
+          <label><input type="checkbox" checked={draft.bands !== false} onChange={e=>setDraft({...draft,bands:e.target.checked})}/> Colorear zonas entre niveles</label>
           <div className="drawing-levels">
-            {[...new Set([...ratios,...custom,...levels])].sort((a,b)=>a-b).map(n=><button key={n} type="button" aria-pressed={levels.includes(n)}
+            {[...new Set([...ratios,0.705,...custom,...levels])].sort((a,b)=>a-b).map(n=><button key={n} type="button" aria-pressed={levels.includes(n)}
               onClick={()=>setLevels(levels.includes(n)?levels.filter(v=>v!==n):[...levels,n])}>{n}</button>)}
           </div>
           <div className="drawing-grid">
