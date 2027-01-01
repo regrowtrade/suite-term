@@ -2,6 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { candleEnd, matchingStudies, parseStudies, toggleStudy } from '../components/terminal/chartStudies.ts';
 import { fibLevels } from '../components/terminal/chartFibonacci.ts';
+import { computeEmaCross } from '../app/lib/chartIndicators.ts';
+
+test('EMA 7/25: los puntos usan las dos medias que se cruzan, sin depender de las mechas', () => {
+  const candles = [...Array(25).fill(100), 110, 80].map((close, time) => ({
+    time, open: 100, high: 150, low: 50, close, volume: 1,
+  }));
+  const { crosses } = computeEmaCross(candles);
+  assert.deepEqual(crosses.map(c => [c.direction, c.from.time, c.to.time]), [
+    ['bull', 24, 25], ['bear', 25, 26],
+  ]);
+  assert.equal(crosses[0].from.fast, crosses[0].from.slow);
+  assert.ok(crosses[1].from.fast > crosses[1].from.slow);
+  assert.ok(crosses[1].to.fast < crosses[1].to.slow);
+});
 
 test('Fibonacci: 0.66 pertenece al retroceso, también en sentido inverso', () => {
   const levels = fibLevels(100, 200);

@@ -18,7 +18,7 @@ import { movePosition, positionError, positionScenario, positionStats, roundLeve
 import { fibLevels } from './chartFibonacci';
 import { shortcutBlocked } from './shortcuts';
 import { formatPercentage, formatPrice, type NumberLocaleMode } from '@/app/lib/financialFormatters';
-import { INTERVAL_SECONDS, type OhlcCandle } from '@/app/lib/chartIndicators';
+import { INTERVAL_SECONDS, type EmaCrossSignal, type OhlcCandle } from '@/app/lib/chartIndicators';
 
 export type DrawingTool =
   | 'cursor'
@@ -248,6 +248,7 @@ interface ChartDrawingOverlayProps {
   activeTool: DrawingTool;
   onToolChange: (tool: DrawingTool) => void;
   drawings: ChartDrawing[];
+  emaCrosses: EmaCrossSignal[];
   onDrawingsChange: (next: ChartDrawing[]) => void;
   selectedId: string | null;
   onSelectDrawing: (id: string | null) => void;
@@ -270,6 +271,7 @@ export function ChartDrawingOverlay({
   activeTool,
   onToolChange,
   drawings,
+  emaCrosses,
   onDrawingsChange,
   selectedId,
   onSelectDrawing,
@@ -890,6 +892,19 @@ export function ChartDrawingOverlay({
       </defs>
 
       <g clipPath="url(#regrow-chart-plot-clip)" className={locked ? 'drawing-locked' : undefined}>
+        {emaCrosses.map(({ direction, from, to }) => {
+          // Interpolar en pantalla para seguir el cruce entre velas incluso en escala logarítmica.
+          const a = pointToCoord({ time: from.time, price: from.fast });
+          const b = pointToCoord({ time: to.time, price: to.fast });
+          const slowA = priceToY(from.slow), slowB = priceToY(to.slow);
+          if (!a || !b || slowA == null || slowB == null || b.x < 0 || a.x > plotWidth) return null;
+          const start = Math.abs(a.y - slowA), end = Math.abs(b.y - slowB);
+          const t = start + end === 0 ? 0.5 : start / (start + end);
+          return <circle key={to.time} data-ema-cross={direction} r={3}
+            cx={a.x + (b.x - a.x) * t} cy={a.y + (b.y - a.y) * t}
+            fill={direction === 'bull' ? 'var(--color-ok)' : 'var(--color-bad)'}
+            stroke="var(--color-paper-3)" strokeWidth={0.8} className="pointer-events-none"/>;
+        })}
         {drawings.map((item) => {
           const d = moving?.id === item.id ? moving : item;
           const isSelected = d.id === selectedId && !d.locked && !locked;

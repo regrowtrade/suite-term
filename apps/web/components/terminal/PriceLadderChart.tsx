@@ -11,7 +11,6 @@ import type { ManualOrder } from '@/app/lib/engineClient';
 import { usePageVisible } from '@/app/hooks/usePanelRead';
 import {
   createChart,
-  createSeriesMarkers,
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
@@ -22,9 +21,7 @@ import {
   IChartApi,
   ISeriesApi,
   IPriceLine,
-  ISeriesMarkersPluginApi,
   UTCTimestamp,
-  Time,
 } from 'lightweight-charts';
 import { engineApi } from '@/app/lib/engineClient';
 import {
@@ -34,6 +31,7 @@ import {
   computeSMA,
   INTERVAL_SECONDS,
   SessionVwapEngine,
+  type EmaCrossSignal,
   type OhlcCandle,
   type VwapStatus,
 } from '@/app/lib/chartIndicators';
@@ -262,7 +260,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
   const bollUpperSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bollMidSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bollLowerSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
-  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const [emaCrosses, setEmaCrosses] = useState<EmaCrossSignal[]>([]);
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const lineRefs = useRef<IPriceLine[]>([]);
   const candlesRef = useRef<CandleItem[]>([]);
@@ -617,7 +615,6 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    markersRef.current = createSeriesMarkers(series, []);
 
     legendSources.current = {
       chart, price: series, lines: {
@@ -731,7 +728,6 @@ export const PriceLadderChart = memo(function PriceLadderChart({
       bollUpperSeriesRef.current = null;
       bollMidSeriesRef.current = null;
       bollLowerSeriesRef.current = null;
-      markersRef.current = null;
       vwapSeriesRef.current = null;
     };
   }, []);
@@ -962,19 +958,11 @@ export const PriceLadderChart = memo(function PriceLadderChart({
         const cross = computeEmaCross(candles, 7, 25);
         emaFastSeriesRef.current.setData(cross.fast.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
         emaSlowSeriesRef.current.setData(cross.slow.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })));
-        markersRef.current?.setMarkers(
-          cross.crosses.slice(-40).map((sig) => ({
-            time: sig.time as UTCTimestamp,
-            position: sig.direction === 'bull' ? 'belowBar' : 'aboveBar',
-            color: sig.direction === 'bull' ? pal.ok : pal.bad,
-            shape: sig.direction === 'bull' ? 'arrowUp' : 'arrowDown',
-            size: 0.6,
-          }))
-        );
+        setEmaCrosses(cross.crosses.slice(-40));
       } else {
         emaFastSeriesRef.current.setData([]);
         emaSlowSeriesRef.current.setData([]);
-        markersRef.current?.setMarkers([]);
+        setEmaCrosses(prev => prev.length ? [] : prev);
       }
     }
     if (bollUpperSeriesRef.current && bollMidSeriesRef.current && bollLowerSeriesRef.current) {
@@ -1403,6 +1391,7 @@ export const PriceLadderChart = memo(function PriceLadderChart({
             activeTool={activeTool}
             onToolChange={setActiveTool}
             drawings={tools.hidden ? [] : drawings}
+            emaCrosses={ind.emaCross ? emaCrosses : []}
             onDrawingsChange={updateDrawings}
             selectedId={selectedDrawingId}
             onSelectDrawing={setSelectedDrawingId}

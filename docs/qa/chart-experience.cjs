@@ -80,9 +80,16 @@ async function verify(page) {
     await click(mode);
   }
   const cross = page.locator('.legend-study').filter({ hasText: 'EMA Cross' });
+  for (const direction of ['bull', 'bear']) {
+    const dot = page.locator(`circle[data-ema-cross="${direction}"]`).first();
+    assert.equal(await dot.getAttribute('r'), '3');
+  }
   await cross.getByRole('button').first().click();
   assert.equal(await cross.getAttribute('data-hidden'), 'true');
+  assert.equal(await page.locator('[data-ema-cross]').count(), 0);
   await cross.getByRole('button').first().click();
+  await page.waitForSelector('circle[data-ema-cross]');
+  await capture('ema-cross');
   await click('Fibonacci');
   await page.mouse.click(340, 470);
   await page.mouse.click(1050, 138);
