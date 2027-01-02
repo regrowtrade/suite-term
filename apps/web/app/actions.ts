@@ -3,7 +3,8 @@
 
 import { db } from '@/app/lib/db';
 // CORRECCIÓN: Quitamos 'user' de los imports. Solo usamos tus tablas de negocio.
-import { trades, accounts, userProfiles, tradeEvents } from '@/db/schema';
+import { trades, accounts, capitalMovements, userProfiles, tradeEvents } from '@/db/schema';
+import { balanceBefore, isManaging, ledger, overdrawn, realized, summarize, validUSD } from './lib/capital';
 import { desc, asc, eq, and, isNotNull, inArray, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { requireSessionUser } from './lib/authServer';
@@ -36,6 +37,7 @@ export async function getAccounts(userId: string) {
 export async function createAccount(userId: string, name: string, balance: string) {
   try {
     await requireSessionUser(userId);
+    if (!validUSD(balance)) return { success: false, error: 'Capital inicial inválido' };
     const [newAcc] = await db.insert(accounts).values({
       userId,
       name,
@@ -54,9 +56,10 @@ export async function createAccount(userId: string, name: string, balance: strin
 export async function getTrades(userId: string, accountId: number) {
   try {
     await requireSessionUser(userId);
-    const data = await db.select().from(trades)
-      .where(and(ownedTrades(userId), eq(trades.accountId, accountId)))
-      .orderBy(desc(trades.entryDate));
+    const { account, rows, events } = await loadCapital(userId, accountId);
+    const data = rows.map(t => ({
+      ...t, entryBalance: balanceBefore(events, Number(account.initialBalance), t.entryDate.getTime()).toString(),
+    }));
     return { success: true, data };
   } catch {
     return { success: false, data: [] };
@@ -315,7 +318,7 @@ export async function updateTrade(formData: FormData) {
         stopLoss,
         takeProfit,
         status: hedgeStatus === 'MANAGING' ? 'OPEN' : status,
-        exitDate: hedgeStatus === 'MANAGING' ? null : (exitPrice || (isHedge && hedgeTriggered && hedgeStatus !== 'MANAGING') ? exitDate : null),
+        exitDate: exitDate ? sql`coalesce(${trades.exitDate}, ${exitDate.toISOString()}::timestamp)` : null,
         isHedge,
         riskPercentage,
         riskAmount,
@@ -352,55 +355,40 @@ export async function deleteTrade(id: number) {
     }
 }
 
-// 6. Get Stats (con soporte opcional de rango temporal y métricas de fees/recompras)
+async function loadCapital(userId: string, accountId: number) {
+  const owner = and(eq(accounts.id, accountId), eq(accounts.userId, userId));
+  const [[account], rows, movements] = await db.batch([
+    db.select().from(accounts).where(owner),
+    db.select().from(trades).where(and(ownedTrades(userId), eq(trades.accountId, accountId)))
+      .orderBy(desc(trades.entryDate)),
+    db.select().from(capitalMovements)
+      .where(inArray(capitalMovements.accountId, db.select({ id: accounts.id }).from(accounts).where(owner)))
+      .orderBy(desc(capitalMovements.occurredAt), desc(capitalMovements.id)),
+  ]);
+  if (!account) throw new Error('Cuenta no autorizada');
+  return { account, rows, movements, events: ledger(Number(account.initialBalance), rows, movements) };
+}
+
+export async function getCurrentBalance(userId: string, accountId: number) {
+  await requireSessionUser(userId);
+  const { account, events } = await loadCapital(userId, accountId);
+  return (events.at(-1)?.balance ?? Number(account.initialBalance)).toFixed(2);
+}
+
 export async function getStats(userId: string, accountId: number, daysRange?: number) {
   try {
     await requireSessionUser(userId);
-    const [account] = await db.select().from(accounts)
-      .where(and(
-        eq(accounts.id, accountId), 
-        eq(accounts.userId, userId)
-      ));
-    
-    if (!account) return { success: false, data: null };
-    
+    const { account, rows, movements, events } = await loadCapital(userId, accountId);
     const initialBalance = Number(account.initialBalance);
-
     const cutoff = daysRange && Number.isFinite(daysRange) && daysRange > 0
-      ? new Date(Date.now() - daysRange * 86_400_000)
-      : null;
-    const accountTrades = await db.select().from(trades)
-      .where(and(
-        eq(trades.userId, userId),
-        eq(trades.accountId, accountId),
-        cutoff && Number.isFinite(cutoff.getTime())
-          ? sql`coalesce(${trades.exitDate}, ${trades.entryDate}) >= ${cutoff.toISOString()}::timestamp`
-          : undefined,
-      ))
-      .orderBy(trades.entryDate);
-
-    // Trades currently being managed in Hedge Mode (cobertura activada y en gestión)
-    const managingTrades = accountTrades.filter(t => 
-      t.isHedge && t.hedgeTriggered && t.hedgeStatus === 'MANAGING'
-    );
-
-    // Trades cerrados o con resultado definido (no en gestión activa)
-    const closedTrades = accountTrades.filter(t => {
-      if (t.isHedge && t.hedgeTriggered && t.hedgeStatus === 'MANAGING') return false;
-      return t.pnl !== null || 
-             (t.status && t.status !== 'OPEN') || 
-             t.exitPrice !== null || 
-             (t.isHedge && t.hedgeTriggered && ['WIN', 'LOSS', 'BREAKEVEN'].includes(t.hedgeStatus || ''));
-    });
-
-    let netPnL = 0;
+      ? Date.now() - daysRange * 86_400_000 : -Infinity;
+    const period = summarize(balanceBefore(events, initialBalance, cutoff), events.filter(e => e.at >= cutoff));
+    const managingTrades = rows.filter(isManaging);
+    const closedTrades = rows.filter(t => (t.exitDate ?? t.entryDate).getTime() >= cutoff && realized(t) !== null);
     let grossProfit = 0;
     let grossLoss = 0;
     let wins = 0;
-    let totalCommission = 0;
-    let totalFundingFee = 0;
-    let peakBalance = initialBalance;
-    let maxDrawdown = 0;
+    let losses = 0;
 
     const rebuyBuckets = {
       clean0: { label: '0 Recompras (Limpio)', total: 0, wins: 0, pnl: 0 },
@@ -409,33 +397,10 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
       hedged: { label: 'Cobertura Activada', total: 0, wins: 0, pnl: 0 },
     };
     
-    const chartData = [{ date: 'Start', balance: initialBalance, pnl: 0 }];
-    let currentBalance = initialBalance;
-
     closedTrades.forEach(trade => {
-      let pnl = 0;
-      if (trade.pnl !== null) {
-        pnl = Number(trade.pnl);
-      } else if (trade.isHedge && trade.hedgeTriggered && trade.hedgePnl !== null) {
-        pnl = Number(trade.hedgePnl);
-      } else if (trade.exitPrice && trade.entryPrice && trade.size) {
-        const entry = Number(trade.entryPrice);
-        const exit = Number(trade.exitPrice);
-        const sz = Number(trade.size);
-        pnl = (exit - entry) * sz * (trade.type === 'LONG' ? 1 : -1);
-      }
-
-      if (trade.commission) totalCommission += Number(trade.commission);
-      if (trade.fundingFee) totalFundingFee += Number(trade.fundingFee);
-
-      netPnL += pnl;
-      currentBalance += pnl;
-      if (currentBalance > peakBalance) peakBalance = currentBalance;
-      const dd = peakBalance > 0 ? ((peakBalance - currentBalance) / peakBalance) * 100 : 0;
-      if (dd > maxDrawdown) maxDrawdown = dd;
-
+      const pnl = realized(trade)!;
       if (pnl > 0) { grossProfit += pnl; wins++; } 
-      else { grossLoss += Math.abs(pnl); }
+      else if (pnl < 0) { grossLoss += Math.abs(pnl); losses++; }
 
       const bucketKey = trade.hedgeTriggered
         ? 'hedged'
@@ -447,12 +412,6 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
       rebuyBuckets[bucketKey].total += 1;
       if (pnl > 0) rebuyBuckets[bucketKey].wins += 1;
       rebuyBuckets[bucketKey].pnl += pnl;
-
-      chartData.push({
-        date: trade.exitDate ? new Date(trade.exitDate).toLocaleDateString() : (trade.entryDate ? new Date(trade.entryDate).toLocaleDateString() : 'N/A'),
-        balance: Number(currentBalance.toFixed(2)),
-        pnl: Number(pnl.toFixed(2))
-      });
     });
 
     // Calcular la cantidad congelada que se está perdiendo en coberturas en gestión (flotante pendiente)
@@ -476,38 +435,32 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
       totalFrozenLoss += loss;
     });
 
-    // Descontar el flotante pendiente del saldo actual de la cuenta
-    currentBalance -= totalFrozenLoss;
-
-    if (totalFrozenLoss > 0) {
-      chartData.push({
-        date: 'Flotante Pendiente',
-        balance: Number(currentBalance.toFixed(2)),
-        pnl: -Number(totalFrozenLoss.toFixed(2))
-      });
-    }
-
     const totalTrades = closedTrades.length;
     const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
-    const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss) : (grossProfit > 0 ? 999 : 0);
+    const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss).toFixed(2) : grossProfit > 0 ? '∞' : '—';
 
     return {
       success: true,
       data: {
         totalTrades,
-        netPnL: netPnL.toFixed(2),
+        accountId, events, movements, version: account.capitalVersion, target: account.targetBalance,
+        createdAt: account.createdAt,
+        netPnL: period.pnl.toFixed(2),
         winRate: winRate.toFixed(1),
-        profitFactor: profitFactor.toFixed(2),
-        currentBalance: currentBalance.toFixed(2),
-        initialBalance: initialBalance.toString(),
-        chartData,
+        profitFactor,
+        currentBalance: period.balance.toFixed(2),
+        estimatedEquity: (period.balance - totalFrozenLoss).toFixed(2),
+        opening: period.opening, returnPct: period.returnPct,
+        deposits: period.deposits, withdrawals: period.withdrawals,
+        initialBalance: account.initialBalance,
+        chartData: period.chart,
         wins,
-        losses: totalTrades - wins,
+        losses,
         totalFrozenLoss: totalFrozenLoss.toFixed(2),
         managingCount: managingTrades.length,
-        totalCommission: totalCommission.toFixed(2),
-        totalFundingFee: totalFundingFee.toFixed(2),
-        maxDrawdown: maxDrawdown.toFixed(2),
+        totalCommission: period.commission.toFixed(2),
+        totalFundingFee: period.funding.toFixed(2),
+        maxDrawdown: period.drawdown?.toFixed(2) ?? null,
         rebuyBreakdown: Object.values(rebuyBuckets).map((b) => ({
           ...b,
           pnl: Number(b.pnl.toFixed(2)),
@@ -521,69 +474,60 @@ export async function getStats(userId: string, accountId: number, daysRange?: nu
   }
 }
 
-export async function updateInitialBalance(userId: string, accountId: number, newBalance: string) {
+type CapitalChange =
+  | { type: 'deposit' | 'withdraw'; amount: string; at: number; note: string }
+  | { type: 'void'; id: number }
+  | { type: 'settings'; initial: string; target: string; confirmed: boolean };
+
+export async function saveCapital(accountId: number, version: number, change: CapitalChange) {
   try {
-    await requireSessionUser(userId);
-    const [updated] = await db.update(accounts)
-      .set({ initialBalance: newBalance })
-      .where(and(eq(accounts.id, accountId), eq(accounts.userId, userId))).returning({ id: accounts.id });
-    if (!updated) return { success: false, error: 'Cuenta no autorizada' };
-
-    revalidatePath('/');
-    return { success: true };
-  } catch (error) {
-    console.error('Error updating balance:', error);
-    return { success: false, error: 'Failed to update balance' };
-  }
-}
-
-export async function getCalendarData(userId: string, accountId: number) {
-  try {
-    await requireSessionUser(userId);
-    const accountTrades = await db.select({
-      entryDate: trades.entryDate,
-      exitDate: trades.exitDate,
-      pnl: trades.pnl,
-      isHedge: trades.isHedge,
-      hedgeTriggered: trades.hedgeTriggered,
-      hedgeStatus: trades.hedgeStatus,
-      hedgePnl: trades.hedgePnl
-    })
-    .from(trades)
-    .where(and(
-      ownedTrades(userId),
-      eq(trades.accountId, accountId)
-    ));
-
-    const dailyData: Record<string, number> = {};
-
-    accountTrades.forEach(trade => {
-      if (trade.isHedge && trade.hedgeTriggered && trade.hedgeStatus === 'MANAGING') return;
-      let pnl: number | null = null;
-      if (trade.pnl !== null) {
-        pnl = Number(trade.pnl);
-      } else if (trade.isHedge && trade.hedgeTriggered && trade.hedgePnl !== null) {
-        pnl = Number(trade.hedgePnl);
+    const userId = await requireSessionUser();
+    const { account, rows, movements } = await loadCapital(userId, accountId);
+    const conflict = 'La cuenta cambió. Actualiza la página antes de volver a intentarlo.';
+    if (version !== account.capitalVersion) return { error: conflict };
+    const invalid = 'Revisa el importe, la fecha y los datos del movimiento.';
+    const insufficient = 'El saldo sería insuficiente para este retiro o uno posterior.';
+    const initial = Number(account.initialBalance);
+    // Compare and increment in the same statement as the write, including double submits.
+    const owner = sql`id = ${accountId} AND user_id = ${userId} AND capital_version = ${version}`;
+    const claim = sql`UPDATE accounts SET capital_version = capital_version + 1 WHERE ${owner} RETURNING id`;
+    let statement;
+    if (change.type === 'settings') {
+      const corrected = Number(change.initial) !== initial;
+      if (typeof change.initial !== 'string' || !change.initial) return { error: invalid };
+      if ((corrected && (!validUSD(change.initial) || change.confirmed !== true)) ||
+          (change.target !== '' && (!validUSD(change.target) || Number(change.target) <= 0))) {
+        return { error: 'Revisa el capital y confirma cualquier corrección del importe inicial.' };
       }
-      if (pnl === null) return;
-
-      const dateObj = trade.exitDate || trade.entryDate;
-      if (!dateObj) return;
-      const dateKey = new Date(dateObj).toISOString().split('T')[0];
-      if (!dailyData[dateKey]) dailyData[dateKey] = 0;
-      dailyData[dateKey] += pnl;
-    });
-
-    const result = Object.entries(dailyData).map(([date, pnl]) => ({
-      date,
-      pnl: Number(pnl.toFixed(2))
-    }));
-
-    return { success: true, data: result };
-
-  } catch (error) {
-    console.error("Calendar data error:", error);
-    return { success: false, data: [] };
+      if (corrected && overdrawn(ledger(Number(change.initial), rows, movements))) return { error: insufficient };
+      statement = sql`UPDATE accounts SET initial_balance = ${corrected ? change.initial : account.initialBalance}, target_balance = ${change.target || null},
+        capital_version = capital_version + 1 WHERE ${owner} RETURNING id`;
+    } else if (change.type === 'void') {
+      if (!movements.some(m => m.id === change.id && !m.voidedAt)) return { error: conflict };
+      if (overdrawn(ledger(initial, rows, movements.filter(m => m.id !== change.id)))) return { error: insufficient };
+      statement = sql`WITH owned AS (${claim})
+        UPDATE capital_movements SET voided_at = now()
+        WHERE id = ${change.id} AND account_id IN (SELECT id FROM owned) AND voided_at IS NULL RETURNING id`;
+    } else {
+      if (!['deposit', 'withdraw'].includes(change.type) || !validUSD(change.amount) || Number(change.amount) <= 0 ||
+          typeof change.note !== 'string' || change.note.length > 240 || !Number.isSafeInteger(change.at) ||
+          change.at <= 0 || change.at > Date.now()) return { error: invalid };
+      const amount = change.type === 'withdraw' ? `-${change.amount}` : change.amount;
+      const occurredAt = new Date(change.at);
+      const candidate = { id: Number.MAX_SAFE_INTEGER, amount, occurredAt, voidedAt: null };
+      if (change.type === 'withdraw' && overdrawn(ledger(initial, rows, [...movements, candidate]))) {
+        return { error: insufficient };
+      }
+      statement = sql`WITH owned AS (${claim})
+        INSERT INTO capital_movements (account_id, amount, occurred_at, note)
+        SELECT id, ${amount}, ${occurredAt.toISOString()}, ${change.note.trim()} FROM owned RETURNING id`;
+    }
+    const result = await db.execute(statement);
+    if (!result.rows.length) return { error: conflict };
+    revalidatePath('/dashboard');
+    return { error: null };
+  } catch {
+    return { error: 'No se pudo confirmar el cambio. Verifica el historial antes de reintentar.' };
   }
 }
 

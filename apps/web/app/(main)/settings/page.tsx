@@ -17,10 +17,12 @@ import { useAuth } from '@/app/hooks/useAuth';
 import { engineApi, EngineConfig } from '@/app/lib/engineClient';
 import { setBinanceSyncedAccount } from '@/app/actions';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { SettingsModal } from '@/components/SettingsModal';
 
 export default function SettingsPage() {
   const { user } = useAuth();
   const { accounts, selectedAccount } = useAccount();
+  const [capitalOpen, setCapitalOpen] = useState(false);
   const { snapshot, engineOnline, logs, refreshSnapshot } = useEngine();
 
   const hydratedCfgRef = useRef(false);
@@ -162,6 +164,19 @@ export default function SettingsPage() {
             Parámetros globales del Vigilante, vinculación automática con tu Journal, pausa segura y logs en vivo.
           </p>
         </div>
+
+        {selectedAccount && (
+          <div className="console-panel p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-medium">Capital de {selectedAccount.name}</h2>
+              <p className="text-xs text-muted mt-1">Inicial: ${selectedAccount.initialBalance} · Objetivo: {selectedAccount.targetBalance ? `$${selectedAccount.targetBalance}` : 'Sin definir'}</p>
+            </div>
+            <button className="btn-quiet" onClick={() => setCapitalOpen(true)}>Configurar capital</button>
+            {capitalOpen && <SettingsModal key={selectedAccount.id} accountId={selectedAccount.id}
+              currentInitialBalance={selectedAccount.initialBalance} target={selectedAccount.targetBalance}
+              version={selectedAccount.capitalVersion} onClose={() => setCapitalOpen(false)} />}
+          </div>
+        )}
 
         {/* Joined 2-column config panels */}
         <div className="console-panels grid-cols-1 lg:grid-cols-2">

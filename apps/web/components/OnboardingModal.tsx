@@ -70,7 +70,8 @@ export function OnboardingModal() {
                 id="onb-balance"
                 required
                 type="number"
-                step="any"
+                step="0.01"
+                max="999999999999.99"
                 min="0"
                 placeholder="10000.00"
                 value={balance}

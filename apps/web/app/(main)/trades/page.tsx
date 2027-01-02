@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 
 interface TradeRow {
+  entryBalance?: string;
   id: number;
   symbol: string;
   type: string;
@@ -609,7 +610,7 @@ export default function TradesPage() {
                   const isLong = trade.type === 'LONG';
                   const isManaging =
                     trade.hedgeStatus === 'MANAGING' && trade.isHedge && trade.hedgeTriggered;
-                  const risk = getTradeRiskMetrics(trade, selectedAccount?.initialBalance);
+                  const risk = getTradeRiskMetrics(trade, trade.entryBalance);
                   const duration = formatTradeDuration(trade.entryDate, trade.exitDate);
                   const numericPnl =
                     trade.pnl !== null && trade.pnl !== undefined ? Number(trade.pnl) : null;
