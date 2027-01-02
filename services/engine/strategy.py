@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 
 def round_price(price: float | Decimal, tick_size: Decimal) -> str:
@@ -251,8 +251,14 @@ def calculate_entry_by_size(
     if total_qty <= 0 or levels[0][1] <= 0:
         raise ValueError("El tamaño resultante es inferior al mínimo permitido por Binance.")
 
-    trigger_raw = avg - risk_usd / total_qty if direction == "LONG" else avg + risk_usd / total_qty
-    trigger_rounded = float(round_price(trigger_raw, filters["tickSize"])) if trigger_raw > 0 else 0.0
+    # Redondear hacia el promedio para no exceder el presupuesto por tickSize.
+    cost = sum(Decimal(str(p)) * Decimal(str(q)) for p, q in levels)
+    quantity = sum(Decimal(str(q)) for _, q in levels)
+    target = Decimal(str(risk_usd))
+    tick = filters["tickSize"]
+    trigger_raw = (cost - target) / quantity if direction == "LONG" else (cost + target) / quantity
+    rounding = ROUND_CEILING if direction == "LONG" else ROUND_FLOOR
+    trigger_rounded = float((trigger_raw / tick).to_integral_value(rounding=rounding) * tick) if trigger_raw > 0 else 0.0
 
     prices = [p for p, _ in levels]
     invalid_trigger = (
@@ -298,3 +304,20 @@ def calculate_entry_by_size(
             + notional_errors
         ),
     }
+
+
+def max_initial_notional_by_risk(direction: str, entry_price: float, risk_usd: float,
+                                 dist_pct: float, num_recompras: int, filters: dict) -> float:
+    """Límite teórico por riesgo al tick siguiente a la última recompra, no por margen."""
+    step = filters["stepSize"]
+    levels, _, _ = build_protection_plan(direction, entry_price, float(step), dist_pct, num_recompras, filters)
+    tick = filters["tickSize"]
+    last = Decimal(str(levels[-1][0]))
+    trigger = last - tick if direction == "LONG" else last + tick
+    if trigger <= 0:
+        return 0.0
+    per_step = sum(abs(Decimal(str(p)) - trigger) * Decimal(str(q)) for p, q in levels)
+    if per_step <= 0:
+        return 0.0
+    steps = (Decimal(str(risk_usd)) / per_step).to_integral_value(rounding=ROUND_FLOOR)
+    return float(steps * step * Decimal(str(levels[0][0])))

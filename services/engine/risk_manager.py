@@ -333,6 +333,12 @@ async def authorize(plan):
         if not _has_live_equity_baseline() or not cfg.BINANCE_CONFIGURED:
             await reject(equity_status()["reason"], symbol)
     cost, budget = entry_costs(plan)
+    if plan["auto_protect"]:
+        if plan.get("risk_usdt") is None and (plan.get("balance") is None or plan.get("risk_pct") is None):
+            await reject("No se puede verificar el riesgo objetivo.", symbol)
+        target = d(plan["risk_usdt"]) if plan.get("risk_usdt") is not None else d(plan["balance"]) * d(plan["risk_pct"]) / 100
+        if budget > target:
+            await reject("El riesgo calculado supera el riesgo objetivo.", symbol)
     if caps.leverage and plan["leverage"] > caps.leverage:
         await reject("Se supera el apalancamiento autorizado.", symbol)
     if caps.exposure and cost > caps.exposure:
