@@ -192,7 +192,7 @@ function CommandPaletteInner({ onClose }: { onClose: () => void }) {
         id: `acc-${acc.id}`,
         group: 'Cuentas Journal',
         label: acc.name,
-        sublabel: `Capital base $${Number(acc.initialBalance).toLocaleString()}`,
+        sublabel: `Capital inicial $${Number(acc.initialBalance).toLocaleString()}`,
         keywords: `cuenta account journal ${acc.name}`,
         icon: <Wallet size={14} className={isCurrent ? 'text-accent' : 'text-muted'} aria-hidden="true" />,
         badge: isCurrent ? 'Activa' : undefined,

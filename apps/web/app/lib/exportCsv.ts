@@ -35,6 +35,15 @@ export interface TradeExportItem {
   [key: string]: unknown;
 }
 
+function capitalRows(stats: NonNullable<ExportStatsParams['stats']>): [string, string, string][] {
+  if (stats.deposits === undefined || stats.withdrawals === undefined) return [];
+  return [
+    ['Depósitos', `$${stats.deposits.toFixed(2)}`, 'Entradas de capital'],
+    ['Retiros', `$${stats.withdrawals.toFixed(2)}`, 'Salidas de capital'],
+    ['TWR realizado', stats.returnPct == null ? '—' : `${stats.returnPct.toFixed(2)}%`, 'Rentabilidad ajustada por movimientos'],
+  ];
+}
+
 export interface ExportStatsParams {
   accountName: string;
   stats?: {
@@ -44,6 +53,9 @@ export interface ExportStatsParams {
     totalTrades: number;
     currentBalance: string;
     initialBalance: string;
+    deposits?: number;
+    withdrawals?: number;
+    returnPct?: number | null;
   } | null;
   hedgeData?: {
     totalHedgeTrades: number;
@@ -213,7 +225,8 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
   if (stats) {
     t1Data.push(
       ['Balance Inicial', `$${stats.initialBalance}`, 'Capital con el que inició la cuenta'],
-      ['Balance Actual', `$${stats.currentBalance}`, 'Capital actual en tiempo real'],
+      ['Balance Actual', `$${stats.currentBalance}`, 'Saldo realizado del diario'],
+      ...capitalRows(stats),
       ['Net PnL Total', `${Number(stats.netPnL) >= 0 ? '+' : ''}$${stats.netPnL}`, 'Beneficio o pérdida total acumulada'],
       ['Win Rate Global', `${stats.winRate}%`, 'Tasa de acierto de operaciones cerradas'],
       ['Profit Factor', stats.profitFactor, 'Ratio ganancia bruta / pérdida bruta'],
@@ -276,7 +289,7 @@ export async function exportStatisticsExcel({ accountName, stats, hedgeData, tra
     ];
 
     if (hedgeData.managingCount && hedgeData.managingCount > 0) {
-      t2Data.push(['En Gestión Activa', `${hedgeData.managingCount} ops`, `${hedgeData.managingRate || '0.0'}%`, `-$${hedgeData.totalManagingFrozenLoss || '0.00'} Flotante`, 'Coberturas activas con flotante negativo descontado']);
+      t2Data.push(['En Gestión Activa', `${hedgeData.managingCount} ops`, `${hedgeData.managingRate || '0.0'}%`, `-$${hedgeData.totalManagingFrozenLoss || '0.00'} Flotante`, 'Pérdida flotante pendiente de realización']);
     }
 
     t2Data.push(
@@ -593,7 +606,8 @@ export function exportStatisticsCSV({ accountName, stats, hedgeData, trades }: E
 
   if (stats) {
     lines.push(['Balance Inicial', `$${stats.initialBalance}`, 'Capital con el que inició la cuenta'].map(escapeCsv).join(','));
-    lines.push(['Balance Actual', `$${stats.currentBalance}`, 'Capital actual en tiempo real'].map(escapeCsv).join(','));
+    lines.push(['Balance Actual', `$${stats.currentBalance}`, 'Saldo realizado del diario'].map(escapeCsv).join(','));
+    for (const row of capitalRows(stats)) lines.push(row.map(escapeCsv).join(','));
     lines.push(['Net PnL Total', `${Number(stats.netPnL) >= 0 ? '+' : ''}$${stats.netPnL}`, 'Beneficio o pérdida total acumulada'].map(escapeCsv).join(','));
     lines.push(['Win Rate Global', `${stats.winRate}%`, 'Tasa de acierto de operaciones cerradas'].map(escapeCsv).join(','));
     lines.push(['Profit Factor', stats.profitFactor, 'Ratio ganancia bruta / pérdida bruta'].map(escapeCsv).join(','));
@@ -658,7 +672,7 @@ export function exportStatisticsCSV({ accountName, stats, hedgeData, trades }: E
         `${hedgeData.managingCount} ops`,
         `${hedgeData.managingRate || '0.0'}%`,
         `-$${hedgeData.totalManagingFrozenLoss || '0.00'} Flotante`,
-        'Coberturas activas con flotante negativo descontado'
+        'Pérdida flotante pendiente de realización'
       ].map(escapeCsv).join(','));
     }
 

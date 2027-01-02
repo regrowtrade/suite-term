@@ -18,18 +18,19 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { monthReport, type LedgerEvent, type dailySessions } from '@/app/lib/capital';
+import { money, percent } from './Capital';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-interface DayData {
-  date: string;
-  pnl: number;
-}
-
 interface PnLCalendarProps {
-  data: DayData[];
+  data: ReturnType<typeof dailySessions>;
+  events: LedgerEvent[];
+  initial: number;
+  accountId: number;
+  firstMonth: string;
 }
 
 function formatPnlWithDecimals(val: number) {
@@ -41,7 +42,7 @@ function formatPnlWithDecimals(val: number) {
   return `${sign}$${formattedAbs}`;
 }
 
-export function PnLCalendar({ data }: PnLCalendarProps) {
+export function PnLCalendar({ data, events, initial, accountId, firstMonth }: PnLCalendarProps) {
   const [currentMonth, setCurrentMonth] = useState(new Date());
 
   const monthStart = startOfMonth(currentMonth);
@@ -66,14 +67,41 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
   const goToday = () => setCurrentMonth(new Date());
   const today = new Date();
 
-  const currentMonthDays = data.filter((d) => {
-    const itemDate = new Date(d.date + 'T00:00:00');
-    return isSameMonth(itemDate, currentMonth);
-  });
+  const month = format(currentMonth, 'yyyy-MM');
+  const previous = format(subMonths(currentMonth, 1), 'yyyy-MM');
+  const report = monthReport(initial, events, month);
+  const comparison = previous >= firstMonth ? monthReport(initial, events, previous) : null;
+  const { pnl: monthTotalPnL, wins: greenDaysCount, losses: redDaysCount } = report;
+  const inProgress = month === format(today, 'yyyy-MM');
+  const metrics = [
+    ['Apertura', money(report.opening)], ['Depósitos', money(report.deposits)],
+    ['Retiros', money(report.withdrawals)], [inProgress ? 'Saldo actual' : 'Cierre', money(report.balance)],
+    ['Ganancias brutas', money(report.grossProfit)], ['Pérdidas brutas', money(report.grossLoss)],
+    ['Comisiones', money(report.commission)], ['Funding', money(report.funding)],
+    ['PnL neto', money(report.pnl)], ['TWR realizado', percent(report.returnPct)],
+    ['Días operados', report.count], ['Break even', report.even],
+    ['Mejor día', report.best === null ? '—' : money(report.best)],
+    ['Peor día', report.worst === null ? '—' : money(report.worst)],
+    ['Promedio diario', report.average === null ? '—' : money(report.average)],
+    ['Drawdown máx.', percent(report.drawdown)],
+  ];
 
-  const monthTotalPnL = currentMonthDays.reduce((acc, curr) => acc + (Number(curr.pnl) || 0), 0);
-  const greenDaysCount = currentMonthDays.filter((d) => d.pnl > 0).length;
-  const redDaysCount = currentMonthDays.filter((d) => d.pnl < 0).length;
+  function download() {
+    const rows = [
+      ['Cuenta', accountId, 'Mes', month, 'USD'], ...metrics,
+      ['Días positivos', report.wins], ['Días negativos', report.losses],
+      ['Mes anterior', comparison ? previous : '—', 'PnL', comparison?.pnl ?? '', 'TWR', percent(comparison?.returnPct ?? null)],
+      [], ['Fecha', 'Apertura', 'Depósitos', 'Retiros', 'PnL neto', 'TWR %', 'Cierre', 'Operado'],
+      ...report.days.map(d => [d.date, d.opening, d.deposits, d.withdrawals, d.pnl, d.returnPct ?? '', d.balance, d.traded ? 'Sí' : 'No']),
+    ];
+    const csv = rows.map(row => row.map(cell => `"${cell}"`).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `rendimiento-${accountId}-${month}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <Tooltip.Provider delayDuration={800}>
@@ -85,11 +113,12 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
               {format(currentMonth, 'MMMM yyyy', { locale: es })}
             </h2>
             <p className="text-xs text-muted mt-0.5">
-              Distribución de PnL diario y consistencia operativa
+              {inProgress ? 'Mes en curso' : 'Cierre mensual'} · Hora local · Importes en USD
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button className="btn-quiet" type="button" onClick={download}>Exportar CSV</button>
             <span className="chip">
               PnL mes{' '}
               <strong
@@ -115,6 +144,7 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
               <button
                 type="button"
                 onClick={prevMonth}
+                disabled={month <= firstMonth}
                 className="p-1 hover:bg-paper-2 rounded-chip text-muted hover:text-ink transition-colors cursor-pointer"
                 title="Mes anterior"
                 aria-label="Mes anterior"
@@ -131,6 +161,7 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
               <button
                 type="button"
                 onClick={nextMonth}
+                disabled={inProgress}
                 className="p-1 hover:bg-paper-2 rounded-chip text-muted hover:text-ink transition-colors cursor-pointer"
                 title="Siguiente mes"
                 aria-label="Siguiente mes"
@@ -140,6 +171,18 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
             </div>
           </div>
         </div>
+
+        <dl className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-px bg-rule text-xs border-t border-rule">
+          {metrics.map(([label, value]) => (
+            <div className="bg-paper-2 p-3" key={label}>
+              <dt className="text-muted">{label}</dt>
+              <dd className="measured mt-1 text-sm break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {comparison && <p className="px-5 py-3 text-muted text-xs border-y border-rule">
+          Mes anterior ({previous}): PnL {money(comparison.pnl)} · TWR {percent(comparison.returnPct)} · Diferencia de PnL {money(report.pnl - comparison.pnl)}
+        </p>}
 
         {/* CALENDAR GRID (1px seams, zero nested rounded-xl shadow boxes) */}
         <div className="bg-paper-3">
@@ -158,7 +201,7 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
             {calendarDays.map((day) => {
               const dayData = getDayData(day);
               const pnl = dayData ? Number(dayData.pnl) : 0;
-              const hasTrade = !!dayData;
+              const hasTrade = !!dayData?.traded;
               const isCurrentMonth = isSameMonth(day, monthStart);
               const isToday = isSameDay(day, today);
 
@@ -204,6 +247,8 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
                         )}
                       </div>
 
+                      {dayData && (!!dayData.deposits || !!dayData.withdrawals) &&
+                        <span className="text-accent text-xs" aria-label="Movimiento de capital">↕</span>}
                       {hasTrade ? (
                         <span
                           className={cn(
@@ -227,6 +272,12 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
                       <p className="text-muted text-xs border-b border-rule pb-1.5 mb-2 capitalize">
                         {format(day, 'EEEE, d MMMM yyyy', { locale: es })}
                       </p>
+                      {dayData && <div className="text-xs space-y-1 mb-2">
+                        <p>Apertura: {money(dayData.opening)}</p>
+                        <p>Depósitos: {money(dayData.deposits)} · Retiros: {money(dayData.withdrawals)}</p>
+                        <p>Cierre: {money(dayData.balance)}</p>
+                        {hasTrade && <p>TWR: {percent(dayData.returnPct)}</p>}
+                      </div>}
                       {hasTrade ? (
                         <div className="space-y-1.5 text-xs">
                           <div className="flex justify-between items-center gap-3">
@@ -263,7 +314,8 @@ export function PnLCalendar({ data }: PnLCalendarProps) {
           <div className="flex items-center gap-4">
             <span className="chip chip-ok">Sesión positiva</span>
             <span className="chip chip-bad">Sesión negativa</span>
-            <span className="chip">Sin actividad</span>
+            <span className="chip">Sin cierres</span>
+            <span className="text-accent">↕ Capital</span>
           </div>
           <span>Pasa el cursor sobre cualquier día para ver el cierre</span>
         </div>

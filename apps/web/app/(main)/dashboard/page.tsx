@@ -1,40 +1,20 @@
 // app/(main)/dashboard/page.tsx
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/app/hooks/useAuth';
 import { useAccount } from '@/app/context/AccountContext';
-import { getStats, getCalendarData, getStrategyStats, getHedgeStats } from '@/app/actions';
+import { getStats, getStrategyStats, getHedgeStats } from '@/app/actions';
+import { balanceBefore, dailySessions, localDay } from '@/app/lib/capital';
 import Link from 'next/link';
-import { Pencil, Clock, Plus, Terminal as TerminalIcon } from 'lucide-react';
+import { ArrowDownUp, Clock, Plus, Terminal as TerminalIcon } from 'lucide-react';
 import { GrowthChart } from '@/components/GrowthChart';
-import { SettingsModal } from '@/components/SettingsModal';
+import { CapitalHistory, MovementDialog, money, percent, type DashboardStats } from '@/components/Capital';
 import { PnLCalendar } from '@/components/PnLCalendar';
 import { StrategyDonut } from '@/components/StrategyDonut';
 import { HedgeAnalytics } from '@/components/HedgeAnalytics';
 import { TradeModal } from '@/components/TradeModal';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
-
-interface DashboardStats {
-  netPnL: string;
-  winRate: string;
-  profitFactor: string;
-  totalTrades: number;
-  currentBalance: string;
-  initialBalance: string;
-  chartData: { date: string; balance: number; pnl: number }[];
-  totalFrozenLoss?: string;
-  managingCount?: number;
-  totalCommission?: string;
-  totalFundingFee?: string;
-  maxDrawdown?: string;
-  rebuyBreakdown?: { label: string; total: number; wins: number; pnl: number; winRate: number }[];
-}
-
-interface DayData {
-  date: string;
-  pnl: number;
-}
 
 interface StrategyRow {
   name: string;
@@ -43,95 +23,63 @@ interface StrategyRow {
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const { selectedAccount, isLoading: isAccountLoading, refreshCurrentBalance } = useAccount();
+  const { selectedAccount, isLoading: isAccountLoading, syncCapital } = useAccount();
+  const accountId = selectedAccount?.id;
+  const userId = user?.id;
+  const request = useRef(0);
 
   const [loading, setLoading] = useState(true);
   const [daysRange, setDaysRange] = useState<number>(0);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [movementAccount, setMovementAccount] = useState<number | null>(null);
   const [isTradeModalOpen, setIsTradeModalOpen] = useState(false);
 
-  const [stats, setStats] = useState<DashboardStats>({
-    netPnL: '0.00',
-    winRate: '0.0',
-    profitFactor: '0.00',
-    totalTrades: 0,
-    currentBalance: '0.00',
-    initialBalance: '0.00',
-    chartData: [],
-    totalFrozenLoss: '0.00',
-    managingCount: 0,
-  });
-
-  const [calendarData, setCalendarData] = useState<DayData[]>([]);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [failed, setFailed] = useState(false);
   const [strategyData, setStrategyData] = useState<StrategyRow[]>([]);
   const [hedgeData, setHedgeData] = useState<Parameters<typeof HedgeAnalytics>[0]['data']>(null);
 
   const loadData = useCallback(
     async (userId: string, accountId: number, range: number) => {
+      const key = ++request.current;
       setLoading(true);
-
-      const [statsRes, calendarRes, strategyRes, hedgeRes] = await Promise.all([
-        getStats(userId, accountId, range || undefined),
-        getCalendarData(userId, accountId),
-        getStrategyStats(userId, accountId),
-        getHedgeStats(userId, accountId),
-      ]);
-
-      if (statsRes.success && statsRes.data) {
-        const backendData = statsRes.data as DashboardStats;
-        setStats({
-          netPnL: backendData.netPnL,
-          winRate: backendData.winRate,
-          profitFactor: backendData.profitFactor,
-          totalTrades: backendData.totalTrades,
-          currentBalance: backendData.currentBalance,
-          initialBalance: backendData.initialBalance || '0',
-          chartData: backendData.chartData || [],
-          totalFrozenLoss: backendData.totalFrozenLoss || '0.00',
-          managingCount: backendData.managingCount || 0,
-          totalCommission: backendData.totalCommission || '0.00',
-          totalFundingFee: backendData.totalFundingFee || '0.00',
-          maxDrawdown: backendData.maxDrawdown || '0.00',
-          rebuyBreakdown: backendData.rebuyBreakdown || [],
+      setFailed(false);
+      try {
+        const [statsRes, strategyRes, hedgeRes] = await Promise.all([
+          getStats(userId, accountId, range || undefined),
+          getStrategyStats(userId, accountId),
+          getHedgeStats(userId, accountId),
+        ]);
+        if (key !== request.current) return;
+        if (!statsRes.data) throw new Error('Sin datos');
+        setStats(statsRes.data);
+        syncCapital(accountId, statsRes.data.currentBalance, {
+          capitalVersion: statsRes.data.version,
+          initialBalance: statsRes.data.initialBalance,
+          targetBalance: statsRes.data.target,
         });
-      }
-
-      if (calendarRes.success && calendarRes.data) {
-        setCalendarData(calendarRes.data as DayData[]);
-      }
-
-      if (strategyRes.success && strategyRes.data) {
-        setStrategyData(strategyRes.data as StrategyRow[]);
-      }
-
-      if (hedgeRes.success && hedgeRes.data) {
+        setStrategyData(strategyRes.data ?? []);
         setHedgeData(hedgeRes.data as Parameters<typeof HedgeAnalytics>[0]['data']);
-      }
-
-      setLoading(false);
-      if (refreshCurrentBalance) {
-        refreshCurrentBalance();
+      } catch {
+        if (key === request.current) setFailed(true);
+      } finally {
+        if (key === request.current) setLoading(false);
       }
     },
-    [refreshCurrentBalance]
+    [syncCapital]
   );
 
   useEffect(() => {
-    if (user && selectedAccount) {
+    if (userId && accountId) {
       queueMicrotask(() => {
-        void loadData(user.id, selectedAccount.id, daysRange);
+        void loadData(userId, accountId, daysRange);
       });
     }
-  }, [user, selectedAccount, daysRange, loadData]);
+  }, [userId, accountId, daysRange, loadData]);
 
-  const netPnlNum = Number(stats.netPnL);
-  const isPnlPositive = netPnlNum >= 0;
-  const initialBalNum = Number(stats.initialBalance) || 1;
-  const returnPercentage = ((netPnlNum / initialBalNum) * 100).toFixed(2);
-  const winRateNum = Number(stats.winRate);
-  const profitFactorNum = Number(stats.profitFactor);
-
-  if (isAccountLoading || !selectedAccount) {
+  if (failed && userId && accountId) return <div role="alert" className="console-panel p-5">
+    No se pudo cargar el saldo. <button className="btn-quiet" onClick={() => void loadData(userId, accountId, daysRange)}>Reintentar</button>
+  </div>;
+  if (isAccountLoading || !selectedAccount || !userId || !stats || stats.accountId !== accountId) {
     return (
       <div className="space-y-5 pb-12">
         <Skeleton className="h-32 w-full" />
@@ -148,6 +96,17 @@ export default function DashboardPage() {
     );
   }
 
+  const isPnlPositive = Number(stats.netPnL) >= 0;
+  const winRateNum = Number(stats.winRate);
+  const profitFactorNum = Number(stats.profitFactor);
+  const initial = Number(stats.initialBalance);
+  const today = new Date();
+  const dayStart = today.setHours(0, 0, 0, 0);
+  const opening = balanceBefore(stats.events, initial, dayStart);
+  const sessions = dailySessions(initial, stats.events);
+  const session = sessions.find(d => d.date === localDay(dayStart));
+  const reload = () => void loadData(userId, selectedAccount.id, daysRange);
+  const periodLabel = daysRange ? `Últimos ${daysRange} días` : 'Histórico';
   return (
     <div className="space-y-5 pb-12">
       {/* ACCOUNT EQUITY HEADER (Console reading set large, no glow, no nested cards) */}
@@ -158,9 +117,11 @@ export default function DashboardPage() {
               {selectedAccount.name}
             </h1>
             <p className="text-sm text-muted">
-              Rendimiento acumulado, curva de capital y gestión de coberturas de la cuenta{' '}
-              <span className="measured text-ink-2">#{selectedAccount.id}</span>.
+              Cuenta #{selectedAccount.id} · Capital inicial {money(initial)} · Apertura de hoy {money(opening)}
             </p>
+            {session?.traded && <p className="text-xs text-ink-2">
+              Hoy · PnL {money(session.pnl)} · Rendimiento {percent(session.returnPct)}
+            </p>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -178,45 +139,39 @@ export default function DashboardPage() {
             </Link>
             <button
               type="button"
-              onClick={() => setIsSettingsOpen(true)}
+              disabled={loading}
+              onClick={() => setMovementAccount(selectedAccount.id)}
               className="btn-quiet"
             >
-              <Pencil size={13} aria-hidden="true" />
-              <span>Editar capital base</span>
+              <ArrowDownUp size={14} aria-hidden="true" />
+              <span>Movimientos de capital</span>
             </button>
           </div>
         </div>
 
         <div className="lg:col-span-5 p-6 bg-paper-3 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-muted">Equity actual</span>
-            <span className={`chip measured ${isPnlPositive ? 'chip-ok' : 'chip-bad'}`}>
-              {isPnlPositive ? '+' : ''}
-              {returnPercentage}%
-            </span>
+            <span className="text-xs font-medium text-muted">Saldo realizado actual · USD</span>
+            <span className="chip">{periodLabel}</span>
           </div>
 
           {loading ? (
             <Skeleton className="h-10 w-44" />
           ) : (
             <p className="reading-lg text-3xl sm:text-4xl text-ink">
-              ${Number(stats.currentBalance).toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {money(+stats.currentBalance)}
             </p>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-rule text-xs">
             <span className="text-muted">
-              Capital base{' '}
-              <span className="measured text-ink-2">
-                ${Number(stats.initialBalance).toLocaleString()}
-              </span>
+              Depósitos <span className="measured text-ink-2">{money(stats.deposits)}</span>
             </span>
+            <span className="text-muted">Retiros <span className="measured text-ink-2">{money(stats.withdrawals)}</span></span>
+            {stats.target && <span>Objetivo {money(+stats.target)} · Diferencia {money(+stats.currentBalance - +stats.target)}</span>}
             {stats.totalFrozenLoss && Number(stats.totalFrozenLoss) > 0 && (
               <span className="chip chip-accent measured">
-                <Clock size={11} aria-hidden="true" /> -${stats.totalFrozenLoss} ({stats.managingCount} en gestión)
+                <Clock size={11} aria-hidden="true" /> Equity estimado {money(+stats.estimatedEquity)} · {money(-Number(stats.totalFrozenLoss))} ({stats.managingCount} en gestión)
               </span>
             )}
           </div>
@@ -235,19 +190,14 @@ export default function DashboardPage() {
           <div className={`p-5 ${isPnlPositive ? 'row-ok' : 'row-bad'}`}>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted">PnL neto</span>
-              <span className={`chip measured ${isPnlPositive ? 'chip-ok' : 'chip-bad'}`}>
-                {isPnlPositive ? '+' : ''}
-                {returnPercentage}%
+              <span className={`chip measured ${stats.returnPct === null ? '' : stats.returnPct >= 0 ? 'chip-ok' : 'chip-bad'}`}>
+                TWR {percent(stats.returnPct)}
               </span>
             </div>
             <p className={`reading-lg text-2xl sm:text-3xl mt-2 ${isPnlPositive ? 'text-ok' : 'text-bad'}`}>
-              {isPnlPositive ? '+' : ''}$
-              {Number(stats.netPnL).toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {isPnlPositive ? '+' : ''}{money(+stats.netPnL)}
             </p>
-            <p className="text-xs text-muted mt-2">Resultado neto acumulado</p>
+            <p className="text-xs text-muted mt-2">{periodLabel} · Apertura {money(stats.opening)}</p>
           </div>
 
           <div className="p-5">
@@ -275,17 +225,21 @@ export default function DashboardPage() {
               <span className="text-xs font-medium text-muted">Profit Factor</span>
               <span
                 className={`chip ${
-                  profitFactorNum >= 2.0
+                  !stats.losses
+                    ? ''
+                    : profitFactorNum >= 2.0
                     ? 'chip-ok'
                     : profitFactorNum >= 1.2
                       ? 'chip-cool'
                       : ''
                 }`}
               >
-                {profitFactorNum >= 2.0 ? 'Excelente' : profitFactorNum >= 1.2 ? 'Rentable' : 'Bajo'}
+                {!stats.losses ? (stats.wins ? 'Sin pérdidas' : 'Sin resultado') : profitFactorNum >= 2.0 ? 'Excelente' : profitFactorNum >= 1.2 ? 'Rentable' : 'Bajo'}
               </span>
             </div>
-            <p className="reading-lg text-2xl sm:text-3xl text-ink mt-2">{stats.profitFactor}</p>
+            <p className="reading-lg text-2xl sm:text-3xl text-ink mt-2">
+              {stats.profitFactor}
+            </p>
             <p className="text-xs text-muted mt-2">Ganancias brutas sobre pérdidas</p>
           </div>
 
@@ -295,7 +249,7 @@ export default function DashboardPage() {
               <span className="chip measured">{daysRange > 0 ? `${daysRange}D` : 'Histórico'}</span>
             </div>
             <p className="reading-lg text-2xl sm:text-3xl text-ink mt-2">{stats.totalTrades}</p>
-            <p className="text-xs text-muted mt-2">Total computado en esta cuenta</p>
+            <p className="text-xs text-muted mt-2">Cierres del período</p>
           </div>
         </div>
       )}
@@ -307,7 +261,7 @@ export default function DashboardPage() {
             <div>
               <h2 className="text-base font-medium text-ink">Curva de crecimiento del capital</h2>
               <p className="text-xs text-muted mt-0.5">
-                Evolución cronológica del saldo tras cada cierre
+                Rentabilidad y drawdown sobre cierres realizados. Se excluye el PnL flotante.
               </p>
             </div>
             <div className="flex gap-1 bg-paper-3 p-1 rounded-pill border border-rule">
@@ -336,7 +290,7 @@ export default function DashboardPage() {
           <div className="flex-1 min-h-[320px]">
             {loading ? (
               <Skeleton className="h-[320px] w-full" />
-            ) : stats.chartData.length > 0 ? (
+            ) : stats.chartData.length > 1 ? (
               <GrowthChart data={stats.chartData} />
             ) : (
               <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-muted border border-dashed border-rule rounded-pill p-8 text-center space-y-1.5">
@@ -354,7 +308,7 @@ export default function DashboardPage() {
         <div className="lg:col-span-4 p-5 flex flex-col">
           <div className="mb-4">
             <h2 className="text-base font-medium text-ink">Fuente de ganancias</h2>
-            <p className="text-xs text-muted mt-0.5">Beneficio agrupado por estrategia</p>
+            <p className="text-xs text-muted mt-0.5">Beneficio histórico por estrategia</p>
           </div>
           <div className="flex-1 min-h-[300px]">
             {loading ? (
@@ -379,7 +333,7 @@ export default function DashboardPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="chip">
-              Drawdown máx. <strong className="measured font-normal text-bad">{stats.maxDrawdown || '0.00'}%</strong>
+              Drawdown máx. <strong className="measured font-normal text-bad">{stats.maxDrawdown === null ? '—' : `${stats.maxDrawdown}%`}</strong>
             </span>
             <span className="chip">
               Comisiones <strong className="measured font-normal text-accent">${stats.totalCommission || '0.00'}</strong>
@@ -408,6 +362,8 @@ export default function DashboardPage() {
         )}
       </div>
 
+      <CapitalHistory key={stats.accountId} stats={stats} onSaved={reload} />
+
       {/* HEDGE ANALYTICS */}
       <HedgeAnalytics
         data={hedgeData}
@@ -423,21 +379,14 @@ export default function DashboardPage() {
         {loading ? (
           <Skeleton className="h-[360px] w-full" />
         ) : (
-          <PnLCalendar data={calendarData} />
+          <PnLCalendar data={sessions} initial={initial} events={stats.events}
+            firstMonth={localDay(Math.min(stats.createdAt?.getTime() ?? dayStart, stats.events[0]?.at ?? dayStart)).slice(0, 7)}
+            accountId={selectedAccount.id} />
         )}
       </div>
 
-      {user && selectedAccount && (
-        <SettingsModal
-          userId={user.id}
-          accountId={selectedAccount.id}
-          isOpen={isSettingsOpen}
-          onClose={() => {
-            setIsSettingsOpen(false);
-            void loadData(user.id, selectedAccount.id, daysRange);
-          }}
-          currentInitialBalance={stats.initialBalance}
-        />
+      {movementAccount === selectedAccount.id && (
+        <MovementDialog stats={stats} name={selectedAccount.name} onClose={() => setMovementAccount(null)} onSaved={reload} />
       )}
 
       {user && selectedAccount && (

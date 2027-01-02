@@ -11,10 +11,24 @@ export const accounts = pgTable('accounts', {
   userId: text('user_id').notNull(),
   name: varchar('name', { length: 50 }).notNull(),
   initialBalance: numeric('initial_balance').notNull().default('0'),
+  targetBalance: numeric('target_balance', { precision: 14, scale: 2 }),
+  capitalVersion: integer('capital_version').notNull().default(0),
   isBinanceSynced: boolean('is_binance_synced').default(false),
   exchange: varchar('exchange', { length: 24 }).default('MANUAL'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+export const capitalMovements = pgTable('capital_movements', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id').references(() => accounts.id, { onDelete: 'cascade' }).notNull(),
+  amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  note: varchar('note', { length: 240 }).notNull().default(''),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  voidedAt: timestamp('voided_at', { withTimezone: true }),
+}, (t) => [
+  index('capital_movements_account_date_idx').on(t.accountId, t.occurredAt, t.id),
+]);
 
 export const trades = pgTable('trades', {
   id: serial('id').primaryKey(),
@@ -104,6 +118,11 @@ export const userProfiles = pgTable('user_profiles', {
 
 export const accountsRelations = relations(accounts, ({ many }) => ({
   trades: many(trades),
+  movements: many(capitalMovements),
+}));
+
+export const capitalRelations = relations(capitalMovements, ({ one }) => ({
+  account: one(accounts, { fields: [capitalMovements.accountId], references: [accounts.id] }),
 }));
 
 export const tradesRelations = relations(trades, ({ one, many }) => ({

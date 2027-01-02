@@ -9,7 +9,7 @@ import {
   Loader2,
   FileSpreadsheet,
 } from 'lucide-react';
-import { getTrades } from '@/app/actions';
+import { getStats, getTrades } from '@/app/actions';
 import { exportStatisticsCSV, exportStatisticsExcel, TradeExportItem } from '@/app/lib/exportCsv';
 import { KpiCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 
@@ -62,23 +62,18 @@ export function HedgeAnalytics({
 }: HedgeAnalyticsProps) {
   const [isExporting, setIsExporting] = useState(false);
 
+  async function fullReport() {
+    if (!userId || !accountId) return { accountName, stats, hedgeData: data, trades: [] };
+    const [journal, summary] = await Promise.all([getTrades(userId, accountId), getStats(userId, accountId)]);
+    const trades: TradeExportItem[] = journal.data;
+    return { accountName, stats: summary.data, hedgeData: data, trades };
+  }
+
   async function handleDownloadExcel() {
     if (!data || isExporting) return;
     setIsExporting(true);
     try {
-      let tradesList: TradeExportItem[] = [];
-      if (userId && accountId) {
-        const res = await getTrades(userId, accountId);
-        if (res.success && res.data) {
-          tradesList = res.data;
-        }
-      }
-      await exportStatisticsExcel({
-        accountName,
-        stats: stats || null,
-        hedgeData: data,
-        trades: tradesList,
-      });
+      await exportStatisticsExcel(await fullReport());
     } catch (err) {
       console.error('Error exporting Excel from HedgeAnalytics:', err);
       exportStatisticsCSV({
@@ -96,19 +91,7 @@ export function HedgeAnalytics({
     if (!data || isExporting) return;
     setIsExporting(true);
     try {
-      let tradesList: TradeExportItem[] = [];
-      if (userId && accountId) {
-        const res = await getTrades(userId, accountId);
-        if (res.success && res.data) {
-          tradesList = res.data;
-        }
-      }
-      exportStatisticsCSV({
-        accountName,
-        stats: stats || null,
-        hedgeData: data,
-        trades: tradesList,
-      });
+      exportStatisticsCSV(await fullReport());
     } catch (err) {
       console.error('Error exporting CSV from HedgeAnalytics:', err);
       exportStatisticsCSV({
@@ -278,7 +261,7 @@ export function HedgeAnalytics({
               </strong>
               {' '}con{' '}
               <span className="measured text-bad">-${data.totalManagingFrozenLoss || '0.00'}</span>{' '}
-              descontados como flotante pendiente.
+              de pérdida flotante, incluida solo en el equity estimado.
             </span>
           </div>
           <span className="chip chip-accent measured">{data.managingRate}% activo</span>

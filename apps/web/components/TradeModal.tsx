@@ -7,6 +7,7 @@ import { useAccount } from '@/app/context/AccountContext';
 import { X, Loader2, ShieldCheck, Clock, Layers, Lock, TrendingUp, TrendingDown } from 'lucide-react';
 
 export interface TradeRecord {
+  entryBalance?: string;
   id?: number | string;
   symbol?: string;
   type?: string;
@@ -58,7 +59,8 @@ function TradeModalForm({
   onClose: () => void; 
   tradeToEdit?: TradeRecord | null;
 }) {
-  const { selectedAccount, refreshCurrentBalance } = useAccount();
+  const { currentBalance, refreshCurrentBalance } = useAccount();
+  const riskBalance = tradeToEdit?.entryBalance ?? currentBalance;
   const [loading, setLoading] = useState(false);
   const [type, setType] = useState<string>(tradeToEdit?.type ? String(tradeToEdit.type) : 'LONG');
 
@@ -111,8 +113,8 @@ function TradeModalForm({
       const calculatedDollarRisk = Math.abs(e - sl) * s;
       if (calculatedDollarRisk > 0) {
         setRiskAmount(calculatedDollarRisk.toFixed(2));
-        if (selectedAccount?.initialBalance) {
-          const bal = parseFloat(selectedAccount.initialBalance);
+        if (riskBalance) {
+          const bal = parseFloat(riskBalance);
           if (bal > 0) {
             setRiskPercentage(((calculatedDollarRisk / bal) * 100).toFixed(2));
           }
@@ -559,8 +561,8 @@ function TradeModalForm({
                             const rPct = parseFloat(riskPercentage.replace(',', '.'));
                             if (!isNaN(num) && !isNaN(rAmt) && !isNaN(rPct) && rAmt > 0) {
                               setHedgePnlPercent(((num / rAmt) * rPct).toFixed(2));
-                            } else if (selectedAccount?.initialBalance) {
-                              const bal = parseFloat(selectedAccount.initialBalance);
+                            } else if (riskBalance) {
+                              const bal = parseFloat(riskBalance);
                               if (!isNaN(bal) && bal > 0 && !isNaN(num)) {
                                 setHedgePnlPercent(((num / bal) * 100).toFixed(2));
                               }
@@ -591,8 +593,8 @@ function TradeModalForm({
                             const rPct = parseFloat(riskPercentage.replace(',', '.'));
                             if (!isNaN(num) && !isNaN(rAmt) && !isNaN(rPct) && rPct > 0) {
                               setHedgePnl(((num / rPct) * rAmt).toFixed(2));
-                            } else if (selectedAccount?.initialBalance) {
-                              const bal = parseFloat(selectedAccount.initialBalance);
+                            } else if (riskBalance) {
+                              const bal = parseFloat(riskBalance);
                               if (!isNaN(bal) && bal > 0 && !isNaN(num)) {
                                 setHedgePnl((bal * (num / 100)).toFixed(2));
                               }
