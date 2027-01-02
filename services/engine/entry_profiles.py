@@ -15,7 +15,7 @@ class Profile(BaseModel):
     id: UUID
     name: str = Field(min_length=1, max_length=32)
     order_type: Literal["LIMIT", "MARKET"]
-    sizing_mode: Literal["by_trigger", "by_size"]
+    sizing_mode: Literal["by_trigger", "by_size", "by_notional"]
     risk_unit: Literal["PERCENT", "USDT"] = "PERCENT"
     risk_value: float | None = Field(default=None, strict=True, gt=0)
     risk_pct: float | None = Field(default=None, strict=True, gt=0, le=50)

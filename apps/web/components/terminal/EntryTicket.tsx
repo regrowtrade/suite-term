@@ -265,7 +265,9 @@ export function EntryTicket({
     ...(snapshot.dry_run ? { working_type: 'CONTRACT_PRICE' as const } : {}),
     ...(byTrigger
       ? { trigger_price: parsedTrigger.ok ? parsedTrigger.value : undefined }
-      : { margin_usdt: parsedMargin.ok ? parsedMargin.value : undefined }),
+      : sizing === 'by_notional'
+        ? { notional_usdt: parsedMargin.ok ? parsedMargin.value : undefined }
+        : { margin_usdt: parsedMargin.ok ? parsedMargin.value : undefined }),
   };
 
   const unavailable = !engineOnline || !snapshot.fresh || !snapshot.as_of || Math.abs(clock - snapshot.as_of) >= 12000
@@ -284,7 +286,7 @@ export function EntryTicket({
     !validLev ? 'Indica un apalancamiento entero entre 1 y 125.' :
     !validTol ? 'La tolerancia previa MARKET debe ser mayor que 0 y hasta 100 bps.' :
     byTrigger && !parsedTrigger.ok ? (trigger.trim() ? parsedTrigger.reason : 'Indica el precio de referencia del gatillo.') :
-    !byTrigger && !parsedMargin.ok ? (margin.trim() ? parsedMargin.reason : 'Indica el margen inicial en USDT.') :
+    !byTrigger && !parsedMargin.ok ? (margin.trim() ? parsedMargin.reason : `Indica el ${sizing === 'by_notional' ? 'tamaño' : 'margen'} inicial en USDT.`) :
     byTrigger && base && parsedTrigger.ok && (side === 'LONG' ? parsedTrigger.value >= base : parsedTrigger.value <= base)
       ? `El gatillo debe quedar ${side === 'LONG' ? 'por debajo' : 'por encima'} de la entrada.` : '';
 
@@ -469,9 +471,14 @@ export function EntryTicket({
             <button type="button" aria-pressed={type === 'LIMIT'} onClick={() => setType('LIMIT')}>Límite</button>
             <button type="button" aria-pressed={type === 'MARKET'} onClick={() => setType('MARKET')}>Mercado</button>
           </div>
-          <select aria-label="Calcular por" value={sizing} onChange={(event) => setSizing(event.target.value === 'by_size' ? 'by_size' : 'by_trigger')}>
+          <select aria-label="Calcular por" value={sizing} onChange={(event) => {
+            const mode = event.target.value;
+            setSizing(mode === 'by_notional' ? 'by_notional' : mode === 'by_size' ? 'by_size' : 'by_trigger');
+            setMargin('');
+          }}>
             <option value="by_trigger">Por gatillo</option>
             <option value="by_size">Por margen</option>
+            <option value="by_notional">Por tamaño</option>
           </select>
         </div>
 
@@ -484,7 +491,7 @@ export function EntryTicket({
           {byTrigger ? (
             <Numeric label={protect ? 'Gatillo de cobertura' : 'Referencia de cálculo'} value={trigger} set={setTrigger} unit="USDT" />
           ) : (
-            <Numeric label="Margen inicial" value={margin} set={setMargin} unit="USDT" />
+            <Numeric label={sizing === 'by_notional' ? 'Tamaño inicial' : 'Margen inicial'} value={margin} set={setMargin} unit="USDT" />
           )}
           <div>
             {type === 'LIMIT' && (
@@ -512,7 +519,7 @@ export function EntryTicket({
                 </button>
               ))}
             </div>
-          ) : (
+          ) : sizing === 'by_size' ? (
             <div className="flex gap-1" role="group" aria-label="Margen inicial como porcentaje del disponible">
               {[25, 50, 75, 100].map(percent => {
                 const value = Math.floor((available ?? 0) * percent) / 100;
@@ -526,7 +533,7 @@ export function EntryTicket({
                 );
               })}
             </div>
-          )}
+          ) : <div className="text-[10px] text-muted">Valor inicial de la posición, sin incluir recompras.</div>}
         </div>
 
         {/* Riesgo en % o USDT + Apalancamiento con presets rápidos */}
@@ -787,6 +794,7 @@ export function EntryTicket({
           <Estimate
             key={key}
             {...{ inputs, snapshot, blocked, livePrice, publish, clock, submit }}
+            onUseMaximum={(value) => setMargin(value.toLocaleString(localeMode === 'es' ? 'es-ES' : 'en-US', { useGrouping: false, maximumFractionDigits: 8 }))}
             recalculate={() => {
               setCycle((n) => n + 1);
               setFeedback('');
@@ -805,14 +813,15 @@ export function EntryTicket({
   );
 }
 
-function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit, recalculate }: {
+function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit, recalculate, onUseMaximum }: {
   inputs: EntryInputs; snapshot: EngineSnapshot; blocked: string; livePrice: number | null; publish: Props['publish'];
-  clock: number; submit: Submit; recalculate: () => void;
+  clock: number; submit: Submit; recalculate: () => void; onUseMaximum: (value: number) => void;
 }) {
   const [draft] = useState(inputs);
   const [plan, setPlan] = useState<EntryEstimate | null>(null);
   const [review, setReview] = useState<EntryPlanPreview | null>(null);
   const [error, setError] = useState('');
+  const [maximum, setMaximum] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const lock = useRef(false);
   const ctx = snapshot.safety.context;
@@ -823,6 +832,7 @@ function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit
       try {
         const result = await engineApi.estimateEntry(draft, ctx, controller.signal);
         if (controller.signal.aborted) return;
+        setMaximum(result.max_initial_notional_by_risk ?? null);
         validatePlan(result, draft);
         setPlan(result);
         publish(result);
@@ -883,6 +893,16 @@ function Estimate({ inputs, snapshot, blocked, livePrice, publish, clock, submit
         </button>
       </div>
       {plan && <Totals plan={plan} />}
+      {draft.sizing_mode !== 'by_trigger' && maximum !== null && (
+        <div className="text-[11px] text-muted">
+          <p>Máximo inicial por riesgo: {amount(maximum, 8)} USDT · margen: {amount(maximum / draft.leverage, 8)} USDT.</p>
+          <p>No incluye límites de saldo ni filtros del exchange; se verifican al revisar.</p>
+          {maximum > 0 && <button type="button" className="text-cool cursor-pointer" onClick={() => {
+            const value = draft.sizing_mode === 'by_notional' ? maximum : maximum / draft.leverage;
+            onUseMaximum(Math.floor(value * 1e8) / 1e8);
+          }}>Usar máximo por riesgo</button>}
+        </div>
+      )}
       {plan?.summary?.over_target && <p className="text-[11px] text-bad">El redondeo del contrato supera el riesgo objetivo.</p>}
       {plan?.order_type === 'MARKET' && livePrice !== plan.entry_price && (
         <p className="text-[11px] text-accent">El último precio cambió. Al revisar se recalculará el plan.</p>

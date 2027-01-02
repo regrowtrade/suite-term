@@ -83,7 +83,7 @@ from binance_service import (
     FINAL_ORDER_STATUSES,
     position_order_locks,
 )
-from strategy import calculate_entry_by_trigger, calculate_entry_by_size
+from strategy import calculate_entry_by_trigger, calculate_entry_by_size, max_initial_notional_by_risk
 from event_bus import event_bus
 from binance_watchdog import watchdog_task, get_watchdog_state
 from alerts import run_alerts, get_vet_stats, load_radar_config, save_radar_config
@@ -531,11 +531,12 @@ class EntryPreviewRequest(BaseModel):
     direction: Literal["LONG", "SHORT"]
     order_type: Literal["MARKET", "LIMIT"] = "LIMIT"
     entry_price: float | None = None
-    sizing_mode: Literal["by_trigger", "by_size"] = "by_trigger"
+    sizing_mode: Literal["by_trigger", "by_size", "by_notional"] = "by_trigger"
     risk_unit: Literal["PERCENT", "USDT"] | None = None
     risk_pct: float | None = Field(default=None, gt=0, le=50)
     trigger_price: float | None = None
     margin_usdt: float | None = None
+    notional_usdt: float | None = None
     leverage: int = Field(default=10, ge=1, le=125)
     dist_pct: float = Field(default=3.0, gt=0, le=50)
     num_recompras: int = Field(default=2, ge=0, le=2)
@@ -793,14 +794,25 @@ async def _compute_entry_plan(req: EntryPreviewRequest, *, balance=None) -> dict
                 req.dist_pct, req.num_recompras, filters, req.leverage,
             )
         else:
-            if not req.margin_usdt or req.margin_usdt <= 0:
+            margin = req.notional_usdt / req.leverage if req.sizing_mode == "by_notional" and req.notional_usdt else req.margin_usdt
+            if req.sizing_mode == "by_notional" and (not req.notional_usdt or req.notional_usdt <= 0):
+                raise ValueError("Debes indicar el tamaño inicial en USDT.")
+            if not margin or margin <= 0:
                 raise ValueError("Debes indicar el margen inicial en USDT para el Modo B.")
             plan = calculate_entry_by_size(
-                req.direction, entry_price, req.margin_usdt, req.leverage, risk_usd,
+                req.direction, entry_price, margin, req.leverage, risk_usd,
                 req.dist_pct, req.num_recompras, filters,
             )
+            plan["mode"] = req.sizing_mode
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    plan["max_initial_notional_by_risk"] = max_initial_notional_by_risk(
+        req.direction, entry_price, risk_usd, req.dist_pct, req.num_recompras, filters
+    ) if req.auto_protect else None
+    if req.auto_protect and plan["valid"] and risk.entry_summary({**plan, "auto_protect": True, "balance": balance, "risk_pct": effective_risk_pct, "risk_usdt": req.risk_usdt if req.risk_unit != "PERCENT" else None})["over_target"]:
+        plan["valid"] = False
+        plan["errors"].append("El riesgo calculado supera el riesgo objetivo tras el redondeo.")
 
     if plan["valid"] and "market" in filters:
         try:

@@ -114,14 +114,28 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(estimate["summary"]["over_target"])
             submit.assert_not_awaited()
 
-    async def test_tick_can_exceed_target_and_is_disclosed(self):
+    async def test_tick_rounds_towards_target(self):
         req = self.req.model_copy(update=dict(sizing_mode="by_size", num_recompras=0,
                                                margin_usdt=10, risk_pct=0.1001))
         estimate = await api.entry_estimate(req, risk.context())
         summary = estimate["summary"]
         self.assertEqual(Decimal(summary["target"]), Decimal("1.001"))
-        self.assertEqual(Decimal(summary["risk"]), Decimal("1.01"))
-        self.assertTrue(summary["over_target"])
+        self.assertEqual(Decimal(summary["risk"]), Decimal("1.00"))
+        self.assertFalse(summary["over_target"])
+
+    async def test_notional_with_rebuys_respects_risk(self):
+        req = self.req.model_copy(update=dict(sizing_mode="by_notional", notional_usdt=200,
+                                               num_recompras=2, dist_pct=1, risk_pct=1))
+        plan = await api._compute_entry_plan(req, balance=100)
+        self.assertFalse(plan["valid"])
+        self.assertEqual(plan["mode"], "by_notional")
+        self.assertEqual(plan["entry_notional"], 200)
+        maximum = plan["max_initial_notional_by_risk"]
+        self.assertGreater(maximum, 0)
+        self.assertLess(maximum, 200)
+        valid = await api._compute_entry_plan(req.model_copy(update={"notional_usdt": maximum}), balance=100)
+        self.assertTrue(valid["valid"], valid["errors"])
+        self.assertFalse(risk.entry_summary(valid)["over_target"])
 
     async def test_unprotected_margin_has_no_confirmed_risk(self):
         req = self.req.model_copy(update=dict(auto_protect=False, sizing_mode="by_size",

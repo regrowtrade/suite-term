@@ -340,7 +340,7 @@ function Description({ prefs: p }: { prefs: EntryPreferences }) {
     : `riesgo ${formatPercentage(risk_value, { digits: 2 })}`;
   return (
     <p className="text-muted leading-relaxed">
-      {p.order_type === 'LIMIT' ? 'Límite' : 'Mercado'} por {p.sizing_mode === 'by_trigger' ? 'gatillo' : 'margen'},
+      {p.order_type === 'LIMIT' ? 'Límite' : 'Mercado'} por {p.sizing_mode === 'by_trigger' ? 'gatillo' : p.sizing_mode === 'by_size' ? 'margen' : 'tamaño'},
       {' '}{riskLabel}, {p.leverage}×, {p.num_recompras} recompras{p.num_recompras ? ` al ${formatPercentage(p.dist_pct, { digits: 2 })}` : ''}.
       {' '}{p.working_type === 'MARK_PRICE' ? 'Mark Price' : 'Last Price'}{p.trailing && ', trailing asistido'}{p.unload && ', descarga en equilibrio'}.
     </p>

@@ -585,7 +585,7 @@ export type RiskUnit = 'PERCENT' | 'USDT';
 
 export interface EntryPreferences extends ExitOptions {
   order_type: 'MARKET' | 'LIMIT';
-  sizing_mode: 'by_trigger' | 'by_size';
+  sizing_mode: 'by_trigger' | 'by_size' | 'by_notional';
   risk_unit?: RiskUnit;
   risk_value?: number | null;
   risk_pct?: number | null;
@@ -619,6 +619,7 @@ export type EntryInputs = EntryPreferences & {
   entry_price: number | null;
   trigger_price?: number;
   margin_usdt?: number;
+  notional_usdt?: number;
   risk_usdt?: number | null;
   market_tolerance_bps?: number | null;
 };
@@ -642,7 +643,8 @@ export interface EntryEstimate extends ExitOptions {
   } | null;
   symbol: string;
   order_type: 'MARKET' | 'LIMIT';
-  mode: 'by_trigger' | 'by_size';
+  mode: 'by_trigger' | 'by_size' | 'by_notional';
+  max_initial_notional_by_risk?: number | null;
   direction: 'LONG' | 'SHORT';
   balance: number;
   risk_pct: number;
